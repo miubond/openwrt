@@ -50,7 +50,7 @@ jobs:
           elif [ -f packer/mp716_fwpack.py ]; then
             echo "project=openwrt" >> "$GITHUB_OUTPUT"
           else
-            echo "❌ 找不到 packer/mp716_fwpack.py"
+            echo "找不到 packer/mp716_fwpack.py"
             exit 1
           fi
           echo "已检出 $(git rev-parse --short HEAD) @ ${{ github.ref_name }}"
@@ -68,12 +68,12 @@ jobs:
           test -f "$PROJECT/packer/mp716_fwpack.py"
           test -f "$PROJECT/tests/run_all.py"
           if ! command -v python3 >/dev/null 2>&1; then
-            echo "❌ Runner 未安装 python3"
+            echo "Runner 未安装 python3"
             exit 1
           fi
           python3 --version
           if ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
-            echo "❌ Runner 未安装 gcc 或 clang，无法编译设备端校验器"
+            echo "Runner 未安装 gcc 或 clang，无法编译设备端校验器"
             exit 1
           fi
           echo "本工作流不部署、不刷机。build_only=false 也不会写入设备。"
@@ -102,8 +102,8 @@ jobs:
           set -e
           PROJECT="${{ steps.repo.outputs.project }}"
           if ! command -v mipsel-linux-gnu-gcc >/dev/null 2>&1; then
-            echo "⚠️ Runner 未安装 mipsel-linux-gnu-gcc，跳过交叉编译。"
-            echo "   测试升级包仍由主机打包器生成。本步骤不安装软件包，也不刷机。"
+            echo "Runner 未安装 mipsel-linux-gnu-gcc，跳过交叉编译。"
+            echo "测试升级包仍由主机打包器生成。本步骤不安装软件包，也不刷机。"
             exit 0
           fi
           make -C "$PROJECT/device" clean all \
@@ -167,7 +167,7 @@ jobs:
                 build/ci-release/vendor-audit.json \
                 build/ci-release/ci-test.pub \
                 "${{ github.workspace }}/build/"
-          echo "✅ 测试升级包已生成。这不是生产签名，也没有写入设备。"
+          echo "测试升级包已生成。这不是生产签名，也没有写入设备。"
 
       - name: Upload test package
         uses: actions/upload-artifact@v4
@@ -179,7 +179,7 @@ jobs:
 
       - name: Summary
         run: |
-          echo "✅ 打包完成，未部署，未刷机。"
+          echo "打包完成，未部署，未刷机。"
           echo "产物目录: ${{ github.workspace }}/build"
           sha256sum build/test.mp716upd
           echo "原厂 BIN 不在仓库中，vendor-audit.json 应为 BLOCKED。"
@@ -194,4 +194,4 @@ jobs:
           if [ -d build ]; then
             rm -rf build
           fi
-          echo "🧹 清理完成"
+          echo "清理完成"
