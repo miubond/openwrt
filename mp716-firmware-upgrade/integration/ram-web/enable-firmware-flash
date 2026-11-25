@@ -1,0 +1,2 @@
+# 仅当热更设置 DEPLOY_ENABLE_FLASH=1 时，本标记才会打进 bundle 并 touch allow-flash-upgrade。
+# 量产热更默认不打包、并删除设备上的 allow-flash-upgrade；正式刷机靠 flash-gate + platform=confirmed。

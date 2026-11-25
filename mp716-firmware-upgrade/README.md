@@ -1,6 +1,49 @@
-# MP716 固件升级系统
+# mp716-firmware
 
-独立仓库，负责 MP716（YUNXM / HUAYI，MT7628，8 MiB SPI NOR，64 MiB RAM）的升级包格式、签名、设备端校验、升级状态机和 Fake MTD。升级逻辑不放进 Vue 管理后台。
+面向 MP716（YUNXM / HUAYI，MT7628、64 MiB RAM、8 MiB SPI NOR）的 OpenWrt 固件工程。仓库维护板级配置、镜像配方、Vue 3 固件管理后台、签名验证和 Fake MTD 测试。上游版本固定为 OpenWrt v25.12.6，精确提交见 [config/openwrt.commit](config/openwrt.commit)。
+
+## 构建测试镜像
+
+在有 OpenWrt 构建依赖的 Linux 主机上使用下列命令。Vue 构建按 `web/package-lock.json` 安装依赖，需 Node.js 22.12 或更新的 LTS。
+
+```sh
+npm ci --prefix web
+npm run --prefix web build
+git init build/openwrt-source
+git -C build/openwrt-source fetch --depth 1 https://github.com/openwrt/openwrt.git "$(cat config/openwrt.commit)"
+git -C build/openwrt-source checkout --detach FETCH_HEAD
+bash scripts/build-openwrt-test.sh --lan-candidate web/dist \
+    build/openwrt-source config/test-device.profile build/lan-candidate
+```
+
+RAM 镜像在另一份干净的同提交 checkout 中用 `--ram-web web/dist` 构建。它通过只读 SPI 分区读取无线校准数据，并保留串口 XMODEM 接收。两种镜像都启用直连测试用的单一 LAN，预期地址为 `192.168.1.1`，包含 MT7603 无线驱动和 WPA 软件包。无线 AP 需配置设备自己的 SSID、密码及区域，功能待实机验证。物理口及 WAN VLAN 映射待确认。候选镜像不会预装 RAM 测试公钥。
+
+Gitea 的 `codex/mp716-firmware` 分支和 GitHub 的 `main` 分支使用同一套脚本构建 RAM 和 LAN 候选镜像，并生成同一个版本下载包。独立 RAM 和串口工作流分别产出单镜像下载包。实机证据和待验证项见 [硬件兼容性报告](docs/mp716-hardware-compatibility.md)。
+
+### 版本下载包
+
+从完整构建的 Actions 产物中下载 `mp716-<固件版本>-UNVERIFIED-<提交>`。压缩包内的布局如下：
+
+```text
+releases/1.0.0/targets/ramips/mt76x8/
+  openwrt-25.12.6-ramips-mt76x8-yunxm_mp716-initramfs-kernel.bin
+  openwrt-25.12.6-ramips-mt76x8-yunxm_mp716-squashfs-sysupgrade.bin
+  sha256sums
+  release-manifest.json
+  README.txt
+  configs/{initramfs,sysupgrade}/
+  reports/{initramfs,sysupgrade}/
+  reports/mp716-hardware-compatibility.md
+  test-packages/
+```
+
+`config/firmware.version` 定义 MP716 固件版本和发布路径，`config/openwrt.version` 定义文件名中的上游版本。发布步骤按校验清单复制原始镜像，原生构建目录仍为 `bin/targets/ramips/mt76x8/`。在解压后的目标目录运行 `sha256sum -c sha256sums` 可校验全部交付文件。签名测试包沿用现有 Ed25519 格式与验证器，并与发布副本中的 sysupgrade 载荷比对。
+
+所有产物均标为 `UNVERIFIED`。initramfs 只用于 RAM 启动测试，sysupgrade 只作为候选，现有生产刷写门保持关闭。若 CI 失败，下载 `mp716-*-failure-*` 查阅日志与已生成的校验报告。
+
+两个工作流在同一台自托管 runner 上以文件锁依次使用同一个 OpenWrt checkout。默认缓存位于 runner 系统用户的 `~/.cache/mp716-firmware`，也可用 `MP716_OPENWRT_CACHE_DIR` 指向专用持久磁盘。OpenWrt 提交、主机工具版本或构建脚本变化会使用新的缓存。每次构建清理上一种镜像的目标目录、配置覆盖层和 Web 测试公钥，保留下载、主机工具及 MIPS 交叉工具链。首次或迁移到另一台 runner 时需要预热缓存。
+
+GitHub 托管 runner 在同一次任务内共享上述工具链缓存。Actions 摘要记录两种镜像的缓存状态和构建耗时。
 
 当前版本可以在开发机上独立生成 `.mp716upd`、验证签名、模拟写入，并在模拟失败后按操作者给出的离线副本恢复。它不会写真实路由器 Flash，也不会在失败时自动回滚。
 
@@ -11,10 +54,11 @@
 | 项目 | 当前值 |
 |---|---|
 | 产品 | MP716 |
-| 原厂软件 | 014 |
-| Web UI | 1.0.0 |
-| 升级引擎 | 1.0.0 |
-| 自研固件 | 空。没有真实启动记录之前不能写成 1.0.0 |
+| 原厂软件（历史/救砖对照） | 014 |
+| Web UI（`openwrt_system`） | 0.2.1 |
+| 自研固件（`config/firmware.version`） | 1.0.7 |
+| 实验室实机 | 已运行 1.0.7 + Vue，原厂 Web/系统未并存，见 [实机运行状态](docs/mp716-device-runtime-state.md) |
+| 产物发布标记 | `UNVERIFIED`；生产在线升级门见 [生产验收](docs/production-acceptance.md) |
 
 ## 本机验证
 

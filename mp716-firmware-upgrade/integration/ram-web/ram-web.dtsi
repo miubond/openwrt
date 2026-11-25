@@ -1,12 +1,4 @@
-// RAM-only Ethernet test. Use the MT7628 switch defaults on a direct LAN cable.
-&ethernet {
-	status = "okay";
-};
-
-&esw {
-	status = "okay";
-};
-
-&spi0 {
-	status = "disabled";
+// Wi-Fi reads calibration from Factory. Keep every RAM-test partition read-only.
+&firmware {
+	read-only;
 };
