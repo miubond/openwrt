@@ -7,18 +7,6 @@ function first_line(raw) {
 	return trim(n >= 0 ? substr(text, 0, n) : text);
 }
 
-function parse_build_stamp(raw) {
-	let text = trim(raw || '');
-	if (!length(text)) return '';
-	if (match(text, /^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$/))
-		return text;
-	let iso = match(text, /^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2}:[0-9]{2})Z$/);
-	if (iso) return iso[1] + ' ' + iso[2];
-	if (match(text, /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/))
-		return text;
-	return '';
-}
-
 function format_local(unix) {
 	if (type(unix) != 'int' || unix <= 0) return '';
 	let t = localtime(unix);
@@ -30,22 +18,6 @@ function stamp_from_mtime(path) {
 	let info = stat(path);
 	if (!info || type(info.mtime) != 'int' || info.mtime <= 0) return '';
 	return format_local(info.mtime);
-}
-
-function stamp_from_history() {
-	let last = '';
-	for (let line in split(readfile('/etc/mp716-upgrade/history.log') || '', '\n')) {
-		line = trim(line);
-		if (!length(line)) continue;
-		try {
-			let row = json(line);
-			if (type(row) != 'object') continue;
-			let ok = row.state == 'SUCCESS' || row.upgraded == true || row.flash_write == true;
-			if (ok && type(row.at) == 'int' && row.at > 0)
-				last = format_local(row.at);
-		} catch (e) { }
-	}
-	return last;
 }
 
 export function record_firmware_installed() {
@@ -73,28 +45,28 @@ export function firmware_version() {
 };
 
 function image_build_stamp() {
-	for (let path in ['/etc/mp716-build.date', '/rom/etc/mp716-build.date']) {
-		let stamp = parse_build_stamp(first_line(readfile(path) || ''));
-		if (stamp) return stamp;
+	for (let path in ['/rom/etc/mp716-build.date', '/etc/mp716-build.date']) {
+		let raw = first_line(readfile(path) || '');
+		let parts = match(raw, /^([0-9]{4})-([0-9]{2})-([0-9]{2})[ T]([0-9]{2}):([0-9]{2}):([0-9]{2})(Z)?$/);
+		if (parts) {
+			let stamp = format_local(timegm({
+				year: int(parts[1]), mon: int(parts[2]), mday: int(parts[3]),
+				hour: int(parts[4]), min: int(parts[5]), sec: int(parts[6]),
+			}));
+			if (stamp) return stamp;
+		}
+		if (match(raw, /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/)) return raw;
 	}
 	return '';
 }
 
 export function firmware_build_date() {
 	try {
-		// 管理页「发布时间」展示本机上传/刷写时刻，而非 CI 构建戳。
-		let installed = parse_build_stamp(first_line(readfile('/etc/mp716-upgrade/installed.at') || ''));
-		if (installed) return installed;
-		let history = stamp_from_history();
-		if (history) return history;
+		// Published images store the build timestamp in UTC.
 		let image = image_build_stamp();
 		if (image) return image;
-		for (let path in ['/etc/mp716-build.date', '/rom/etc/mp716-build.date', '/rom/etc/mp716-build.version', '/etc/mp716-build.version']) {
+		for (let path in ['/rom/etc/mp716-build.version', '/etc/mp716-build.version']) {
 			let stamp = stamp_from_mtime(path);
-			if (stamp) return stamp;
-		}
-		for (let path in ['/etc/mp716-build.date', '/rom/etc/mp716-build.date']) {
-			let stamp = parse_build_stamp(first_line(readfile(path) || ''));
 			if (stamp) return stamp;
 		}
 	} catch (e) { }

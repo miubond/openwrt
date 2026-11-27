@@ -1,11 +1,12 @@
 #!/bin/sh
 # Front door for sysupgrade on an OpenWrt image built for MP716.
 # Installing this onto the vendor firmware does not make that firmware upgradable.
-# Platform format and recovery must both be confirmed. Never calls mtd and never accepts -F.
+# Requires a confirmed platform and an approved recovery status. Never accepts -F.
 set -eu
 
-GATE_FILE="${MP716_GATE_FILE:-/etc/mp716-upgrade/flash-gate}"
-PLATFORM_FILE="${MP716_PLATFORM_FILE:-/etc/mp716-upgrade/platform}"
+POLICY_DIR=/etc/mp716-upgrade
+GATE_FILE="${MP716_GATE_FILE:-$POLICY_DIR/flash-gate}"
+PLATFORM_FILE="${MP716_PLATFORM_FILE:-$POLICY_DIR/platform}"
 if [ -n "${MP716_TEST_ROOT:-}" ]; then
 	RESULT_FILE="$MP716_TEST_ROOT/apply-result.json"
 else
@@ -73,8 +74,24 @@ plan_command() {
 
 gate_open() {
 	[ -f "$GATE_FILE" ] || return 1
-	value=$(tr -d '\r\n' < "$GATE_FILE")
-	[ "$value" = "serial-recovery-verified" ]
+	gate=$(tr -d '\r\n' < "$GATE_FILE")
+	if [ "$(cat "$POLICY_DIR/upgrade-policy" 2>/dev/null || true)" != production ]; then
+		[ "$gate" = serial-recovery-verified ]
+		return
+	fi
+	[ "$GATE_FILE" = "$POLICY_DIR/flash-gate" ] &&
+		[ "$PLATFORM_FILE" = "$POLICY_DIR/platform" ] || return 1
+	case "$gate" in
+		serial-recovery-verified) ;;
+		operator-approved)
+			[ "$(cat "$POLICY_DIR/recovery-policy" 2>/dev/null)" = operator-waived ] || return 1 ;;
+		*) return 1 ;;
+	esac
+	pub="$POLICY_DIR/upgrade.pub"
+	[ -f "$pub" ] && [ "$(wc -c < "$pub")" -eq 32 ] || return 1
+	digest=$(sha256sum "$pub") || return 1
+	approved=$(cat "$POLICY_DIR/production-release.sha256" 2>/dev/null) || return 1
+	[ "${digest%% *}" = "$approved" ]
 }
 
 platform_confirmed() {

@@ -109,6 +109,7 @@ def pack_file(
     upgrade_engine: str,
     build_time: str,
     allow_downgrade: bool,
+    expected_public_key: bytes | None = None,
 ) -> dict:
     report = {
         "ok": False,
@@ -124,6 +125,8 @@ def pack_file(
         payload = payload_path.read_bytes()
         seed = load_seed(private_key_path)
         public = public_from_seed(seed)
+        if expected_public_key is not None and public != expected_public_key:
+            raise ImageError(code("signature"), "signature", "signing key does not match the target device public key")
         if not build_time:
             build_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         fields = build_manifest(
@@ -168,14 +171,7 @@ def _emit(report: dict) -> int:
     return int(report["code"])
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="mp716-fwpack", description="Build and check MP716 upgrade containers. This tool never writes flash.")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    inspect = sub.add_parser("inspect", help="parse a container and print JSON")
-    inspect.add_argument("image")
-
-    pack = sub.add_parser("pack", help="sign a vendor-compatible payload into .mp716upd")
+def add_pack_arguments(pack: argparse.ArgumentParser) -> None:
     pack.add_argument("--payload", required=True)
     pack.add_argument("--private-key", required=True)
     pack.add_argument("--out", required=True)
@@ -186,6 +182,17 @@ def main(argv: list[str] | None = None) -> int:
     pack.add_argument("--upgrade-engine", default="1.0.0")
     pack.add_argument("--build-time", default="")
     pack.add_argument("--allow-downgrade", action="store_true")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="mp716-fwpack", description="Build and check MP716 upgrade containers. This tool never writes flash.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    inspect = sub.add_parser("inspect", help="parse a container and print JSON")
+    inspect.add_argument("image")
+
+    pack = sub.add_parser("pack", help="sign a vendor-compatible payload into .mp716upd")
+    add_pack_arguments(pack)
 
     verify = sub.add_parser("verify", help="verify signature, compatibility, and payload structure")
     verify.add_argument("image")

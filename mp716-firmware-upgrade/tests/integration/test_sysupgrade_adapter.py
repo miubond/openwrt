@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -170,6 +171,28 @@ class SysupgradeAdapterTests(unittest.TestCase):
         self.gate.write_text("serial-recovery-verified\n", encoding="utf-8")
         proc = self.run_adapter("apply", posix(self.custom), "--keep-config")
         self.assertEqual(proc.returncode, 99, proc.stderr)
+        self.check_archive_and_boot(keep=True)
+
+    def test_production_waiver_requires_same_pinned_key_in_native_adapter(self) -> None:
+        original = self.script.read_text(encoding="utf-8")
+        self.script.write_bytes(original.replace(
+            "POLICY_DIR=/etc/mp716-upgrade", f'POLICY_DIR="{posix(self.root)}"'
+        ).encode("utf-8"))
+        (self.root / "upgrade-policy").write_bytes(b"production\n")
+        self.platform.write_bytes(b"confirmed\n")
+        self.gate.write_bytes(b"operator-approved\n")
+        pub = self.root / "upgrade.pub"
+        pin = self.root / "production-release.sha256"
+        pin.write_bytes((hashlib.sha256(pub.read_bytes()).hexdigest() + "\n").encode())
+        self.assertEqual(self.run_adapter("apply", posix(self.custom), "--keep-config").returncode, 24)
+        (self.root / "recovery-policy").write_bytes(b"operator-waived\n")
+        original_pub = pub.read_bytes()
+        pub.write_bytes(b"\0" * 32)
+        self.assertEqual(self.run_adapter("apply", posix(self.custom), "--keep-config").returncode, 24)
+        self.assertFalse(self.trace.exists())
+        pub.write_bytes(original_pub)
+        result = self.run_adapter("apply", posix(self.custom), "--keep-config")
+        self.assertEqual(result.returncode, 99, result.stderr)
         self.check_archive_and_boot(keep=True)
 
     def check_archive_and_boot(self, *, keep: bool) -> None:

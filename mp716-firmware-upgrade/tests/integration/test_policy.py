@@ -3,8 +3,14 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+
+from packer.image_format import code
+from packer.mp716_fwpack import public_from_seed
+from packer.mp716_fwverify import verify_file
+from tests.support.images import new_seed, uimage_payload, write_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -104,6 +110,36 @@ class PolicyTests(unittest.TestCase):
     def test_release_script_refuses_flash(self) -> None:
         proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "release_preflight.py"), "--allow-flash-upgrade"], capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 24)
+
+    def test_release_signing_requires_key_matching_device_trust(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            payload = directory / "image.bin"
+            private_key = directory / "release.priv"
+            device_key = directory / "device.pub"
+            profile = directory / "device.profile"
+            output = directory / "release.mp716upd"
+            hardware_revision = "mp716-r1"
+            payload.write_bytes(uimage_payload())
+            seed = new_seed()
+            private_key.write_bytes(seed)
+            write_profile(profile, hardware_revision=hardware_revision, installed_custom_firmware="1.0.14")
+            command = [
+                sys.executable, str(ROOT / "scripts" / "release_preflight.py"),
+                "--payload", str(payload), "--private-key", str(private_key),
+                "--trusted-public-key", str(device_key), "--out", str(output),
+                "--hardware-revision", hardware_revision, "--firmware-version", "1.0.15",
+            ]
+            device_key.write_bytes(public_from_seed(new_seed()))
+            rejected = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(rejected.returncode, code("signature"), rejected.stderr)
+            self.assertFalse(output.exists())
+
+            device_key.write_bytes(public_from_seed(seed))
+            signed = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(signed.returncode, 0, signed.stderr)
+            verified = verify_file(output, device_key, profile)
+            self.assertTrue(verified["ok"], verified)
 
 
 if __name__ == "__main__":

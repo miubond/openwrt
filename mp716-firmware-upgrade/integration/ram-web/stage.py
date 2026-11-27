@@ -130,6 +130,9 @@ def stage(
     keep.parent.mkdir(parents=True, exist_ok=True)
     keep.write_text(
         "/etc/mp716-admin/\n/etc/mp716-vpn/\n/etc/mp716-upgrade/installed.at\n"
+        "/etc/mp716-upgrade/device.profile\n/etc/mp716-upgrade/upgrade.pub\n"
+        "/etc/mp716-upgrade/production-release.sha256\n"
+        "/etc/mp716-upgrade/recovery-policy\n"
         "/etc/mp716-upgrade/flash-gate\n/etc/mp716-upgrade/platform\n/etc/mp716-upgrade/upgrade-policy\n",
         encoding="ascii",
     )

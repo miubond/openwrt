@@ -74,6 +74,8 @@ function firmware_info_payload() {
 		canUpgrade: upload, flashUpgradeEnabled: pol.flashUpgradeEnabled,
 		validationOnly: pol.validationOnly,
 		hardwareValidated: pol.hardwareValidated,
+		recoveryVerified: pol.recoveryVerified,
+		recoveryWaived: pol.recoveryWaived,
 		maxBytes: FIRMWARE_VERIFY_MAX_BYTES, maxSizeLabel: '8M',
 		upgradeEngine: 'v2',
 	};
@@ -83,12 +85,15 @@ function firmware_info_payload() {
 }
 
 function firmware_v2_info_payload() {
+	let policy = firmware_policy_payload();
 	return {
 		engine: 'v2',
 		model: 'yunxm,mp716',
-		flashReal: firmware_flash_allowed(),
-		dryRunOnly: !firmware_flash_allowed(),
-		upgradePolicy: upgrade_policy(),
+		flashReal: policy.flashUpgradeEnabled,
+		dryRunOnly: !policy.flashUpgradeEnabled,
+		upgradePolicy: policy.upgradePolicy,
+		recoveryVerified: policy.recoveryVerified,
+		recoveryWaived: policy.recoveryWaived,
 		maxBytes: FIRMWARE_VERIFY_MAX_BYTES,
 		partitionBytes: FIRMWARE_MAX_BYTES,
 	};
@@ -202,7 +207,7 @@ function apply_job_by_id(job_id, keep) {
 
 function apply_locked_job(job_id, keep) {
 	if (!firmware_flash_allowed())
-		return fail(403, 'FORBIDDEN', '固件刷写未开启（生产默认仅验证）');
+		return fail(403, 'FORBIDDEN', '固件刷写未开放，请核对恢复验收和设备发布公钥');
 	let job = job_get(job_id);
 	if (!job_can_apply(job))
 		return fail(400, 'VALIDATION', '升级任务已过期、被替换或已提交');
@@ -225,11 +230,13 @@ function apply_locked_job(job_id, keep) {
 	return ok(result.data);
 }
 
-function upload_firmware_package() {
+function upload_firmware_package(allow_inline_flash) {
 	if (!firmware_verifier_present())
 		return fail(404, 'NOT_IMPLEMENTED', '设备未安装固件校验器');
 	let job_id = trim(query_value('job_id') || '');
 	let mode = firmware_upload_mode();
+	if (mode == 'flash' && (!allow_inline_flash || upgrade_policy() == 'production'))
+		return fail(403, 'FORBIDDEN', '请先上传并校验固件，再提交已校验的升级任务');
 	if (mode == 'flash' && length(job_id)) {
 		return apply_job_by_id(job_id, firmware_keep_settings());
 	}
@@ -258,7 +265,7 @@ function upload_firmware_package() {
 }
 
 function firmware_v2_upload() {
-	return upload_firmware_package();
+	return upload_firmware_package(false);
 }
 
 function firmware_v2_status() {
@@ -357,6 +364,7 @@ function main() {
 		return ok(capabilities());
 	if (method == 'GET' && path == '/cgi-bin/mp716/network/status') {
 		let c = cursor();
+		let policy = firmware_policy_payload();
 		let interfaces = {};
 		for (let name in ['lan', 'wan']) {
 			let status = ubus.call('network.interface.' + name, 'status', {});
@@ -371,8 +379,8 @@ function main() {
 		}
 		return ok({ interfaces: interfaces,
 			upnpEnabled: c.get('upnpd', 'config', 'enabled') == '1',
-			hardwareValidated: flash_gate_confirmed(),
-			flashUpgradeEnabled: firmware_flash_allowed(),
+			hardwareValidated: policy.hardwareValidated,
+			flashUpgradeEnabled: policy.flashUpgradeEnabled,
 			firmwareVerifyEnabled: firmware_verifier_present() });
 	}
 	if (method == 'GET' && path == '/cgi-bin/mp716/system/firmware') {
@@ -387,11 +395,11 @@ function main() {
 	if (method == 'GET' && path == '/cgi-bin/mp716/system/firmware-v2/status')
 		return firmware_v2_status();
 	if (method == 'POST' && path == '/cgi-bin/mp716/system/firmware-package/verify')
-		return upload_firmware_package();
+		return upload_firmware_package(true);
 	if (method == 'POST' && path == '/cgi-bin/mp716/system/firmware-v2/upload')
 		return firmware_v2_upload();
 	if (method == 'POST' && path == '/cgi-bin/mp716/system/upgrade')
-		return upload_firmware_package();
+		return upload_firmware_package(true);
 	let body = {};
 	if (method == 'POST') {
 		let size = int(getenv('CONTENT_LENGTH') || '0');
