@@ -100,6 +100,9 @@ if [ -n "$web_input" ]; then
 	fi
 	python3 "$project/integration/ram-web/stage.py" "$web_input" "$tree/files" "${stage_args[@]}"
 	install -D -m 0755 "$project/integration/ram-web/03_mp716_ram_web" files/etc/board.d/03_mp716_ram_web
+	if [ "$lan_candidate" -eq 1 ]; then
+		bash "$project/scripts/write-release-upgrade-policy-overlay.sh" "$tree/files"
+	fi
 fi
 include='include ./yunxm_mp716.mk'
 grep -Fxq "$include" target/linux/ramips/image/mt76x8.mk ||
@@ -219,9 +222,11 @@ network_entries=(sbin/swconfig sbin/fw4 usr/sbin/nft usr/sbin/dnsmasq
 native_entries=(usr/sbin/uhttpd sbin/rpcd usr/bin/ucode usr/bin/jsonfilter
 	usr/lib/ucode/fs.so usr/lib/ucode/ubus.so usr/lib/ucode/uci.so
 	www/mp716/index.html www/cgi-bin/mp716
-	etc/init.d/mp716-admin etc/init.d/mp716-vpn
-	etc/rc.d/S18mp716-admin etc/rc.d/S59mp716-vpn
+	etc/init.d/mp716-admin etc/init.d/mp716-vpn etc/init.d/mp716-timefix
+	etc/rc.d/S18mp716-admin etc/rc.d/S59mp716-vpn etc/rc.d/S99mp716-timefix
+	etc/uci-defaults/94-mp716-port-map-defaults etc/uci-defaults/97-mp716-wireless-defaults
 	etc/uci-defaults/98-mp716-admin etc/mp716-build.version etc/mp716-build.date
+	usr/share/mp716/port-map-chassis-default.json usr/share/mp716/mp716-port-map-defaults.sh
 	usr/share/mp716/build-meta.uc
 	lib/upgrade/keep.d/mp716-admin usr/share/rpcd/acl.d/mp716.json
 	usr/sbin/mp716-package-verify usr/sbin/mp716-upgraded usr/sbin/mp716-dhcp-discover
@@ -235,7 +240,7 @@ for module in httpd admin admin-state admin-tick apply-task network-values syste
 	native_entries+=("usr/share/mp716/$module.uc")
 done
 native_entries+=(usr/share/mp716/native-routes.json)
-for hook in diagnostic-worker vpn-ppp-up vpn-ppp-down vpn-openvpn-up vpn-openvpn-down; do
+for hook in diagnostic-worker vpn-ppp-up vpn-ppp-down vpn-openvpn-up vpn-openvpn-down timefix; do
 	native_entries+=("usr/share/mp716/$hook.sh")
 done
 native_patterns=()
@@ -348,6 +353,7 @@ fi
 	echo "Final sysupgrade image exceeds the firmware partition." >&2
 	exit 2
 }
+python3 "$project/scripts/check-production-image-budget.py" "${sysupgrade[0]}"
 metadata="$output/sysupgrade-metadata.json"
 staging_dir/host/bin/fwtool -i "$metadata" "${sysupgrade[0]}"
 offset=$(python3 - "$project" "$metadata" "${sysupgrade[0]}" <<'PY'
