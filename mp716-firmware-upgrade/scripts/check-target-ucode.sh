@@ -5,6 +5,7 @@ set -euo pipefail
 image_type=$1
 extractor=$(realpath -e "$2")
 image=$(realpath -e "$3")
+project=$(cd "$(dirname "$0")/.." && pwd -P)
 emulator=$(command -v qemu-mipsel-static)
 sandbox=$(mktemp -d)
 trap 'chmod -R u+rwX "$sandbox"; rm -rf -- "$sandbox"' EXIT
@@ -47,4 +48,7 @@ for entry in "${entrypoints[@]}"; do
 		-c -s -o "/mp716-ci/output/$entry.ucb" "/usr/share/mp716/$entry.uc"
 	test -s "$root/mp716-ci/output/$entry.ucb"
 done
+install -m 644 "$project/integration/ram-web/tests/auth-bootstrap.uc" "$root/mp716-ci/auth-bootstrap-test.uc"
+sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
+	/mp716-ci/auth-bootstrap-test.uc
 echo "ucode compile passed ($image_type, ${#entrypoints[@]} entry points)"

@@ -4,6 +4,8 @@
 import { connect } from 'ubus';
 import { popen, stdin, writefile, unlink, chmod, stat, readfile, mkdir } from 'fs';
 import { cursor } from 'uci';
+import { acquire, release } from '/usr/share/mp716/admin-state.uc';
+import { root_password_unset, setup_lan_client, setup_password_valid } from '/usr/share/mp716/auth-bootstrap.uc';
 import { firmware_version, firmware_build_date } from '/usr/share/mp716/build-meta.uc';
 import { FIRMWARE_MAX_BYTES, stream_firmware_upload, job_status_payload, reverify_job_image, job_get, job_mark_phase, firmware_capacity_check, job_clear_apply_result, with_job_lock, job_can_apply, firmware_boot_result } from '/usr/share/mp716/firmware-job.uc';
 import { firmware_verifier_present, firmware_flash_allowed, firmware_policy_payload, flash_gate_confirmed, upgrade_policy } from '/usr/share/mp716/upgrade-policy.uc';
@@ -25,6 +27,33 @@ function fail(status, code, message, details) {
 	reply(status, { ok: false, code: code, message: message, details: details, ts: time() });
 }
 
+function setup_visible(ubus) {
+	return ubus && root_password_unset(readfile('/etc/shadow')) &&
+		setup_lan_client(ubus.call('network.interface.lan', 'status', {}),
+			getenv('SERVER_ADDR'), getenv('REMOTE_ADDR'));
+}
+
+function setup_password(ubus, password) {
+	let host = getenv('SERVER_ADDR'), origin = getenv('HTTP_ORIGIN') || '';
+	if (!setup_visible(ubus) || (origin != 'http://' + host && origin != 'https://' + host))
+		return fail(403, 'FORBIDDEN', '请在有线管理地址完成首次设置');
+	if (!setup_password_valid(password))
+		return fail(400, 'VALIDATION', '管理员密码必须为 8–32 位且不能含控制字符');
+	if (!acquire())
+		return fail(409, 'BUSY', '首次设置正在进行，请稍后重试');
+	try {
+		if (!root_password_unset(readfile('/etc/shadow')))
+			return fail(409, 'BUSY', '管理员密码已设置，请刷新后登录');
+		let process = popen('/bin/busybox passwd root >/dev/null 2>&1', 'w');
+		if (!process) return fail(500, 'INTERNAL', '无法启动管理员初始化');
+		process.write(password + '\n' + password + '\n');
+		if (process.close() != 0) return fail(500, 'INTERNAL', '无法保存管理员密码');
+	} finally {
+		release();
+	}
+	return true;
+}
+
 function login(ubus) {
 	let content_length = int(getenv('CONTENT_LENGTH') || '0');
 	if (content_length <= 0 || content_length > 4096)
@@ -39,6 +68,8 @@ function login(ubus) {
 	let password = credentials?.password;
 	if ((name != 'admin' && name != 'root') || type(password) != 'string' || !length(password))
 		return fail(401, 'UNAUTHORIZED', '用户名或密码错误');
+	if (credentials?.initializePassword === true && setup_password(ubus, password) !== true)
+		return;
 	let session = ubus.call('session', 'login', {
 		scope: 'access',
 		username: 'root',
@@ -331,8 +362,9 @@ function main() {
 	if (method == 'GET' && path == '/cgi-bin/mp716/auth/prelogin') {
 		let c = cursor();
 		let firstBoot = c.get('system', '@system[0]', 'mp716_wizard_complete') == '0' ? 1 : 0;
+		let setupRequired = root_password_unset(readfile('/etc/shadow')) && !!setup_visible(connect());
 		return ok({
-			firstBoot: firstBoot, needAuthorized: 1,
+			firstBoot: firstBoot, needAuthorized: 1, setupRequired: setupRequired,
 			bootId: trim(readfile('/proc/sys/kernel/random/boot_id') || ''),
 			firmwareVersion: firmware_version(), firmwareBoot: firmware_boot_result(),
 			...system_action_status(),

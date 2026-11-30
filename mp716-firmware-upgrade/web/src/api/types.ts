@@ -655,6 +655,7 @@ export interface PreLoginConfig {
   firstBoot: number
   /** 0 时首次启动可直接进向导而不先登录 */
   needAuthorized: number
+  setupRequired?: boolean
   bootId?: string
   systemAction?: { id: string; state: 'pending' | 'failed' } | null
   factoryResetMarker?: boolean
@@ -667,6 +668,7 @@ export interface PreLoginConfig {
 export interface LoginParams {
   username: string
   password: string
+  initializePassword?: boolean
 }
 
 export interface LoginResult {
