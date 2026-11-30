@@ -20,6 +20,8 @@ tree=${trees[0]%/}
 config="$inputs/openwrt.config"
 grep -Fxq 'CONFIG_TARGET_ramips_mt76x8_DEVICE_yunxm_mp716=y' "$config"
 grep -Fxq 'CONFIG_IB_STANDALONE=y' "$config"
+grep -Fxq 'Target-Profile: DEVICE_yunxm_mp716' "$tree/.targetinfo"
+grep -Fxq 'Target-Profile-SupportedDevices: yunxm,mp716' "$tree/.targetinfo"
 packages=$(sed -nE 's/^CONFIG_PACKAGE_([A-Za-z0-9_+.-]+)=y$/\1/p' "$config" | paste -sd ' ' -)
 test -n "$packages"
 overlay="$work/files"
@@ -38,7 +40,9 @@ if [ "${#repositories[@]}" -gt 0 ] && grep -qsE '^[[:space:]]*([^#]*[[:space:]])
   echo "Expected a standalone builder with local package repositories only" >&2
   exit 1
 fi
-make -C "$tree" image PROFILE=yunxm_mp716 PACKAGES="$packages" FILES="$overlay" \
+# The exported profile is deliberately non-default in OpenWrt. Select it
+# explicitly without changing the metadata or opening other device profiles.
+make -C "$tree" image PROFILE=yunxm_mp716 PROFILE_NAMES=DEVICE_yunxm_mp716 PACKAGES="$packages" FILES="$overlay" \
   DISABLED_SERVICES='pptpd xl2tpd openvpn ipsec' BIN_DIR="$work/images" \
   2>&1 | tee "$output/imagebuilder.log"
 images=("$work"/images/*-yunxm_mp716-squashfs-sysupgrade.bin)
