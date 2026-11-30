@@ -259,7 +259,7 @@ export default {
     hidePassword: '隐藏密码',
     submit: '登录',
     submitting: '登录中…',
-    mockHint: '开发模式：mock 账号 root 或 admin / 密码 admin',
+    ...(import.meta.env.DEV ? { mockHint: '开发模式：mock 账号 root 或 admin / 密码 admin' } : {}),
     wanAccessHint:
       '您正通过广域网（WAN）地址打开本页。若电脑与路由器在同一局域网内，请改用局域网地址登录；否则登录请求往往无法到达管理接口。',
     lanLoginLink: '打开局域网登录页',

@@ -12,7 +12,8 @@ ASSET = re.compile(r"assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css|svg|png|
 PUBLIC = {"index.html", "favicon.svg", "icons.svg"}
 FORBIDDEN = (
     b"sourceMappingURL=", b"/cgi-bin/cgi_huayi.cgi", b"/cgi-bin/cgi_stream.cgi",
-    b"factory-dev-bypass", b"mock-state", b"mock-adapter",
+    b"factory-dev-bypass", b"mock-state", b"mock-adapter", b"mock account",
+    "mock 账号".encode(), "mock 帳號".encode(),
 )
 
 
