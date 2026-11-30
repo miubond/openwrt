@@ -74,9 +74,12 @@ def release(inputs, public_path, key, output):
     require(inspected["image_sha256"] == digest(sysupgrade) and inspected["api_contract"] == api
             and inspected["firmware_source_commit"] == commit
             and inspected["overlay_bytes"] >= ROOTFS_DATA_BUDGET_BYTES, "Sysupgrade inspection mismatch")
-    for image, directory in ((sysupgrade, lan), (initramfs, ram)):
+    for image, directory, kind in ((sysupgrade, lan, "sysupgrade"), (initramfs, ram, "initramfs")):
         abi = read_json(directory / "vpn-plugin-abi-report.json")
-        require(abi["image_sha256"] == digest(image), "VPN ABI report does not match image")
+        delivery = abi["delivery"]
+        require(abi["ok"] is True and abi["openwrt_commit"] == config("openwrt.commit")
+                and delivery["image"] == image.name and delivery["image_type"] == kind
+                and delivery["image_sha256"] == digest(image), "VPN ABI report does not match image")
         require("ucode compile passed" in (directory / "ucode-compile.log").read_text(encoding="utf-8"),
                 f"Missing target ucode compile check for {image.name}")
     public = load_public_key(public_path)

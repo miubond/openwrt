@@ -62,11 +62,15 @@ class JointReleaseTests(unittest.TestCase):
             key = Ed25519PrivateKey.generate()
             pub.write_bytes(key.public_key().public_bytes_raw())
             priv.write_bytes(key.private_bytes_raw())
-            for directory, image, filename in (
-                (lan, payload, "sysupgrade-upgrade.pub"), (ram, ram_image, "ram-upgrade.pub"),
+            for directory, image, filename, kind in (
+                (lan, payload, "sysupgrade-upgrade.pub", "sysupgrade"),
+                (ram, ram_image, "ram-upgrade.pub", "initramfs"),
             ):
                 (directory / "vpn-plugin-abi-report.json").write_text(
-                    json.dumps({"image_sha256": stage.digest(image)}), encoding="utf-8")
+                    json.dumps({
+                        "ok": True, "openwrt_commit": stage.config("openwrt.commit"),
+                        "delivery": {"image": image.name, "image_type": kind, "image_sha256": stage.digest(image)},
+                    }), encoding="utf-8")
                 (directory / "ucode-compile.log").write_text("ucode compile passed\n", encoding="utf-8")
                 (directory / filename).write_bytes(pub.read_bytes())
             (lan / "openwrt.config").write_text("fixture\n", encoding="ascii")
