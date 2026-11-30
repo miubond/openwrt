@@ -11,7 +11,6 @@
     "package.json": "df82c3413450a830843d8ca0aee2d6815d14eba9120301b4971883222cf23b4c",
     "packages/mp716-rpc/files/usr/libexec/rpcd/mp716": "3c09211839d56fbaa38b630ad265cb0281fb79284e8bdb1e9b320ce81a153a00",
     "public/favicon.svg": "61bc9a161de58248288e6905425d7180f0624c2865007b97d763fdac12043a66",
-    "public/icons.svg": "b45fa506195cfcdef406ba9f0c77b36ddc1a7c224040926ec70abc2fdea7b93a",
     "scripts/package-native-web.py": "740074474e3a7b9339f7e8f65e3edf03e52e22e10ad8a5d602c098fdeadcc003",
     "src/App.vue": "0c6d72a8aaea2c6d12d883cc2d96900e0d56bfeec0d56525c86813625aaeec4a",
     "src/api/adapters/device-adapter.ts": "68649cba6c833f1c36e04604cd5eee4b34f516062bb7917b32563b4537ba5e18",
@@ -88,7 +87,7 @@
     "src/pages/DashboardPhysicalPorts.spec.ts": "37c414e96b28b0341fd42d2b2e759f6cd3d97ebc5b8ad15d83761b8d3e22e768",
     "src/pages/DevicesPage.spec.ts": "adb1171148dd63bdb2a9946fd48a30c5f6d8005066b7c8ebd6b8fe1911bbd8ae",
     "src/pages/DevicesPage.vue": "0d85fcb0d122430abf93d0ac8aa38af4d5adf904276e98b38cd2573e5d1f7847",
-    "src/pages/LoginPage.vue": "8a4f204376113d9581e8804f33ea6696c5e844457a1f81934b58d59c030c71bc",
+    "src/pages/LoginPage.vue": "798d7cd8a6dc33e0e7bc1ca3930bc3a956f8eef01fa1bf2bdbc03a69bf21f104",
     "src/pages/LogsNativePage.vue": "332a40e5fcc39362dae9cf195ea4d937cf4e6e58be71e3da93b75338b3588ff1",
     "src/pages/LogsPage.vue": "90f9c68b495afac5f64123835f166e7996fd9296fc7621d16c3a4c8122031d2a",
     "src/pages/PendingFactoryPage.vue": "738b906484dc3c9593b92cf6240e804cee43dde7488ef089ba99a95a0d879852",
@@ -187,8 +186,8 @@
     "vite.config.ts": "393a4ce70b0bd62c13969ee39c50fac67bec1ab93c103832cb81c574c84182f9"
   },
   "generated": true,
-  "source_commit": "c1b6a160924fb680e347ff47e11d71f847cf3449",
+  "source_commit": "0b65943193d4d33842f03214f0cf7ef9cd127f6e",
   "source_dirty": false,
   "source_project": "openwrt_system",
-  "source_tree_sha256": "fe78550446bc22a78b2afea0cc577a5d89fa52b76cc571277ddbe1b0e7d24650"
+  "source_tree_sha256": "c7fcb6394b0a7730547346406e23bce09012d8e3b64d66f919d32f34b6af461b"
 }

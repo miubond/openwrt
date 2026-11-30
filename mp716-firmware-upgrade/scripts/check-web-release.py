@@ -9,10 +9,10 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
 ASSET = re.compile(r"assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css|svg|png|webp|woff2?)")
-PUBLIC = {"index.html", "favicon.svg", "icons.svg"}
+PUBLIC = {"index.html", "favicon.svg"}
 FORBIDDEN = (
     b"sourceMappingURL=", b"/cgi-bin/cgi_huayi.cgi", b"/cgi-bin/cgi_stream.cgi",
-    b"factory-dev-bypass", b"mock-state", b"mock-adapter", b"mock account",
+    b"factory-dev-bypass", b"mock-state", b"mock-adapter", b"mock account", b"login.mockHint",
     "mock 账号".encode(), "mock 帳號".encode(),
 )
 
@@ -60,7 +60,7 @@ def check_dist(dist):
                 f"Debug, mock or legacy code in Web bundle: {marker.decode()}")
     # Vite loads split chunks by filename, either relative to an importer or
     # via its generated preload table. Follow both from the HTML entry point.
-    assets = {name for name in files if name.startswith("assets/")}
+    assets = files.keys() - {"index.html"}
     pending = list(references)
     reachable = set(references)
     while pending:

@@ -19,7 +19,7 @@ const username = ref('admin')
 const password = ref('')
 const confirmation = ref('')
 const showPassword = ref(false)
-const showMockHint = import.meta.env.DEV && getApiMode() === 'mock'
+const mockHintKey = import.meta.env.DEV && getApiMode() === 'mock' ? 'login.mockHint' : ''
 /** 通过 WAN IP 打开登录页时，局域网用户应改连 LAN 地址（NAT 回流常导致 CGI 登录失败） */
 const lanLoginHref = ref<string | null>(null)
 
@@ -185,7 +185,7 @@ async function onSubmit() {
         <UiButton type="submit" block :disabled="auth.loading">
           {{ t(auth.loading ? 'login.submitting' : auth.setupRequired ? 'login.setupSubmit' : 'login.submit') }}
         </UiButton>
-        <p v-if="showMockHint" class="login-hint">{{ t('login.mockHint') }}</p>
+        <p v-if="mockHintKey" class="login-hint">{{ t(mockHintKey) }}</p>
       </form>
     </div>
   </div>
