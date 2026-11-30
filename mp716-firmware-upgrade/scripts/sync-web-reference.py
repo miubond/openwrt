@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -40,6 +41,14 @@ def checked_path(root, name):
     return path
 def verify():
     manifest=json.loads((DESTINATION/'frontend-source.json').read_text(encoding='utf-8'))
+    if (manifest.get('source_project') != 'openwrt_system'
+            or manifest.get('source_dirty') is not False
+            or manifest.get('generated') is not True
+            or not re.fullmatch(r'[0-9a-f]{40}', manifest.get('source_commit', ''))):
+        raise ValueError('Invalid canonical Web source pin')
+    tree=digest(json.dumps(manifest['files'],sort_keys=True,separators=(',',':')).encode())
+    if tree != manifest.get('source_tree_sha256'):
+        raise ValueError('Canonical Web snapshot tree hash mismatch')
     for name, expected in manifest['files'].items():
         if digest(checked_path(DESTINATION,name).read_bytes())!=expected:
             raise ValueError('Generated Web snapshot was edited: '+name+'; fix openwrt_system and export it again')

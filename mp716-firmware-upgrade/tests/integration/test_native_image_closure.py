@@ -8,7 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 BASH = shutil.which('bash') or (r'D:\Program Files\Git\bin\bash.exe' if os.name == 'nt' else None)
-SOURCE = (ROOT / 'scripts/build-openwrt-test.sh').read_text()
+SOURCE = (ROOT / 'scripts/check-native-rootfs.sh').read_text()
 CONTRACT = SOURCE.split('# BEGIN NATIVE ROOTFS CLOSURE\n', 1)[1].split('# END NATIVE ROOTFS CLOSURE', 1)[0]
 
 

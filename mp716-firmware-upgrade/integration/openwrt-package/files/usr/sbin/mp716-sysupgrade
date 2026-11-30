@@ -5,6 +5,7 @@
 set -eu
 
 POLICY_DIR=/etc/mp716-upgrade
+CONFIG_ALLOWLIST=/lib/upgrade/mp716-config.allow
 GATE_FILE="${MP716_GATE_FILE:-$POLICY_DIR/flash-gate}"
 PLATFORM_FILE="${MP716_PLATFORM_FILE:-$POLICY_DIR/platform}"
 if [ -n "${MP716_TEST_ROOT:-}" ]; then
@@ -285,8 +286,19 @@ sync
 (echo 3 > /proc/sys/vm/drop_caches) 2>/dev/null || true
 mkdir '$root' || exit 1
 if [ '$keep' -eq 1 ]; then
-	sysupgrade -b '$archive' || exit 1
-	tar -xzf '$archive' -C '$root' || exit 1
+	[ -s '$CONFIG_ALLOWLIST' ] || exit 1
+	source_root='${MP716_TEST_ROOT:-}'
+	[ -z "\$source_root" ] || source_root="\$source_root/old-root"
+	umask 077
+	while IFS= read -r name; do
+		[ -n "\$name" ] || continue
+		config="\$source_root/\$name"
+		[ -f "\$config" ] && [ ! -L "\$config" ] || continue
+		# Do not follow directory symlinks into other parts of the old root.
+		[ "\$(readlink -f "\$config")" = "\$config" ] || continue
+		mkdir -p '$root'/"\${name%/*}" || exit 1
+		cp -p "\$config" '$root'/"\$name" || exit 1
+	done < '$CONFIG_ALLOWLIST'
 fi
 mkdir -p '$root/etc/mp716-upgrade'
 if [ -f /tmp/mp716-firmware-installed.at ]; then
@@ -295,12 +307,8 @@ fi
 mv -f '$stage/sysupgrade.pending' '$root/etc/mp716-upgrade/sysupgrade.pending'
 if [ '$keep' -eq 1 ]; then
 	cd '$root' || exit 1
-	set --
-	for entry in ./* ./.[!.]* ./..?*; do
-		[ -e "\$entry" ] || [ -L "\$entry" ] || continue
-		set -- "\$@" "\$entry"
-	done
-	tar -czf '$archive' "\$@" || exit 1
+	find . -type f > '$stage/config.files' || exit 1
+	tar -czf '$archive' -T '$stage/config.files' || exit 1
 else
 	tar -czf '$archive' -C '$root' ./etc/mp716-upgrade/sysupgrade.pending || exit 1
 fi

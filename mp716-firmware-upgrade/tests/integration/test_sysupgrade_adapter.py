@@ -14,6 +14,8 @@ from tests.support.images import signed_image, uimage_payload, write_meminfo, wr
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "integration" / "openwrt-package" / "files" / "usr" / "sbin" / "mp716-sysupgrade"
+ALLOWLIST = ROOT / "integration" / "ram-web" / "mp716-config.allow"
+PREINIT = ALLOWLIST.with_name("79_mp716_upgrade_config")
 EXE = ROOT / "build" / "host" / ("mp716-upgraded.exe" if os.name == "nt" else "mp716-upgraded")
 
 
@@ -48,14 +50,17 @@ class SysupgradeAdapterTests(unittest.TestCase):
         bindir.mkdir(parents=True)
         self.trace = self.root / "trace"
         self.script = self.root / SCRIPT.name
-        self.script.write_bytes(SCRIPT.read_text(encoding="utf-8").encode("utf-8"))
+        self.allowlist = self.root / "config.allow"
+        self.allowlist.write_bytes(ALLOWLIST.read_bytes().replace(b"\r\n", b"\n"))
+        source = SCRIPT.read_text(encoding="utf-8").replace(
+            "CONFIG_ALLOWLIST=/lib/upgrade/mp716-config.allow",
+            f'CONFIG_ALLOWLIST="{posix(self.allowlist)}"',
+        )
+        self.script.write_bytes(source.encode("utf-8"))
         for name, body in {
             "mtd": 'printf "mtd\\n" >> "$MP716_TRACE"\nexit 98\n',
             "sysupgrade": (
                 'printf "sysupgrade %s\\n" "$*" >> "$MP716_TRACE"\n'
-                'if [ "$1" = -b ]; then\n'
-                '  [ -z "${MP716_BACKUP_FAIL:-}" ] || exit 95\n'
-                '  tar -czf "$2" -C "$MP716_TEST_ROOT/old-root" etc\n  exit $?\nfi\n'
                 'test_only=0\n[ "$1" != -T ] || { test_only=1; shift; }\n'
                 'if [ "$1" = -f ]; then cp "$2" "$MP716_TEST_ROOT/submitted.tgz"; shift 2; fi\n'
                 '[ "$1" != -n ] || shift\n'
@@ -87,8 +92,14 @@ class SysupgradeAdapterTests(unittest.TestCase):
         (self.root / "upgrade.pub").write_bytes(public)
         write_profile(self.root / "device.profile")
         write_meminfo(self.root / "meminfo", 40000)
-        (self.root / "old-root" / "etc").mkdir(parents=True)
-        (self.root / "old-root" / "etc" / "old-config").write_text("keep me", encoding="ascii")
+        for name in (
+            "etc/config/wireless", "etc/config/network", "etc/config/firewall",
+            "etc/mp716-vpn/client.ovpn", "etc/shadow", "etc/sysupgrade.conf",
+            "www/index.html", "www/mp716/index.html", "usr/share/mp716/httpd.uc",
+        ):
+            path = self.root / "old-root" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("old fixture", encoding="ascii")
         self.vendor = self.root / "vendor.bin"
         self.vendor.write_bytes(b"\x27\x05\x19\x56" + b"\x00" * 8)
         self.unknown = self.root / "notes.txt"
@@ -199,7 +210,12 @@ class SysupgradeAdapterTests(unittest.TestCase):
         self.assertFalse((self.root / "sysupgrade.pending").exists())
         with tarfile.open(self.root / "submitted.tgz") as archive:
             names = {name.removeprefix("./") for name in archive.getnames()}
-            self.assertEqual("etc/old-config" in names, keep)
+            for name in ("etc/config/wireless", "etc/config/network", "etc/config/firewall",
+                         "etc/mp716-vpn/client.ovpn", "etc/shadow"):
+                self.assertEqual(name in names, keep, name)
+            self.assertTrue(names.isdisjoint({
+                "etc/sysupgrade.conf", "www/index.html", "www/mp716/index.html", "usr/share/mp716/httpd.uc",
+            }))
             if not keep:
                 self.assertEqual(names, {"etc/mp716-upgrade/sysupgrade.pending"})
             pending = archive.extractfile("./etc/mp716-upgrade/sysupgrade.pending")
@@ -247,11 +263,35 @@ class SysupgradeAdapterTests(unittest.TestCase):
     def test_config_backup_failure_reports_terminal_state_without_flash(self) -> None:
         self.platform.write_text("confirmed\n", encoding="utf-8")
         self.gate.write_text("serial-recovery-verified\n", encoding="utf-8")
-        self.env["MP716_BACKUP_FAIL"] = "1"
+        self.allowlist.unlink()
         proc = self.run_adapter("apply", posix(self.custom), "--keep-config")
         self.assertEqual(proc.returncode, 1, proc.stderr)
         trace = self.trace.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(len(trace), 2)
-        self.assertTrue(trace[1].startswith("sysupgrade -b "), trace)
+        self.assertEqual(len(trace), 1)
+        self.assertTrue(trace[0].startswith("sysupgrade -T "), trace)
         result = json.loads((self.root / "apply-result.json").read_text(encoding="utf-8"))
         self.assertEqual(result["error"], "prepare_config")
+
+    def test_preinit_filters_legacy_backups_before_openwrt_restores_them(self) -> None:
+        old = self.root / "old-root"
+        pending = old / "etc/mp716-upgrade/sysupgrade.pending"
+        pending.parent.mkdir(parents=True)
+        pending.write_bytes(b"pending record")
+        script = self.root / "preinit-filter.sh"
+        hook = PREINIT.read_text(encoding="utf-8").replace("/lib/upgrade/mp716-config.allow", posix(self.allowlist))
+        script.write_bytes(("boot_hook_add() { :; }\n" + hook + '\nmp716_filter_backup "$1" "$2"\n').encode())
+        for mode, flag in (("w:gz", "z"), ("w", "")):
+            archive = self.root / "old-backup.tar"
+            with tarfile.open(archive, mode) as tar:
+                for path in sorted(old.rglob("*")):
+                    if path.is_file():
+                        tar.add(path, arcname="./" + path.relative_to(old).as_posix())
+            result = subprocess.run([self.shell, posix(script), posix(archive), flag],
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with tarfile.open(archive) as filtered:
+                self.assertEqual(set(filtered.getnames()), {
+                    "etc/config/firewall", "etc/config/network", "etc/config/wireless",
+                    "etc/mp716-vpn/client.ovpn", "etc/shadow", "etc/mp716-upgrade/sysupgrade.pending",
+                })
+                self.assertEqual(filtered.extractfile("etc/mp716-upgrade/sysupgrade.pending").read(), pending.read_bytes())

@@ -6,6 +6,10 @@ on:
     paths:
       - 'mp716-firmware-upgrade/web/**'
       - 'mp716-firmware-upgrade/scripts/sync-web-reference.py'
+      - 'mp716-firmware-upgrade/scripts/check-web-release.py'
+      - 'mp716-firmware-upgrade/config/native-api.version'
+      - 'mp716-firmware-upgrade/integration/ram-web/native-routes.json'
+      - 'mp716-firmware-upgrade/integration/ram-web/capabilities.uc'
       - '.github/workflows/mp716-web.yml'
   workflow_dispatch:
 
@@ -34,14 +38,17 @@ jobs:
           cache-dependency-path: mp716-firmware-upgrade/web/package-lock.json
       - name: Verify canonical frontend snapshot
         run: |
+          set -euo pipefail
           mkdir -p build/web-logs
           python3 scripts/sync-web-reference.py 2>&1 | tee build/web-logs/source.log
+          python3 scripts/check-web-release.py 2>&1 | tee build/web-logs/contract.log
       - name: Test and build native Web only
         run: |
           set -euo pipefail
           npm ci --prefix web --no-audit --no-fund 2>&1 | tee build/web-logs/npm-ci.log
           npm test --prefix web 2>&1 | tee build/web-logs/tests.log
           npm run --prefix web build:openwrt 2>&1 | tee build/web-logs/build.log
+          python3 scripts/check-web-release.py --dist web/dist-openwrt 2>&1 | tee build/web-logs/assets.log
           python3 web/tests/test-native-web-package.py 2>&1 | tee build/web-logs/package-tests.log
       - name: Package static assets with source provenance
         run: |

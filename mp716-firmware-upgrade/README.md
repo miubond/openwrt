@@ -2,17 +2,19 @@
 
 面向 MP716（YUNXM / HUAYI，MT7628、64 MiB RAM、8 MiB SPI NOR）的 OpenWrt 固件工程。仓库维护板级配置、镜像配方、Vue 3 固件管理后台、签名验证和 Fake MTD 测试。上游版本固定为 OpenWrt v25.12.6，精确提交见 [config/openwrt.commit](config/openwrt.commit)。
 
+正式固件将 OpenWrt、Vue、Native API 和 VPN 打入同一个升级包。生产签名、Image Builder 快速构建和设备验收见 [固件与 Web 联合发布](docs/joint-firmware-release.md)。
+
 ## 构建测试镜像
 
 在有 OpenWrt 构建依赖的 Linux 主机上使用下列命令。Vue 构建按 `web/package-lock.json` 安装依赖，需 Node.js 22.12 或更新的 LTS。
 
 ```sh
 npm ci --prefix web
-npm run --prefix web build
+npm run --prefix web build:openwrt
 git init build/openwrt-source
 git -C build/openwrt-source fetch --depth 1 https://github.com/openwrt/openwrt.git "$(cat config/openwrt.commit)"
 git -C build/openwrt-source checkout --detach FETCH_HEAD
-bash scripts/build-openwrt-test.sh --lan-candidate web/dist \
+bash scripts/build-openwrt-test.sh --lan-candidate web/dist-openwrt \
     build/openwrt-source config/test-device.profile build/lan-candidate
 ```
 

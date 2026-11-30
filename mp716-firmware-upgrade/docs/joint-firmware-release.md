@@ -1,0 +1,55 @@
+# MP716 固件与 Web 联合发布
+
+正式升级只需上传 `MP716-<version>.mp716upd`。容器内是 MP716 的完整 OpenWrt sysupgrade 镜像。根文件系统内包含 Vue、CGI、ucode Native API、VPN、签名验证和升级服务。
+
+## GitHub Actions
+
+| 工作流 | 用途 | 产物 |
+| --- | --- | --- |
+| MP716 Web Package | 独立构建和测试, 无需编译 OpenWrt | Web ZIP、清单和日志 |
+| MP716 Firmware Package 默认 | 编译完整固件并执行 CI 验证 | Sysupgrade、initramfs、测试签名包 |
+| MP716 Firmware Package `production=true` | 编译并检查两种镜像，再由独立签名任务签名 | 客户升级包、内部镜像和校验清单 |
+| MP716 Firmware Package Image Builder | 复用已编译的 MP716 内核和本地软件包，重打完整 sysupgrade | 内部 sysupgrade、测试签名升级包和检查报告 |
+
+生产签名使用 GitHub 的 `mp716-production` 环境。仓库变量 `MP716_RELEASE_PUBLIC_KEY_HEX` 是已生产登记的 32 字节 Ed25519 公钥的 64 位十六进制编码。环境密钥 `MP716_RELEASE_PRIVATE_KEY_B64` 是同一密钥对的现有 Ed25519 私钥文件的 Base64 内容。签名脚本要求密钥与两个镜像中内置的公钥一致，然后对生成的容器独立离线验签。编译任务只接触公钥。
+
+私钥需要保留在本机时，用 `production=true` 和 `offline_signing=true` 构建，只传递 `release_public_key_hex`。下载 `mp716-production-inputs-<commit>`，在同一 Git 提交的干净固件工作区解压，再调用同一个签名入口：
+
+```sh
+python3 scripts/stage-production-release.py --inputs build/sign-inputs \
+  --public-key /path/outside/repo/upgrade.pub --private-key /path/outside/repo/release.priv \
+  --output build/production-release
+```
+
+完整构建复用仓库记录的 `openwrt_system` 提交快照。修改前端后，先在其源仓库提交，再执行 `scripts/sync-web-reference.py --source <checkout>` 导出快照。CI 校验文件哈希和源码树哈希，运行 `npm run build:openwrt`，通过 `stage.py --web-dist` 集成到根文件系统。快照兼容 `mp716-native/v1`。支持 WireGuard 客户端。WireGuard 服务端不在当前契约中。
+
+固件构建会核对 `/www/index.html`、`/www/mp716/` 的文件及哈希，以及 Native API、CGI、升级服务、VPN 配置和依赖。目标 ucode 使用镜像自身的 MIPS 解释器在 CI 编译检查。容量按 8 MiB 芯片和 7,872 KiB firmware 分区计算，以 64 KiB 擦除块对齐，至少留 1 MiB 给 `rootfs_data`。
+
+## 产物
+
+- `MP716-<version>.mp716upd` 供客户上传。
+- `MP716-<version>-sysupgrade.bin` 供内部研发和系统验证。
+- `MP716-<version>-initramfs.bin` 供 RAM 启动验证。
+- `SHA256SUMS` 和 `build-manifest.json` 记录校验值、字节数、固件和 Web 提交、API 版本、内核及验收状态。
+
+内部归档包含上述所有文件，解压后执行 `sha256sum -c SHA256SUMS`。客户归档仅包含升级包。
+
+## Image Builder
+
+首次全量编译时启用 `export_imagebuilder`。从该次构建日志记录 `MP716 Image Builder manifest SHA256`，后续手动运行工作流时填入 `imagebuilder_run` 和 `imagebuilder_sha256`。快速构建校验清单、归档、已解析的软件包配置和编译输入，随后使用新版 Vue 与 ucode 重新生成 SquashFS。内核、DTS、C 代码、编译配置或 VPN 软件包来源变更后，请重新导出 Image Builder。
+
+OpenWrt Image Builder 不打包编译进内核的 initramfs。需要同版本的 RAM 镜像或正式签名产物时，运行全量固件工作流。
+
+## 配置保留和真机验收
+
+升级白名单位于 `integration/ram-web/mp716-config.allow`。保留 Wi-Fi、LAN、WAN、DHCP、管理员登录、VPN 和已有生产登记等配置。旧 Web、CGI、ucode、运行状态和 `sysupgrade.conf` 不进入升级归档。从旧版本升级时，新固件的 preinit 同样过滤旧适配器生成的归档。
+
+使用独立 MP716 验收机，保存可恢复的配置和恢复路径后验证以下场景。每项核对 Web 首页、登录、Native API、固件页和声明支持的 VPN 功能。记录升级包的 SHA256 和实际设备版本。
+
+| 场景 | 验收条件 |
+| --- | --- |
+| 保留配置升级 | 原管理地址、Wi-Fi、WAN、登录和 VPN 配置保留。新 Web 和 API 可用，旧运行文件没有从归档恢复。 |
+| 不保留配置升级 | 配置回到镜像默认值；从有线 LAN 获取默认地址后可以打开新版 Web。升级结果能确认启动的是新版本。 |
+| 恢复出厂设置 | 配置清空后重启仍能通过有线 LAN 访问新版 Web 和 Native API。无需安装 Web Package。 |
+
+正式签名与设备刷写放行是独立检查。未登记的设备使用镜像的默认校验模式。保留配置时保留已有设备登记。不保留配置或恢复出厂后，若需启用设备刷写，按现行设备登记流程处理。自动构建将真机状态记录为 `UNVERIFIED`。

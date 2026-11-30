@@ -1,6 +1,7 @@
 """Install the device Web snapshot and the public test key into an OpenWrt overlay."""
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -32,15 +33,17 @@ def stage(
     web_dist: Path | None = None,
     test_key: bool = True,
     test_public_key: Path | None = None,
+    production_public_key: Path | None = None,
 ) -> None:
     key_destination = "etc/mp716-upgrade/upgrade.pub"
     public_key = None
-    if test_public_key is not None:
-        if not test_key:
-            raise SystemExit("A test public key cannot be used with --no-test-key")
-        public_key = test_public_key.read_bytes()
+    if test_public_key is not None or production_public_key is not None:
+        key = production_public_key or test_public_key
+        public_key = key.read_bytes()
         if len(public_key) != 32:
-            raise SystemExit("Expected a 32-byte raw Ed25519 test public key")
+            raise SystemExit("Expected a 32-byte raw Ed25519 public key")
+    if production_public_key is not None and web_dist is None:
+        raise SystemExit("Production requires a newly built native Vue distribution")
     paths = {
         "rootfs/www/cgi-bin/mp716": ("www/cgi-bin/mp716", 0o755),
         "rootfs/usr/share/rpcd/acl.d/mp716.json": ("usr/share/rpcd/acl.d/mp716.json", 0o644),
@@ -70,24 +73,20 @@ def stage(
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(public_key)
         destination.chmod(0o644)
+        if production_public_key is not None:
+            destination.with_name("production-release.sha256").write_text(
+                hashlib.sha256(public_key).hexdigest() + "\n", encoding="ascii"
+            )
     if web_dist is not None:
         if not (web_dist / "index.html").is_file():
             raise SystemExit(f"Missing built Vue frontend: {web_dist}")
         shutil.copytree(web_dist, root / "www/mp716", dirs_exist_ok=True)
-        # Serve the native Vue entry directly at the management IP. Assets and
-        # the legacy /mp716/ entry keep their existing, API-independent paths.
-        shutil.copyfile(web_dist / "index.html", root / "www/index.html")
+    # Serve the same entry at both the management IP and /mp716/.
+    shutil.copyfile(root / "www/mp716/index.html", root / "www/index.html")
     gateway = root / "usr/share/mp716/httpd.uc"
     gateway.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(__file__).with_name("httpd.uc"), gateway)
     gateway.chmod(0o644)
-    exp_dir = gateway.parent / "experiment"
-    exp_dir.mkdir(parents=True, exist_ok=True)
-    for exp_name in ("rpcd-native-readonly.uc", "README-rpcd-ubus.md"):
-        src = Path(__file__).parent / "experiment" / exp_name
-        if src.is_file():
-            shutil.copyfile(src, exp_dir / exp_name)
-            (exp_dir / exp_name).chmod(0o644)
     cgi = root / "www/cgi-bin/mp716"
     shutil.copyfile(Path(__file__).with_name("cgi-mp716"), cgi)
     cgi.chmod(0o755)
@@ -128,14 +127,14 @@ def stage(
     timefix_init.chmod(0o755)
     keep = root / "lib/upgrade/keep.d/mp716-admin"
     keep.parent.mkdir(parents=True, exist_ok=True)
-    keep.write_text(
-        "/etc/mp716-admin/\n/etc/mp716-vpn/\n/etc/mp716-upgrade/installed.at\n"
-        "/etc/mp716-upgrade/device.profile\n/etc/mp716-upgrade/upgrade.pub\n"
-        "/etc/mp716-upgrade/production-release.sha256\n"
-        "/etc/mp716-upgrade/recovery-policy\n"
-        "/etc/mp716-upgrade/flash-gate\n/etc/mp716-upgrade/platform\n/etc/mp716-upgrade/upgrade-policy\n",
-        encoding="ascii",
-    )
+    allowlist = Path(__file__).with_name("mp716-config.allow")
+    paths = allowlist.read_text(encoding="ascii").splitlines()
+    (keep.parent.parent / allowlist.name).write_text("\n".join(paths) + "\n", encoding="ascii")
+    keep.write_text("".join(f"/{name}\n" for name in paths), encoding="ascii")
+    preinit = root / "lib/preinit/79_mp716_upgrade_config"
+    preinit.parent.mkdir(parents=True, exist_ok=True)
+    preinit.write_bytes(Path(__file__).with_name(preinit.name).read_bytes().replace(b"\r\n", b"\n"))
+    preinit.chmod(0o755)
     sysupgrade = (
         Path(__file__).resolve().parents[1]
         / "openwrt-package"
@@ -184,8 +183,10 @@ if __name__ == "__main__":
     key_options = parser.add_mutually_exclusive_group()
     key_options.add_argument("--no-test-key", action="store_true")
     key_options.add_argument("--test-public-key", type=Path)
+    key_options.add_argument("--production-public-key", type=Path)
     args = parser.parse_args()
     stage(
         args.bundle, args.root, web_dist=args.web_dist,
         test_key=not args.no_test_key, test_public_key=args.test_public_key,
+        production_public_key=args.production_public_key,
     )

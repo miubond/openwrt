@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Assemble a production-signed delivery from an inspected native image pair."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT))
+
+from packer.mp716_fwverify import load_profile, load_public_key
+from packer.size_budget import ROOTFS_DATA_BUDGET_BYTES, check_mp716upd
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def config(name):
+    return (PROJECT / "config" / name).read_text(encoding="ascii").strip()
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def artifact(directory, pattern):
+    paths = sorted(directory.glob(pattern))
+    require(len(paths) == 1 and paths[0].is_file(), f"Expected one {pattern} in {directory}")
+    return paths[0]
+
+
+def invoke(args, report):
+    result = subprocess.run(args, cwd=PROJECT, stdout=subprocess.PIPE, check=False)
+    report.write_bytes(result.stdout)
+    require(result.returncode == 0, f"Failed {Path(args[1]).name}: {result.stdout.decode(errors='replace')}")
+    return read_json(report)
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(PROJECT), *args], text=True).strip()
+
+
+def release(inputs, public_path, key, output):
+    version = config("firmware.version")
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "Invalid firmware version")
+    commit = git("rev-parse", "HEAD")
+    require(commit == os.environ.get("GITHUB_SHA", commit), "Release checkout commit mismatch")
+    epoch = int(git("show", "-s", "--format=%ct", commit))
+    build_time = datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    source = read_json(PROJECT / "web/frontend-source.json")
+    web_version = read_json(PROJECT / "web/package.json")["version"]
+    lan, ram = inputs / "target-images", inputs / "ram-images"
+    sysupgrade = artifact(lan, "*-yunxm_mp716-squashfs-sysupgrade.bin")
+    initramfs = artifact(ram, "*-yunxm_mp716-initramfs*-kernel.bin")
+    api = config("native-api.version")
+    native = read_json(lan / "sysupgrade-metadata.json")
+    require("yunxm,mp716" in native["supported_devices"]
+            and native["version"]["version"] == config("openwrt.version")
+            and native["version"]["target"] == "ramips/mt76x8", "OpenWrt target metadata mismatch")
+    inspected = read_json(lan / "joint-image.json")
+    require(inspected["image_sha256"] == digest(sysupgrade) and inspected["api_contract"] == api
+            and inspected["firmware_source_commit"] == commit
+            and inspected["overlay_bytes"] >= ROOTFS_DATA_BUDGET_BYTES, "Sysupgrade inspection mismatch")
+    for image, directory in ((sysupgrade, lan), (initramfs, ram)):
+        abi = read_json(directory / "vpn-plugin-abi-report.json")
+        require(abi["image_sha256"] == digest(image), "VPN ABI report does not match image")
+        require("ucode compile passed" in (directory / "ucode-compile.log").read_text(encoding="utf-8"),
+                f"Missing target ucode compile check for {image.name}")
+    public = load_public_key(public_path)
+    require(public == (lan / "sysupgrade-upgrade.pub").read_bytes() == (ram / "ram-upgrade.pub").read_bytes(),
+            "Embedded release key differs from the trusted signing key")
+    profile = load_profile(inputs / "target-device.profile")
+    release_profile = load_profile(PROJECT / "config/production-device.profile")
+    require(profile == {**release_profile, "installed_custom_firmware": version, "web_ui": web_version},
+            "Production device profile mismatch")
+    if output.exists():
+        raise ValueError(f"Release output already exists: {output}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as staging:
+        stage = Path(staging)
+        package = stage / f"MP716-{version}.mp716upd"
+        invoke([sys.executable, "scripts/release_preflight.py", "--payload", str(sysupgrade),
+                "--private-key", str(key), "--trusted-public-key", str(public_path),
+                "--out", str(package), "--hardware-revision", profile["hardware_revision"],
+                "--firmware-version", version, "--base-firmware", profile["base_firmware"],
+                "--web-ui", web_version, "--upgrade-engine", profile["upgrade_engine"],
+                "--build-time", build_time], stage / "pack.json")
+        verification = invoke([sys.executable, "packer/mp716_fwverify.py", str(package),
+                               "--public-key", str(public_path), "--profile",
+                               str(PROJECT / "config/production-device.profile")], stage / "offline-verify.json")
+        require(verification["ok"] and verification["payload_sha256"] == inspected["image_sha256"],
+                "Signed package does not match the inspected payload")
+        size = check_mp716upd(package)
+        require(size.ok, size.reason)
+        sys_name = stage / f"MP716-{version}-sysupgrade.bin"
+        ram_name = stage / f"MP716-{version}-initramfs.bin"
+        shutil.copyfile(sysupgrade, sys_name)
+        shutil.copyfile(initramfs, ram_name)
+        files = [
+            {"name": path.name, "sha256": digest(path), "bytes": path.stat().st_size, "purpose": purpose}
+            for path, purpose in ((package, "production_upgrade"), (sys_name, "internal_sysupgrade"),
+                                  (ram_name, "ram_verification"))
+        ]
+        manifest = {
+            "product": "MP716", "board": "yunxm,mp716", "hardware_revision": profile["hardware_revision"],
+            "firmware_version": version, "firmware_source_commit": commit, "build_time_utc": build_time,
+            "openwrt_version": config("openwrt.version"), "openwrt_commit": config("openwrt.commit"),
+            "kernel": inspected["kernel"], "web_version": web_version,
+            "frontend_source_commit": source["source_commit"],
+            "frontend_source_tree_sha256": source["source_tree_sha256"],
+            "api_contract": api, "api_source_commit": commit, "upgrade_engine": profile["upgrade_engine"],
+            "signing_public_key_sha256": hashlib.sha256(public).hexdigest(),
+            "flash_span_bytes": size.flash_image_bytes, "overlay_bytes": inspected["overlay_bytes"],
+            "offline_signature_verified": True, "hardware_acceptance": "UNVERIFIED",
+            "customer_upgrade_file": package.name, "artifacts": files,
+        }
+        manifest_path = stage / "build-manifest.json"
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        (stage / "SHA256SUMS").write_text(
+            "".join(f"{item['sha256']}  {item['name']}\n" for item in files)
+            + f"{digest(manifest_path)}  {manifest_path.name}\n", encoding="ascii",
+        )
+        shutil.copyfile(inputs / "target-device.profile", stage / "device.profile")
+        shutil.copyfile(lan / "openwrt.config", stage / "openwrt.config")
+        shutil.copyfile(lan / "joint-image.json", stage / "joint-image.json")
+        stage.rename(output)
+    print(json.dumps(manifest))
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("inputs", "public-key", "private-key", "output"):
+        parser.add_argument(f"--{name}", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        release(args.inputs.resolve(), args.public_key.resolve(), args.private_key.resolve(), args.output.resolve())
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f"{exc}\n")

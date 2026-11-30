@@ -94,8 +94,10 @@ class NativeAdminStageTests(unittest.TestCase):
         self.assertIn('tick_system()', tick)
         self.assertIn('warm_api_cache', tick)
         keep = (self.root / 'lib/upgrade/keep.d/mp716-admin').read_text()
-        self.assertIn('/etc/mp716-vpn/', keep)
-        self.assertIn('/etc/mp716-admin/', keep)
+        paths = keep.splitlines()
+        self.assertIn('/etc/mp716-vpn/client.ovpn', paths)
+        self.assertIn('/etc/mp716-admin/port-map.json', paths)
+        self.assertFalse(any(path.endswith('/') or path.startswith('/www/') for path in paths))
         for name in ('flash-gate', 'platform', 'upgrade-policy', 'device.profile', 'upgrade.pub',
                      'production-release.sha256', 'recovery-policy'):
             self.assertIn(f'/etc/mp716-upgrade/{name}', keep)

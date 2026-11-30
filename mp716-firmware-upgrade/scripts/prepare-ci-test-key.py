@@ -1,5 +1,6 @@
 """Prepare the Ed25519 public key shared by a CI build and its test package."""
 
+import argparse
 import os
 from pathlib import Path
 
@@ -8,7 +9,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 if __name__ == "__main__":
-    output = Path("build/ci-release")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=Path("build/ci-release"))
+    output = parser.parse_args().output
     output.mkdir(parents=True, exist_ok=True)
     configured_key = os.environ.get("MP716_CI_SIGNING_KEY")
     if configured_key:

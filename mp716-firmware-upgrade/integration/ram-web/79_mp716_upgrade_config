@@ -1,0 +1,53 @@
+#!/bin/sh
+# This hook runs after mount_root and before OpenWrt restores the upgrade tar.
+# Capture the allowlist from the new root before the old overlay is mounted.
+MP716_CONFIG_PATHS="$(cat /lib/upgrade/mp716-config.allow)"
+
+mp716_filter_backup() (
+	archive="$1"
+	format="$2"
+	umask 077
+	work="$(mktemp -d /tmp/mp716-config.XXXXXX)" || exit 1
+	trap 'rm -rf "$work"' EXIT
+	mkdir "$work/files" || exit 1
+	tar "-tv${format}f" "$archive" > "$work/list" || exit 1
+	: > "$work/selected"
+	for path in $MP716_CONFIG_PATHS etc/mp716-upgrade/sysupgrade.pending; do
+		entry="$(awk -v wanted="$path" '
+			{
+				name = $NF
+				sub(/^\.\//, "", name)
+				if (name != wanted) next
+				count++
+				if ($1 ~ /^-/) selected = $NF
+			}
+			END {
+				if (count > 1 || (count && !selected)) exit 1
+				if (selected) print selected
+			}
+		' "$work/list")" || exit 1
+		[ -n "$entry" ] || continue
+		mkdir -p "$work/files/${path%/*}" || exit 1
+		# Stream only the selected regular file. No path, link or device
+		# from the old archive is ever extracted into either root filesystem.
+		(ulimit -f 1024; tar "-xO${format}f" "$archive" "$entry") > "$work/files/$path" || exit 1
+		printf '%s\n' "$path" >> "$work/selected"
+	done
+	tar "-c${format}f" "$archive.mp716-filtered" -C "$work/files" -T "$work/selected" &&
+		mv -f "$archive.mp716-filtered" "$archive"
+)
+
+mp716_filter_upgrade_config() {
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = 'yunxm,mp716' ] || return 0
+	for archive in /sysupgrade.tgz /tmp/sysupgrade.tar; do
+		[ -f "$archive" ] || continue
+		format=''
+		[ "$archive" != /sysupgrade.tgz ] || format=z
+		if ! mp716_filter_backup "$archive" "$format"; then
+			echo "MP716: rejected unsafe configuration archive $archive"
+			mv -f "$archive" "$archive.mp716-rejected" || rm -f "$archive"
+		fi
+	done
+}
+
+boot_hook_add preinit_mount_root mp716_filter_upgrade_config
