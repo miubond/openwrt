@@ -22,7 +22,16 @@ grep -Fxq 'CONFIG_TARGET_ramips_mt76x8_DEVICE_yunxm_mp716=y' "$config"
 grep -Fxq 'CONFIG_IB_STANDALONE=y' "$config"
 grep -Fxq 'Target-Profile: DEVICE_yunxm_mp716' "$tree/.targetinfo"
 grep -Fxq 'Target-Profile-SupportedDevices: yunxm,mp716' "$tree/.targetinfo"
-packages=$(sed -nE 's/^CONFIG_PACKAGE_([A-Za-z0-9_+.-]+)=y$/\1/p' "$config" | paste -sd ' ' -)
+# Some CONFIG_PACKAGE_* entries are Kconfig options within a package.
+packages=$(awk '
+  FNR == NR { if ($1 == "Package:") available[$2] = 1; next }
+  /^CONFIG_PACKAGE_[A-Za-z0-9_+.-]+=y$/ {
+    name = $0
+    sub(/^CONFIG_PACKAGE_/, "", name)
+    sub(/=y$/, "", name)
+    if (name in available) print name
+  }
+' "$tree/.packageinfo" "$config" | paste -sd ' ' -)
 test -n "$packages"
 overlay="$work/files"
 unset MP716_CI_SIGNING_KEY
@@ -39,6 +48,11 @@ repositories=("$tree"/repositories*)
 if [ "${#repositories[@]}" -gt 0 ] && grep -qsE '^[[:space:]]*([^#]*[[:space:]])?https?://' "${repositories[@]}"; then
   echo "Expected a standalone builder with local package repositories only" >&2
   exit 1
+fi
+# Standalone APK builders have an explicit local index but no feed list.
+# apk still expects the repositories-file passed by the OpenWrt Makefile.
+if grep -Fxq 'CONFIG_USE_APK=y' "$config" && [ ! -e "$tree/repositories" ]; then
+  : > "$tree/repositories"
 fi
 # The exported profile is deliberately non-default in OpenWrt. Select it
 # explicitly without changing the metadata or opening other device profiles.
