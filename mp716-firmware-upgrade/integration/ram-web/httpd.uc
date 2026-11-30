@@ -41,16 +41,25 @@ function setup_password(ubus, password) {
 		return fail(400, 'VALIDATION', '管理员密码必须为 8–32 位且不能含控制字符');
 	if (!acquire())
 		return fail(409, 'BUSY', '首次设置正在进行，请稍后重试');
+	let result = 'failed';
 	try {
-		if (!root_password_unset(readfile('/etc/shadow')))
-			return fail(409, 'BUSY', '管理员密码已设置，请刷新后登录');
-		let process = popen('/bin/busybox passwd root >/dev/null 2>&1', 'w');
-		if (!process) return fail(500, 'INTERNAL', '无法启动管理员初始化');
-		process.write(password + '\n' + password + '\n');
-		if (process.close() != 0) return fail(500, 'INTERNAL', '无法保存管理员密码');
-	} finally {
-		release();
+		if (!root_password_unset(readfile('/etc/shadow'))) {
+			result = 'already-set';
+		} else {
+			let process = popen('/bin/busybox passwd root >/dev/null 2>&1', 'w');
+			if (process) {
+				process.write(password + '\n' + password + '\n');
+				if (process.close() == 0) result = 'saved';
+			}
+		}
+	} catch (e) {
+		result = 'failed';
 	}
+	release();
+	if (result == 'already-set')
+		return fail(409, 'BUSY', '管理员密码已设置，请刷新后登录');
+	if (result != 'saved')
+		return fail(500, 'INTERNAL', '无法保存管理员密码');
 	return true;
 }
 
