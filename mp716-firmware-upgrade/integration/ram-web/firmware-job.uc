@@ -2,7 +2,7 @@
 /**
  * 上传、验签和 apply 共用一个 /tmp 镜像。验签任务由管理服务启动。
  */
-import { popen, stdin, writefile, unlink, chmod, stat, statvfs, readfile, mkdir, open, rename, glob } from 'fs';
+import { popen, stdin, writefile, unlink, chmod, stat, readfile, mkdir, open, rename, glob } from 'fs';
 
 export const FIRMWARE_MAX_BYTES = 8060928;
 export const STREAM_CHUNK = 65536;
@@ -77,11 +77,18 @@ function mem_available_kb() {
 	return field ? int(field[2]) : 0;
 }
 
+function tmp_free_kb() {
+	let child = popen('df -k /tmp 2>/dev/null | awk \'NR==2 {print $4}\'', 'r');
+	if (!child) return 0;
+	let kb = int(trim(child.read('all') || '0'));
+	child.close();
+	return kb > 0 ? kb : 0;
+}
+
 export function firmware_capacity_check(file_bytes, phase) {
 	phase = lc(trim(phase || 'upload'));
 	let mem = mem_available_kb();
-	let fs = statvfs(JOB_ROOT);
-	let tmp = fs ? int(fs.freesize / 1024) : 0;
+	let tmp = tmp_free_kb();
 	let image_kb = int((file_bytes + 1023) / 1024);
 	// Verification reads the staged container. Only apply needs room for extraction.
 	let need_mem = (phase == 'upload' ? image_kb : 0) + MEM_VERIFY_EXTRA_KB;
@@ -195,13 +202,25 @@ export function with_job_lock(callback) {
 	return result;
 };
 
+function job_age(job) {
+	return job.started_uptime != null ? clock(true)[0] - job.started_uptime : time() - job.created_at;
+}
+
 export function job_can_apply(job) {
 	return job?.phase == 'verified' && job_age(job) < VERIFIED_TTL && !!stat(job.path);
 };
 
-function job_age(job) {
-	return job.started_uptime != null ? clock(true)[0] - job.started_uptime : time() - job.created_at;
-}
+export function job_mark_phase(id, phase, extra) {
+	/* Mutations run under the lock. Ignore the worker result here; status reconciles it separately. */
+	let job = load_json(job_meta_path(id));
+	if (job?.job_id != id) return false;
+	job.phase = phase;
+	job.updated_at = time();
+	if (type(extra) == 'object')
+		for (let k, v in extra)
+			job[k] = v;
+	return store_job(job);
+};
 
 function cleanup_job(job) {
 	if (!job) return;
@@ -418,18 +437,6 @@ export function job_status_payload(id) {
 		capacity: job.capacity || null,
 		applyReport: job.apply_report || null,
 	};
-};
-
-export function job_mark_phase(id, phase, extra) {
-	/* Mutations run under the lock. Ignore the worker result here; status reconciles it separately. */
-	let job = load_json(job_meta_path(id));
-	if (job?.job_id != id) return false;
-	job.phase = phase;
-	job.updated_at = time();
-	if (type(extra) == 'object')
-		for (let k, v in extra)
-			job[k] = v;
-	return store_job(job);
 };
 
 export function job_mark_boot_confirmed() {

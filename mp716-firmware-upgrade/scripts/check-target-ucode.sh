@@ -48,7 +48,10 @@ for entry in "${entrypoints[@]}"; do
 		-c -s -o "/mp716-ci/output/$entry.ucb" "/usr/share/mp716/$entry.uc"
 	test -s "$root/mp716-ci/output/$entry.ucb"
 done
-install -m 644 "$project/integration/ram-web/tests/auth-bootstrap.uc" "$root/mp716-ci/auth-bootstrap-test.uc"
-sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
-	/mp716-ci/auth-bootstrap-test.uc
+install -d -m 1777 "$root/tmp"
+for test in auth-bootstrap firmware-job; do
+	install -m 644 "$project/integration/ram-web/tests/$test.uc" "$root/mp716-ci/$test-test.uc"
+	sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
+		"/mp716-ci/$test-test.uc"
+done
 echo "ucode compile passed ($image_type, ${#entrypoints[@]} entry points)"
