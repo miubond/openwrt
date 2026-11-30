@@ -1,9 +1,8 @@
 'use strict';
 /**
- * 两阶段固件任务：落盘 /tmp（不写 overlay），验签后返回 job_id；apply 仅在刷写门开启时异步提交。
- * 对外状态：UPLOADING | VERIFIED | SUBMITTED | APPLYING | REBOOTING | BOOT_CONFIRMED | FAILED | UNKNOWN
+ * 上传、验签和 apply 共用一个 /tmp 镜像。验签任务由管理服务启动。
  */
-import { popen, stdin, writefile, unlink, chmod, stat, readfile, mkdir, open, rename, glob } from 'fs';
+import { popen, stdin, writefile, unlink, chmod, stat, statvfs, readfile, mkdir, open, rename, glob } from 'fs';
 
 export const FIRMWARE_MAX_BYTES = 8060928;
 export const STREAM_CHUNK = 65536;
@@ -12,10 +11,11 @@ const JOB_DIR = JOB_ROOT + '/jobs';
 const JOB_LOCK = JOB_ROOT + '/jobs.lock';
 const ACTIVE_JOB = JOB_ROOT + '/active-job.json';
 const APPLY_RESULT = JOB_ROOT + '/apply-result.json';
-/** 仅验签落盘（与 VERIFY_RESERVE 2MiB 对齐，避免 64MB 机在常态内存下无法上传）；apply 分支只以它防 OOM */
 const MEM_VERIFY_EXTRA_KB = 2 * 1024;
 const TMP_MIN_EXTRA_KB = 512;
 const VERIFIED_TTL = 30 * 60;
+const VERIFY_TIMEOUT = 90;
+const VERIFY_DEADLINE = VERIFY_TIMEOUT + 30;
 
 function shellquote(v) {
 	return "'" + replace(v, "'", "'\\''") + "'";
@@ -24,6 +24,8 @@ function shellquote(v) {
 function upper_state(name) {
 	name = lc(trim(name || ''));
 	if (name == 'uploading') return 'UPLOADING';
+	if (name == 'queued') return 'QUEUED';
+	if (name == 'verifying') return 'VERIFYING';
 	if (name == 'verified') return 'VERIFIED';
 	if (name == 'submitted') return 'SUBMITTED';
 	if (name == 'applying') return 'APPLYING';
@@ -71,34 +73,19 @@ export function firmware_boot_result() {
 };
 
 function mem_available_kb() {
-	let child = popen('awk \'/^MemAvailable:/ {print $2}\' /proc/meminfo 2>/dev/null', 'r');
-	if (!child) return 0;
-	let kb = int(trim(child.read('all') || '0'));
-	child.close();
-	return kb > 0 ? kb : 0;
-}
-
-function tmp_free_kb() {
-	let child = popen('df -k /tmp 2>/dev/null | awk \'NR==2 {print $4}\'', 'r');
-	if (!child) return 0;
-	let kb = int(trim(child.read('all') || '0'));
-	child.close();
-	return kb > 0 ? kb : 0;
+	let field = match(readfile('/proc/meminfo') || '', /(^|\n)MemAvailable:[ \t]+([0-9]+)/);
+	return field ? int(field[2]) : 0;
 }
 
 export function firmware_capacity_check(file_bytes, phase) {
 	phase = lc(trim(phase || 'upload'));
 	let mem = mem_available_kb();
-	let tmp = tmp_free_kb();
-	let need_mem;
-	if (phase == 'apply') {
-		/* 容器已在 /tmp；HTTP 层仅防 OOM。完整 payload+8MiB 预算由 mp716-sysupgrade 停服后判定。 */
-		need_mem = MEM_VERIFY_EXTRA_KB;
-	} else {
-		let mem_extra = MEM_VERIFY_EXTRA_KB;
-		need_mem = int((file_bytes + 1023) / 1024) + mem_extra;
-	}
-	let need_tmp = int((file_bytes + 1023) / 1024) + TMP_MIN_EXTRA_KB;
+	let fs = statvfs(JOB_ROOT);
+	let tmp = fs ? int(fs.freesize / 1024) : 0;
+	let image_kb = int((file_bytes + 1023) / 1024);
+	// Verification reads the staged container. Only apply needs room for extraction.
+	let need_mem = (phase == 'upload' ? image_kb : 0) + MEM_VERIFY_EXTRA_KB;
+	let need_tmp = (phase == 'verify' ? 0 : image_kb) + TMP_MIN_EXTRA_KB;
 	if (file_bytes <= 0 || file_bytes > FIRMWARE_MAX_BYTES)
 		return { ok: false, code: 'VALIDATION', message: '固件文件不能超过 8M', memAvailableKb: mem, tmpFreeKb: tmp };
 	if (tmp < need_tmp)
@@ -138,19 +125,25 @@ function load_json(path) {
 	}
 }
 
-function store_job(job) {
-	store_json(job_meta_path(job.job_id), job);
-	store_json(ACTIVE_JOB, { job_id: job.job_id, updated: time() });
-}
-
-function store_json(path, row) {
+function write_json_file(path, row) {
 	let temporary = path + '.new';
 	if (writefile(temporary, sprintf('%J\n', row)) == null ||
 	    !chmod(temporary, 0600) || !rename(temporary, path)) {
 		unlink(temporary);
-		die('无法保存固件任务');
+		return false;
 	}
-}
+	return true;
+};
+
+function store_job(job) {
+	if (!write_json_file(job_meta_path(job.job_id), job))
+		return false;
+	let pointer = load_json(ACTIVE_JOB);
+	if (pointer?.job_id == job.job_id || write_json_file(ACTIVE_JOB, { job_id: job.job_id }))
+		return true;
+	unlink(job_meta_path(job.job_id));
+	return false;
+};
 
 /* mp716-sysupgrade 在 CGI 返回 submitted 之后才失败，结果只能经此文件回传 */
 function reconcile_apply_result(job) {
@@ -194,14 +187,21 @@ export function with_job_lock(callback) {
 	}
 	let result;
 	try { result = callback(); }
-	catch (e) { lock.close(); die(e); }
+	catch (e) {
+		lock.close();
+		return { error: { code: 'INTERNAL', message: e.message || sprintf('%s', e) } };
+	}
 	lock.close();
 	return result;
 };
 
 export function job_can_apply(job) {
-	return job?.phase == 'verified' && time() - job.created_at < VERIFIED_TTL;
+	return job?.phase == 'verified' && job_age(job) < VERIFIED_TTL && !!stat(job.path);
 };
+
+function job_age(job) {
+	return job.started_uptime != null ? clock(true)[0] - job.started_uptime : time() - job.created_at;
+}
 
 function cleanup_job(job) {
 	if (!job) return;
@@ -233,7 +233,8 @@ function parse_verify_report(raw, status, require_no_flash) {
 }
 
 function run_check(path, require_no_flash) {
-	let child = popen('/usr/sbin/mp716-upgraded check --image ' + shellquote(path) +
+	let timeout = '/bin/busybox timeout -s KILL ' + VERIFY_TIMEOUT + ' ';
+	let child = popen(timeout + '/usr/sbin/mp716-upgraded check --image ' + shellquote(path) +
 		' --meminfo /proc/meminfo --require-memory', 'r');
 	if (child) {
 		let raw = child.read('all');
@@ -243,7 +244,10 @@ function run_check(path, require_no_flash) {
 			return parse_verify_report(raw, status, require_no_flash);
 		} catch (e) { }
 	}
-	child = popen('sh -c "/usr/sbin/mp716-package-verify < ' + path + '"', 'r');
+	// The legacy verifier stages stdin again. Use the file-based verifier when installed.
+	if (stat('/usr/sbin/mp716-upgraded'))
+		return { error: '固件校验器未返回结果' };
+	child = popen(timeout + '/usr/sbin/mp716-package-verify < ' + shellquote(path), 'r');
 	if (!child) return { error: '无法启动固件校验器' };
 	return parse_verify_report(child.read('all'), child.close(), require_no_flash);
 }
@@ -262,58 +266,123 @@ export function reverify_job_image(job) {
 	return check;
 };
 
-export function stream_firmware_upload(size) {
-	return with_job_lock(() => {
-		let active = load_active_job();
-		if (active && index(['uploading', 'submitted', 'applying', 'rebooting'], active.phase) >= 0)
-			return { error: { code: 'DEVICE_BUSY', message: '已有进行中的升级任务', job_id: active.job_id } };
-		/* 新上传替换闲置镜像，先释放旧包占用的 tmpfs。 */
-		cleanup_job(active);
-		for (let orphan in glob(JOB_DIR + '/*.mp716upd') || [])
-			unlink(orphan);
-		let cap = firmware_capacity_check(size, 'upload');
-		if (!cap.ok) return { error: cap };
-		let id = new_job_id();
-		let path = job_image_path(id);
-		let writer = popen('/bin/sh -c ' + shellquote('cat > ' + path), 'w');
-		if (!writer) return { error: { message: '无法保存固件文件' } };
-		let got = 0;
-		while (got < size) {
-			let n = size - got;
-			if (n > STREAM_CHUNK) n = STREAM_CHUNK;
-			let chunk = stdin.read(n);
-			if (type(chunk) != 'string' || !length(chunk)) {
-				writer.close();
-				unlink(path);
-				return { error: { message: '固件上传不完整' } };
-			}
-			writer.write(chunk);
-			got += length(chunk);
+function verify_staged_job(job) {
+	let cap = firmware_capacity_check(job.size, 'verify');
+	job.capacity.after = cap;
+	if (!cap.ok)
+		return { error: cap };
+	let check = reverify_job_image(job);
+	if (check.error) {
+		let low_memory = check.report?.error == 'low_memory';
+		return { error: { code: low_memory ? 'LOW_MEMORY' : 'VALIDATION',
+			message: check.error, details: check.report } };
+	}
+	job.phase = 'verified';
+	job.updated_at = time();
+	job.verify_report = check.report;
+	job.payload_sha256 = check.report.payload_sha256 || check.report.sha256 || '';
+	if (!store_job(job))
+		return { error: { code: 'INTERNAL', message: '无法保存固件任务' } };
+	return { job: job, report: check.report };
+}
+
+function remove_orphan_images() {
+	for (let orphan in glob(JOB_DIR + '/*.mp716upd') || [])
+		unlink(orphan);
+}
+
+function stream_firmware_body(size, async_verify) {
+	let active = load_active_job();
+	if (active && index(['queued', 'verifying', 'submitted', 'applying', 'rebooting'], active.phase) >= 0)
+		return { error: { code: 'DEVICE_BUSY', message: '已有进行中的升级任务', job_id: active.job_id } };
+	cleanup_job(active);
+	remove_orphan_images();
+	let cap = firmware_capacity_check(size, 'upload');
+	if (!cap.ok) return { error: cap };
+	let id = new_job_id();
+	let path = job_image_path(id);
+	let writer = open(path, 'wxe', 0600);
+	if (!writer) return { error: { message: '无法保存固件文件' } };
+	let got = 0;
+	let error;
+	while (got < size) {
+		let n = size - got;
+		if (n > STREAM_CHUNK) n = STREAM_CHUNK;
+		let chunk = stdin.read(n);
+		if (type(chunk) != 'string' || !length(chunk)) {
+			error = '固件上传不完整';
+			break;
 		}
-		if (writer.close() != 0) {
-			unlink(path);
-			return { error: { message: '无法保存固件文件' } };
+		if (writer.write(chunk) != length(chunk)) {
+			error = '无法保存固件文件';
+			break;
 		}
-		chmod(path, 0600);
-		let after = firmware_capacity_check(size, 'verify');
-		let check = run_check(path, true);
-		if (check.error) {
-			unlink(path);
-			return { error: { message: check.error, details: check.report, capacity: after } };
-		}
-		let job = {
-			job_id: id,
-			phase: 'verified',
-			path: path,
-			size: size,
-			payload_sha256: check.report?.payload_sha256 || check.report?.sha256 || '',
-			created_at: time(),
-			verify_report: check.report,
-			capacity: { before: cap, after: after },
-		};
-		store_job(job);
-		return { job: job, report: check.report };
+		got += length(chunk);
+	}
+	let closed = writer.close();
+	if (error || !closed || stat(path)?.size != size) {
+		unlink(path);
+		return { error: { message: error || '无法保存固件文件' } };
+	}
+	let job = {
+		job_id: id, phase: 'queued', path: path, size: size,
+		created_at: time(), started_uptime: clock(true)[0], capacity: { before: cap },
+	};
+	if (async_verify) {
+		if (store_job(job)) return { job: job };
+		unlink(path);
+		return { error: { code: 'INTERNAL', message: '无法保存固件任务' } };
+	}
+	let result = verify_staged_job(job);
+	if (result.error) unlink(path);
+	return result;
+}
+
+export function stream_firmware_upload(size, async_verify) {
+	return with_job_lock(() => stream_firmware_body(size, async_verify));
+};
+
+function fail_verification(job, error) {
+	unlink(job.path);
+	job_mark_phase(job.job_id, 'failed', {
+		message: error.message, verify_error: error.code, verify_report: error.details || null,
+		capacity: job.capacity,
 	});
+}
+
+export function run_queued_verification(id) {
+	return with_job_lock(() => {
+		let job = job_get(id);
+		if (job?.phase != 'queued' || !job_mark_phase(id, 'verifying')) return;
+		let result = verify_staged_job(job);
+		if (result.error) fail_verification(job, result.error);
+	});
+};
+
+export function firmware_job_tick() {
+	if (!stat(JOB_DIR)) return;
+	// The worker holds the lock while checking the file. Polling remains lock-free.
+	let pending = with_job_lock(() => {
+		let job = load_active_job();
+		if (!job) {
+			remove_orphan_images();
+			return;
+		}
+		let age = job_age(job);
+		if (index(['queued', 'verifying'], job.phase) >= 0 && age >= VERIFY_DEADLINE) {
+			fail_verification(job, { code: 'TIMEOUT', message: '固件验签超时，请重新上传' });
+		} else if (job.phase == 'queued') {
+			return job.job_id;
+		} else if (age >= VERIFIED_TTL && index(['verified', 'failed'], job.phase) >= 0) {
+			cleanup_job(job);
+		}
+	});
+	if (type(pending) != 'string' || !match(pending, /^[0-9a-f]{16}$/)) return;
+	let worker = '/tmp/mp716-ucb/firmware-verify-task.ucb';
+	if (!stat(worker)) worker = '/usr/share/mp716/firmware-verify-task.uc';
+	let launcher = popen('/bin/busybox setsid /usr/bin/ucode ' + worker + ' ' + pending +
+		' </dev/null >/dev/null 2>&1 &', 'r');
+	launcher?.close();
 };
 
 export function job_status_payload(id) {
@@ -329,6 +398,8 @@ export function job_status_payload(id) {
 	let expired = job.phase == 'verified' && !job_can_apply(job);
 	let state = expired ? 'FAILED' : job_public_phase(job.phase, dev);
 	let msg = '验签完成';
+	if (state == 'QUEUED') msg = '固件已上传，等待验签';
+	if (state == 'VERIFYING') msg = '正在校验固件签名';
 	if (state == 'SUBMITTED') msg = '升级已提交';
 	if (state == 'APPLYING') msg = '正在刷写';
 	if (state == 'REBOOTING') msg = '设备重启核验中';
@@ -343,6 +414,8 @@ export function job_status_payload(id) {
 		ts: job.updated_at || job.created_at,
 		deviceState: dev || null,
 		verification: job.verify_report || null,
+		verificationError: job.verify_error || null,
+		capacity: job.capacity || null,
 		applyReport: job.apply_report || null,
 	};
 };
@@ -356,8 +429,7 @@ export function job_mark_phase(id, phase, extra) {
 	if (type(extra) == 'object')
 		for (let k, v in extra)
 			job[k] = v;
-	store_job(job);
-	return true;
+	return store_job(job);
 };
 
 export function job_mark_boot_confirmed() {

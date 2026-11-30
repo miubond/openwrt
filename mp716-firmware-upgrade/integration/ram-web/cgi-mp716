@@ -4,6 +4,12 @@
 S=/usr/share/mp716/httpd.uc
 D=/tmp/mp716-ucb
 B=$D/httpd.ucb
+cgi_fail() {
+	rc="$1"
+	printf 'Status: 500 Internal Server Error\r\nContent-Type: application/json; charset=utf-8\r\n\r\n'
+	printf '{"ok":false,"code":"INTERNAL","message":"mp716 CGI 异常退出","details":{"exit":%s},"ts":%s}\n' "$rc" "$(date +%s)"
+	exit 0
+}
 if [ ! -x /usr/bin/ucode ] || [ ! -r "$S" ]; then
 	printf 'Status: 503 Service Unavailable\r\nContent-Type: application/json\r\n\r\n'
 	printf '{"ok":false,"code":"NOT_IMPLEMENTED","message":"mp716 production httpd requires ucode","ts":%s}\n' "$(date +%s)"
@@ -18,6 +24,7 @@ if [ ! -r "$B" ] || [ "$S" -nt "$B" ]; then
 	fi
 fi
 if [ -r "$B" ]; then
-	exec /usr/bin/ucode "$B"
+	/usr/bin/ucode "$B" || cgi_fail "$?"
+else
+	/usr/bin/ucode "$S" || cgi_fail "$?"
 fi
-exec /usr/bin/ucode "$S"

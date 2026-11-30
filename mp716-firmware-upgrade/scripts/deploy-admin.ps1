@@ -33,7 +33,7 @@ function Push-RawFile {
 
 $files = @(
   'httpd.uc', 'build-meta.uc', 'capabilities.uc', 'dispatch.uc', 'native-routes.json',
-  'firmware-job.uc', 'firmware-boot-confirm.uc', 'upgrade-policy.uc',
+  'firmware-job.uc', 'firmware-verify-task.uc', 'firmware-boot-confirm.uc', 'upgrade-policy.uc',
   'mp716-open-production-gate.sh'
 )
 foreach ($f in $files) {
@@ -43,6 +43,10 @@ foreach ($f in $files) {
 foreach ($f in $files) {
   $mode = if ($f -match '\.sh$') { '755' } else { '644' }
   Push-RawFile -LocalPath (Join-Path $RamWeb $f) -RemotePath "/usr/share/mp716/$f" -Mode $mode -Text
+}
+$cgiLocal = Join-Path $RamWeb 'cgi-mp716'
+if (Test-Path $cgiLocal) {
+  Push-RawFile -LocalPath (Resolve-Path $cgiLocal).Path -RemotePath '/www/cgi-bin/mp716' -Mode '755' -Text
 }
 
 $sysupLocal = Join-Path $RamWeb '..\openwrt-package\files\usr\sbin\mp716-sysupgrade'

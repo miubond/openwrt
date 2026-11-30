@@ -845,6 +845,9 @@ export interface FirmwareV2Status {
   taskId?: string
   message?: string
   ts?: number
+  verification?: FirmwareVerificationReport | null
+  verificationError?: string | null
+  capacity?: unknown
 }
 
 export interface ConfigTaskStatus {

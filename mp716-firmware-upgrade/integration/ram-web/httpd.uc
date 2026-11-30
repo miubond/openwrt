@@ -285,7 +285,10 @@ function upload_firmware_package(allow_inline_flash) {
 		return fail(400, 'VALIDATION', '请选择固件文件');
 	if (size > FIRMWARE_VERIFY_MAX_BYTES)
 		return fail(400, 'VALIDATION', '固件文件不能超过 8M');
-	let uploaded = stream_firmware_upload(size);
+	let async_verify = mode == 'verify' && query_value('async') == '1';
+	if (async_verify && !stat('/usr/sbin/mp716-upgraded'))
+		return fail(503, 'NOT_IMPLEMENTED', '设备缺少异步验签所需的固件校验器');
+	let uploaded = stream_firmware_upload(size, async_verify);
 	if (uploaded.error) {
 		let e = uploaded.error;
 		let code = e.code || 'VALIDATION';
@@ -293,6 +296,8 @@ function upload_firmware_package(allow_inline_flash) {
 		return fail(status, code, e.message || '上传失败', e.details || e);
 	}
 	let job = uploaded.job;
+	if (async_verify)
+		return ok({ job_id: job.job_id, taskId: job.job_id, state: 'QUEUED', flash_write: false });
 	let report = uploaded.report;
 	let data = report;
 	data.job_id = job.job_id;

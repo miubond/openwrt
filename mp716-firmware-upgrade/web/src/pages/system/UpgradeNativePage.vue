@@ -99,6 +99,7 @@ function validateFile(): boolean {
 }
 
 function onVerifyClick() {
+  if (uploading.value || applying.value || confirmOpen.value) return
   if (!validateFile()) return
   void runVerify()
 }

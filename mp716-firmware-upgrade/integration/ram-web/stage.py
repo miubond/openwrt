@@ -80,7 +80,16 @@ def stage(
     if web_dist is not None:
         if not (web_dist / "index.html").is_file():
             raise SystemExit(f"Missing built Vue frontend: {web_dist}")
-        shutil.copytree(web_dist, root / "www/mp716", dirs_exist_ok=True)
+        web_root = root / "www/mp716"
+        expected = root.resolve() / "www/mp716"
+        source = web_dist.resolve()
+        if web_root.resolve() != expected or source.is_relative_to(expected) or expected.is_relative_to(source):
+            raise SystemExit(f"Unsafe native Web staging path: {web_root}")
+        # This directory is wholly owned by the build. A fresh copy removes
+        # obsolete chunks when an OpenWrt tree or Image Builder is reused.
+        if web_root.exists():
+            shutil.rmtree(web_root)
+        shutil.copytree(web_dist, web_root)
     # Serve the same entry at both the management IP and /mp716/.
     shutil.copyfile(root / "www/mp716/index.html", root / "www/index.html")
     gateway = root / "usr/share/mp716/httpd.uc"
@@ -95,7 +104,7 @@ def stage(
                  "firewall-admin.uc", "network-services.uc", "network-routes.uc", "network-qos.uc", "port-links.sh",
                  "vpn.uc", "vpn-config.uc", "vpn-runtime.uc", "vpn-render.uc", "vpn-hook.uc", "vpn-services.uc", "vpn-health.uc", "wireguard.uc", "wg-health.uc",
                  "vpn-ppp-up.sh", "vpn-ppp-down.sh", "vpn-openvpn-up.sh", "vpn-openvpn-down.sh", "timefix.sh",
-                 "firmware-job.uc", "firmware-boot-confirm.uc", "upgrade-policy.uc",
+                 "firmware-job.uc", "firmware-verify-task.uc", "firmware-boot-confirm.uc", "upgrade-policy.uc",
                  "mp716-open-production-gate.sh"):
         shutil.copyfile(Path(__file__).with_name(name), gateway.with_name(name))
         gateway.with_name(name).chmod(0o755 if name.endswith(".sh") else 0o644)

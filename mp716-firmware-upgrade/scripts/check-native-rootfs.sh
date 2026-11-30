@@ -23,7 +23,7 @@ native_entries=(usr/sbin/uhttpd sbin/rpcd usr/bin/ucode usr/bin/jsonfilter
 for module in httpd admin admin-state admin-tick apply-task network-values system-values dispatch capabilities \
 	system-admin system-apply diagnostics firewall-admin network-services network-routes network-qos \
 	physical-ports vpn vpn-config vpn-runtime vpn-render vpn-hook vpn-services vpn-health wireguard wg-health \
-	firmware-job firmware-boot-confirm upgrade-policy auth-bootstrap; do
+	firmware-job firmware-verify-task firmware-boot-confirm upgrade-policy auth-bootstrap; do
 	native_entries+=("usr/share/mp716/$module.uc")
 done
 native_entries+=(usr/share/mp716/native-routes.json)

@@ -108,12 +108,17 @@ class NativeAdminStageTests(unittest.TestCase):
         html = b'<html><script src="/mp716/assets/app.js"></script></html>'
         (dist / 'index.html').write_bytes(html)
         (dist / 'assets/app.js').write_bytes(b'const api="/cgi-bin/mp716";')
+        old_assets = self.root / 'www/mp716/assets'
+        old_assets.mkdir(parents=True, exist_ok=True)
+        (old_assets / 'old.js.map').write_text('old build output', encoding='utf-8')
         api = (self.root / 'www/cgi-bin/mp716').read_bytes()
         module.stage(SOURCE / 'web-input.zip', self.root, web_dist=dist)
         self.assertEqual((self.root / 'www/index.html').read_bytes(), html)
         self.assertEqual((self.root / 'www/mp716/index.html').read_bytes(), html)
         self.assertEqual((self.root / 'www/mp716/assets/app.js').read_bytes(),
                          (dist / 'assets/app.js').read_bytes())
+        self.assertFalse((old_assets / 'old.js.map').exists())
+        self.assertTrue((self.root / 'usr/share/mp716/firmware-verify-task.uc').is_file())
         self.assertEqual((self.root / 'www/cgi-bin/mp716').read_bytes(), api)
 
     @unittest.skipIf(os.name == 'nt', 'Windows does not preserve Unix executable mode bits')

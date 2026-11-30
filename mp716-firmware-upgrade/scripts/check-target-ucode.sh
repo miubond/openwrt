@@ -39,7 +39,7 @@ install -m 755 "$emulator" "$root/mp716-ci/qemu-mipsel-static"
 install -d -m 755 "$root/mp716-ci/output"
 runner_user="$(id -u):$(id -g)"
 entrypoints=(
-	httpd admin-tick firmware-boot-confirm apply-task system-apply
+	httpd admin-tick firmware-boot-confirm firmware-verify-task apply-task system-apply
 	vpn-render vpn-hook vpn-health wg-health
 )
 for entry in "${entrypoints[@]}"; do

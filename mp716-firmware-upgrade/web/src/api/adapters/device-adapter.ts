@@ -457,6 +457,52 @@ export class DeviceRouterAdapter implements RouterAPI {
   uploadFirmware(file: Blob, options?: { keepSettings?: boolean; flash?: boolean }) {
     return this.uploadFirmwarePackage('system/firmware-package/verify', file, options)
   }
+
+  private async waitForFirmwareVerification(jobId: string): Promise<ApiResponse<ConfigApplyResult>> {
+    const deadline = performance.now() + 135_000
+    while (performance.now() < deadline) {
+      const result = await this.getFirmwareV2Status(jobId)
+      if (!result.ok) {
+        if (result.code === 'UNAUTHORIZED') notifySessionInvalid()
+        if (result.code !== 'NETWORK' && result.code !== 'TIMEOUT') return result
+      } else {
+        const { state, taskId, verification, verificationError, message, capacity } = result.data
+        if (taskId !== jobId)
+          return failure('VALIDATION', '固件任务已失效，请重新上传')
+        if (state === 'FAILED') {
+          const code = verificationError === 'LOW_MEMORY' || verificationError === 'INTERNAL' ||
+            verificationError === 'TIMEOUT' ? verificationError : 'VALIDATION'
+          return failure(code, message || '固件验签失败', verification ?? capacity)
+        }
+        if (state === 'VERIFIED')
+          return this.verifiedFirmwareResult(verification, jobId)
+        if (state !== 'QUEUED' && state !== 'VERIFYING')
+          return failure('VALIDATION', '固件任务状态无效，请重新上传')
+      }
+      await new Promise(resolve => setTimeout(resolve, 2_000))
+    }
+    return failure('TIMEOUT', '暂未收到验签结果，请查询固件任务', { jobId })
+  }
+
+  private verifiedFirmwareResult(raw: unknown, jobId: string): ApiResponse<ConfigApplyResult> {
+    const report = readVerificationReport(raw)
+    if (!report || report.ok !== true || report.signature_checked !== true || report.flash_write !== false)
+      return failure('VALIDATION', '固件校验结果无效', raw)
+    return {
+      ok: true,
+      data: {
+        accepted: false,
+        rollbackSec: 0,
+        validated: true,
+        flashWrite: false,
+        jobId,
+        message: '固件验签通过，未执行刷写',
+        verificationReport: report,
+      },
+      ts: Date.now(),
+    }
+  }
+
   private async uploadFirmwarePackage(
     endpoint: string,
     file: Blob,
@@ -470,6 +516,7 @@ export class DeviceRouterAdapter implements RouterAPI {
     try {
       const params = new URLSearchParams()
       if (flash) params.set('mode', 'flash')
+      else params.set('async', '1')
       if (!keep) params.set('keep', '0')
       const query = params.toString()
       const response = await fetch(this.path(endpoint) + (query ? `?${query}` : ''), {
@@ -509,8 +556,8 @@ export class DeviceRouterAdapter implements RouterAPI {
           code === 'UNAUTHORIZED' ? 'errors.unauthorized' : undefined,
         )
       }
-      const report = readVerificationReport(result.data)
       if (flash) {
+        const report = readVerificationReport(result.data)
         if (!report?.ok || !report.signature_checked || !report.flash_write) {
           return failure('VALIDATION', '固件刷写结果无效', result.data)
         }
@@ -527,28 +574,14 @@ export class DeviceRouterAdapter implements RouterAPI {
           ts: Date.now(),
         }
       }
-      if (
-        !report ||
-        report.ok !== true ||
-        report.signature_checked !== true ||
-        report.flash_write !== false
-      ) {
-        return failure('VALIDATION', '固件校验结果无效', result.data)
+      const raw = result.data as { state?: string; job_id?: string; taskId?: string; flash_write?: boolean }
+      const jobId = raw?.job_id || raw?.taskId || ''
+      if (raw?.state === 'QUEUED') {
+        if (!/^[0-9a-f]{16}$/.test(jobId) || raw.flash_write !== false)
+          return failure('VALIDATION', '固件上传结果无效', result.data)
+        return this.waitForFirmwareVerification(jobId)
       }
-      const raw = result.data as { job_id?: string; taskId?: string }
-      return {
-        ok: true,
-        data: {
-          accepted: false,
-          rollbackSec: 0,
-          validated: true,
-          flashWrite: false,
-          jobId: raw?.job_id || raw?.taskId || '',
-          message: '固件验签通过，未执行刷写',
-          verificationReport: report,
-        },
-        ts: Date.now(),
-      }
+      return this.verifiedFirmwareResult(raw, jobId)
     } catch {
       return failure('NETWORK', flash ? '无法确认刷写是否已提交，请查询升级任务' : '无法连接固件校验接口')
     } finally {
