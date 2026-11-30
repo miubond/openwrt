@@ -578,6 +578,8 @@ export default {
     waitDown: '正在等待设备重新上线…',
     waitFirmwareConfirmed: '新版本已启动并通过核验。',
     waitFirmwareFailed: '新版本未通过启动核验。',
+    waitFirmwareTitle: '固件升级状态',
+    waitFirmwareVersionMismatch: '设备已重新上线，当前运行 {current}，未切换到 {expected}。',
     waitFirmwareUnconfirmed: '等待超时，尚未确认新版本启动。',
     waitGoUpgrade: '返回固件升级',
     waitBack: '设备已恢复，正在跳转到登录页…',
@@ -585,7 +587,7 @@ export default {
     waitElapsed: '已等待 {time}',
     waitHint: '通常需要 3～5 分钟。期间 WiFi 可能断开又重连，使用 WiFi 时请重新连接到本设备热点，本页会自动检测。',
     waitFirmwareHint:
-      '固件刷写期间管理面会关闭，通常需要 10～20 分钟。请用网线连接 LAN，优先访问 http://192.168.199.1/mp716/；勿断电。',
+      '升级期间后台可能暂时无法访问。请保持设备通电和 LAN 网线连接，页面会自动核验新固件是否启动。设备恢复后，可通过路由器管理 IP 的根地址重新登录。',
     waitActionConfirmed: '重启已确认，设备已重新上线。',
     waitActionFailed: '重启请求执行失败。',
     waitActionUnconfirmed: '尚未确认设备已重启。',

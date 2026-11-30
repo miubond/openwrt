@@ -56,6 +56,29 @@ it('keeps the selected file and the verified job paired through upload and confi
   })
 })
 
+it('shows a failed apply as an error even after verification succeeded', async () => {
+  api.uploadFirmware.mockResolvedValue({ ok: true, data: {
+    jobId: 'job-a', validated: true, verificationReport: { firmware_version: '1.0.17', signature_checked: true, ok: true },
+  } })
+  api.applyFirmwareV2.mockResolvedValue({ ok: false, code: 'INTERNAL', message: '提交升级失败' })
+  wrapper = mount(UpgradeNativePage, { global: { plugins: [createPinia()], stubs: { teleport: true } } })
+  await flushPromises()
+  const input = wrapper.get('input[type=file]')
+  Object.defineProperty(input.element, 'files', { value: [new File(['firmware'], 'test.mp716upd')] })
+  await input.trigger('change')
+  const button = (name: string) => wrapper!.findAll('button').find(b => b.text() === name)!
+  await button('upgrade.validateFirmware').trigger('click')
+  await flushPromises()
+  expect(wrapper.find('.result--success').exists()).toBe(true)
+
+  await button('upgrade.startUpgrade').trigger('click')
+  await wrapper.get('.dialog .btn.danger').trigger('click')
+  await flushPromises()
+  expect(wrapper.find('.result--error').exists()).toBe(true)
+  expect(wrapper.find('.result--success').exists()).toBe(false)
+  expect(nav.push).not.toHaveBeenCalled()
+})
+
 function startWait(options: RebootWaitOptions = { firmware: { task: 'job-a', version: '1.0.14', boot: 'old' } }) {
   let wait!: ReturnType<typeof useDeviceRebootWait>
   wrapper = mount(defineComponent({
@@ -96,6 +119,16 @@ it('does not confirm a reboot while the old boot is still serving requests', asy
   api.getPreLoginConfig.mockResolvedValue({ ok: true, data: { bootId: 'new' } })
   await vi.advanceTimersByTimeAsync(5000)
   expect(wait.phase.value).toBe('back')
+})
+
+it('stops waiting when the router reboots into the previous firmware with a stale success record', async () => {
+  api.getPreLoginConfig.mockResolvedValue({ ok: true, data: {
+    bootId: 'new', firmwareVersion: '1.0.15', firmwareBoot: { state: 'SUCCESS', expectedVersion: '1.0.14' },
+  } })
+  const wait = startWait({ firmware: { task: 'job-a', version: '1.0.17', boot: 'old' } })
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(wait.phase.value).toBe('failed')
+  expect(wait.firmwareVersionMismatch.value).toEqual({ current: '1.0.15', expected: '1.0.17' })
 })
 
 it.each([

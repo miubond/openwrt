@@ -33,6 +33,7 @@ export function useDeviceRebootWait(opts?: RebootWaitOptions) {
   const phase = ref<RebootWaitPhase>('idle')
   const elapsedSec = ref(0)
   const failureMessage = ref('')
+  const firmwareVersionMismatch = ref<{ current: string; expected: string }>()
   let startedAt = 0
   let seenDown = false
   let probeTimer: number | undefined
@@ -65,6 +66,11 @@ export function useDeviceRebootWait(opts?: RebootWaitOptions) {
       if (firmware && response.ok) {
         const { bootId, firmwareBoot, firmwareVersion } = response.data
         if (bootId && firmware.boot && bootId !== firmware.boot) {
+          if (firmware.version && firmwareVersion && /^\d+\.\d+\.\d+$/.test(firmwareVersion)
+              && firmwareVersion !== firmware.version) {
+            firmwareVersionMismatch.value = { current: firmwareVersion, expected: firmware.version }
+            return failWait()
+          }
           if (firmwareBoot?.expectedVersion === firmware.version && firmware.version) {
             confirmed = firmwareBoot.state === 'SUCCESS' && firmwareVersion === firmware.version
             if (firmwareBoot.state === 'FAILED' || (firmwareBoot.state === 'SUCCESS' && !confirmed))
@@ -116,6 +122,7 @@ export function useDeviceRebootWait(opts?: RebootWaitOptions) {
   function startWaiting() {
     clearTimers()
     failureMessage.value = ''
+    firmwareVersionMismatch.value = undefined
     stopped = false
     startedAt = Date.now()
     seenDown = false
@@ -140,5 +147,5 @@ export function useDeviceRebootWait(opts?: RebootWaitOptions) {
 
   onUnmounted(() => stop())
 
-  return { phase, waiting, elapsedText, failureMessage, startWaiting, goLogin, stop }
+  return { phase, waiting, elapsedText, failureMessage, firmwareVersionMismatch, startWaiting, goLogin, stop }
 }

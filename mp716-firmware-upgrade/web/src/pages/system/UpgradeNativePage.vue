@@ -24,6 +24,7 @@ const fileName = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 const verification = ref<FirmwareVerificationReport | null>(null)
 const outcome = ref('')
+const outcomeKind = ref<'success' | 'warn' | 'error'>('success')
 const jobId = ref('')
 const verifyReady = ref(false)
 
@@ -33,12 +34,6 @@ const verifyOnly = computed(() => !flashEnabled.value)
 const confirmOpen = ref(false)
 const canApply = computed(() => flashEnabled.value && verifyReady.value && !!jobId.value &&
   !!verification.value?.firmware_version && !uploading.value && !applying.value)
-const outcomeKind = computed<'success' | 'warn' | 'error'>(() => {
-  if (!outcome.value) return 'success'
-  if (verifyReady.value && flashEnabled.value) return 'success'
-  if (verifyReady.value && verifyOnly.value) return 'warn'
-  return 'error'
-})
 
 function show(value?: string) {
   const raw = (value || '').trim()
@@ -129,13 +124,15 @@ async function runVerify() {
     jobId.value = (result.jobId || '').trim()
     verifyReady.value = !!result.validated && !!jobId.value
     outcome.value = flashEnabled.value ? t('upgrade.successVerifyReady') : t('upgrade.successValidateOnly')
+    outcomeKind.value = flashEnabled.value ? 'success' : 'warn'
     toast.success(outcome.value)
   } catch (e) {
     verification.value = readVerificationReport(e instanceof ApiCallError ? e.details : null)
     outcome.value = e instanceof ApiCallError && e.code === 'LOW_MEMORY'
       ? t('upgrade.memoryRejected')
       : explain(verification.value, formatApiError(e, t))
-    if (isSignedVersionRejection(verification.value)) toast.warning(outcome.value)
+    outcomeKind.value = isSignedVersionRejection(verification.value) ? 'warn' : 'error'
+    if (outcomeKind.value === 'warn') toast.warning(outcome.value)
     else toast.error(outcome.value)
   } finally {
     uploading.value = false
@@ -165,20 +162,25 @@ async function runApply() {
     verification.value = result.verificationReport || verification.value
     if (result.flashWrite) {
       outcome.value = t('upgrade.applySubmitted')
+      outcomeKind.value = 'success'
       toast.success(outcome.value)
       await waitForUpgrade()
       return
     }
-    toast.error(result.message || t('upgrade.checkRejected'))
+    outcome.value = result.message || t('upgrade.checkRejected')
+    outcomeKind.value = 'error'
+    toast.error(outcome.value)
   } catch (e) {
     if (e instanceof ApiCallError && e.code === 'NETWORK' && boot) {
       await waitForUpgrade()
       return
     }
-    verification.value = readVerificationReport(e instanceof ApiCallError ? e.details : null)
+    const report = readVerificationReport(e instanceof ApiCallError ? e.details : null)
+    if (report) verification.value = report
     const apiCode = e instanceof ApiCallError ? e.code : ''
     if (apiCode === 'LOW_MEMORY') outcome.value = t('upgrade.memoryRejected')
-    else outcome.value = explain(verification.value, formatApiError(e, t))
+    else outcome.value = explain(report, formatApiError(e, t))
+    outcomeKind.value = 'error'
     toast.error(outcome.value)
   } finally {
     applying.value = false

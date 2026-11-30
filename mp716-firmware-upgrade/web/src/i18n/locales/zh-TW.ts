@@ -575,6 +575,8 @@ export default {
     waitDown: '正在等待裝置重新上線…',
     waitFirmwareConfirmed: '新版本已啟動並通過核驗。',
     waitFirmwareFailed: '新版本未通過啟動核驗。',
+    waitFirmwareTitle: '韌體升級狀態',
+    waitFirmwareVersionMismatch: '裝置已重新上線，目前執行 {current}，尚未切換至 {expected}。',
     waitFirmwareUnconfirmed: '等待逾時，尚未確認新版本啟動。',
     waitGoUpgrade: '返回韌體升級',
     waitBack: '裝置已恢復，正在跳轉到登入頁…',
@@ -582,7 +584,7 @@ export default {
     waitElapsed: '已等待 {time}',
     waitHint: '通常需要 3～5 分鐘。期間 WiFi 可能斷開又重連，使用 WiFi 時請重新連線到本裝置熱點，本頁會自動偵測。',
     waitFirmwareHint:
-      '韌體刷寫期間管理面會關閉，通常需要 10～20 分鐘。請用網線連接 LAN，優先開啟 http://192.168.199.1/mp716/；請勿斷電。',
+      '升級期間管理頁面可能暫時無法使用。請保持設備通電和 LAN 網路線連接，頁面會自動確認新韌體是否啟動。設備恢復後，可透過路由器管理 IP 的根網址重新登入。',
     waitActionConfirmed: '已確認裝置重新啟動並上線。',
     waitActionFailed: '重新啟動請求執行失敗。',
     waitActionUnconfirmed: '尚未確認裝置已重新啟動。',

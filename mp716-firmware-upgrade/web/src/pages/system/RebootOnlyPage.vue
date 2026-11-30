@@ -20,13 +20,19 @@ function queryString(key: string) {
   const value = route.query[key]
   return typeof value === 'string' ? value : ''
 }
-const { phase, waiting, elapsedText, failureMessage, startWaiting, goLogin } = useDeviceRebootWait({
+const { phase, waiting, elapsedText, failureMessage, firmwareVersionMismatch, startWaiting, goLogin } = useDeviceRebootWait({
   firmware: firmwareWait.value ? {
     task: queryString('task'),
     version: queryString('version'),
     boot: queryString('boot'),
   } : undefined,
   action: actionResult ? { id: queryString('action'), boot: queryString('boot'), reset: resetResult } : undefined,
+})
+const failedText = computed(() => {
+  const mismatch = firmwareVersionMismatch.value
+  if (mismatch) return t('sysReboot.waitFirmwareVersionMismatch', mismatch)
+  return failureMessage.value || t(firmwareWait.value ? 'sysReboot.waitFirmwareFailed'
+    : resetResult ? 'sysReset.resultFailed' : 'sysReboot.waitActionFailed')
 })
 const rebootOpen = ref(false)
 const rebooting = ref(false)
@@ -64,12 +70,11 @@ onMounted(() => {
         </UiButton>
       </div>
     </UiCard>
-    <UiCard v-else :subtitle="t(resetResult ? 'sysReset.resultTitle' : 'sysReboot.waitTitle')">
+    <UiCard v-else :subtitle="t(firmwareWait ? 'sysReboot.waitFirmwareTitle' : resetResult ? 'sysReset.resultTitle' : 'sysReboot.waitTitle')">
       <div class="wait">
         <div v-if="phase === 'down'" class="spinner" aria-hidden="true" />
         <p class="wait-main">
-          {{ phase === 'failed' ? (failureMessage || t(firmwareWait ? 'sysReboot.waitFirmwareFailed' :
-              resetResult ? 'sysReset.resultFailed' : 'sysReboot.waitActionFailed')) :
+          {{ phase === 'failed' ? failedText :
             phase === 'back' ? t(firmwareWait ? 'sysReboot.waitFirmwareConfirmed' :
               resetResult ? 'sysReset.resultConfirmed' : actionResult ? 'sysReboot.waitActionConfirmed' : 'sysReboot.waitBack') :
             phase === 'timeout' ? t(firmwareWait ? 'sysReboot.waitFirmwareUnconfirmed' :

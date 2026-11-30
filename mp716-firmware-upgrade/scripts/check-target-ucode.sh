@@ -54,4 +54,15 @@ for test in auth-bootstrap firmware-job; do
 	sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
 		"/mp716-ci/$test-test.uc"
 done
+# Exercise the apply handler at runtime. The compiler-only root has no upgrade
+# executables or Flash devices, so the handler must return the policy rejection.
+httpd="$root/usr/share/mp716/httpd.uc"
+test "$(grep -Fxc 'main();' "$httpd")" -eq 1
+sed 's/^main();$/firmware_v2_apply({ job_id: "invalid-ci-job", keepSettings: true });/' \
+	"$httpd" > "$root/mp716-ci/httpd-apply-test.uc"
+sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
+	/mp716-ci/httpd-apply-test.uc > "$root/mp716-ci/output/httpd-apply-test.txt"
+grep -q '^Status: 403 ' "$root/mp716-ci/output/httpd-apply-test.txt"
+grep -Eq '"code":[[:space:]]*"FORBIDDEN"' "$root/mp716-ci/output/httpd-apply-test.txt"
+echo 'Firmware apply policy guard passed'
 echo "ucode compile passed ($image_type, ${#entrypoints[@]} entry points)"

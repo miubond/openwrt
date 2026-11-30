@@ -578,6 +578,8 @@ export default {
     waitDown: 'Waiting for the device to come back online…',
     waitFirmwareConfirmed: 'The new firmware started and passed the boot check.',
     waitFirmwareFailed: 'The new firmware failed the boot check.',
+    waitFirmwareTitle: 'Firmware upgrade status',
+    waitFirmwareVersionMismatch: 'The router is back online and running {current}. Firmware {expected} did not start.',
     waitFirmwareUnconfirmed: 'Timed out before the new firmware could be confirmed.',
     waitGoUpgrade: 'Back to firmware upgrade',
     waitBack: 'Device is back. Redirecting to login…',
@@ -585,7 +587,7 @@ export default {
     waitElapsed: 'Elapsed {time}',
     waitHint: 'Usually 3–5 minutes. Wi-Fi may drop and return; reconnect to this device’s Wi-Fi if needed. This page checks automatically.',
     waitFirmwareHint:
-      'During a firmware flash the web UI is offline for about 10–20 minutes. Use a LAN cable and open http://192.168.199.1/mp716/; do not power off.',
+      'The admin page may be temporarily unavailable during the upgrade. Keep the router powered on and the LAN cable connected. This page checks whether the new firmware has started. Once the router is back online, sign in at the root URL of its management IP.',
     waitActionConfirmed: 'The device restarted and is back online.',
     waitActionFailed: 'The restart request failed.',
     waitActionUnconfirmed: 'The device restart could not be confirmed.',

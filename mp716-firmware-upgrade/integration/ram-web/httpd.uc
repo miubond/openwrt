@@ -238,13 +238,6 @@ function apply_firmware_package(path, keep, verify_report, extras) {
 	return { ok: false, status: 400, code: 'VALIDATION', message: trim(output) || '固件刷写失败', details: { output: substr(output, 0, 4096) } };
 }
 
-function apply_job_by_id(job_id, keep) {
-	let result = with_job_lock(() => apply_locked_job(job_id, keep));
-	if (result?.error)
-		return fail(result.error.code == 'DEVICE_BUSY' ? 409 : 500, result.error.code, result.error.message);
-	return result;
-}
-
 function apply_locked_job(job_id, keep) {
 	if (!firmware_flash_allowed())
 		return fail(403, 'FORBIDDEN', '固件刷写未开放，请核对恢复验收和设备发布公钥');
@@ -268,6 +261,13 @@ function apply_locked_job(job_id, keep) {
 	}
 	job_mark_phase(job_id, 'applying', { path: APPLY_STAGING_PATH });
 	return ok(result.data);
+}
+
+function apply_job_by_id(job_id, keep) {
+	let result = with_job_lock(() => apply_locked_job(job_id, keep));
+	if (result?.error)
+		return fail(result.error.code == 'DEVICE_BUSY' ? 409 : 500, result.error.code, result.error.message);
+	return result;
 }
 
 function upload_firmware_package(allow_inline_flash) {
