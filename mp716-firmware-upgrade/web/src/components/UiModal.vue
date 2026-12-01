@@ -9,6 +9,10 @@ const props = withDefaults(
     danger?: boolean
     /** sm=420 confirm dialogs；md=520 forms */
     size?: 'sm' | 'md'
+    /** 仅展示内容（如列表），隐藏确认/取消栏 */
+    hideFooter?: boolean
+    /** center 垂直居中；upper 略偏上且保留顶距 */
+    placement?: 'center' | 'upper'
     confirmLabel?: string
     cancelLabel?: string
     confirmDisabled?: boolean
@@ -16,6 +20,8 @@ const props = withDefaults(
   {
     danger: false,
     size: 'sm',
+    hideFooter: false,
+    placement: 'center',
     confirmDisabled: false,
   },
 )
@@ -45,7 +51,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="mask" @click.self="emit('close')">
+    <div v-if="open" class="mask" :class="`mask--${placement}`" @click.self="emit('close')">
       <div class="dialog" :class="`dialog--${size}`" role="dialog" aria-modal="true" @click.stop>
         <header class="head">
           <h3 class="title">{{ title }}</h3>
@@ -53,10 +59,10 @@ onBeforeUnmount(() => {
             ×
           </button>
         </header>
-        <div class="content">
+        <div class="content" :class="{ 'content--solo': hideFooter }">
           <slot />
         </div>
-        <footer class="foot">
+        <footer v-if="!hideFooter" class="foot">
           <button type="button" class="btn sec" @click="emit('close')">
             {{ cancelLabel || t('common.cancel') }}
           </button>
@@ -85,6 +91,12 @@ onBeforeUnmount(() => {
   z-index: var(--z-modal, 300);
   padding: 1rem;
 }
+.mask--upper {
+  align-content: start;
+  justify-items: center;
+  padding-top: clamp(4.5rem, 20vh, 15rem);
+  padding-bottom: 1rem;
+}
 .dialog {
   width: min(420px, 100%);
   max-height: min(90vh, 720px);
@@ -96,7 +108,7 @@ onBeforeUnmount(() => {
   box-shadow: 0 16px 48px rgba(15, 23, 42, 0.2);
 }
 .dialog--md {
-  width: min(520px, 100%);
+  width: min(620px, 100%);
 }
 .head {
   position: relative;
@@ -135,6 +147,9 @@ onBeforeUnmount(() => {
 .content {
   color: var(--color-text);
   padding: 16px 24px 8px;
+}
+.content--solo {
+  padding-bottom: 20px;
 }
 .foot {
   display: flex;

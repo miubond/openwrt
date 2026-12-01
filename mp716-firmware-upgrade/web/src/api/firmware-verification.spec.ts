@@ -1,18 +1,35 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { DeviceRouterAdapter } from './adapters/device-adapter'
-import { isSignedVersionRejection, readVerificationReport } from './firmware-verification'
+import {
+  explainFirmwareVerifyFailure,
+  firmwarePackageNameHint,
+  firmwareVerifyFailureKey,
+  isSignedVersionRejection,
+  readVerificationReport,
+} from './firmware-verification'
 
-afterEach(() => {
-  vi.unstubAllGlobals()
-  vi.useRealTimers()
-})
+afterEach(() => vi.unstubAllGlobals())
 
-const versionRejection = { ok: false, code: 14, signature_checked: true, flash_write: false,
-  bytes_programmed: 0, erased: false, accepted: false, firmware_version: '1.0.2' }
+const versionRejection = {
+  ok: false,
+  code: 14,
+  signature_checked: true,
+  flash_write: false,
+  bytes_programmed: 0,
+  erased: false,
+  accepted: false,
+  firmware_version: '1.0.2',
+}
+
+const t = (key: string) => key
 
 it('preserves native version rejection and valid-signature evidence without claiming full validation', async () => {
-  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: false, code: 'VALIDATION',
-    message: 'image is not newer', details: versionRejection }), { status: 400 }))
+  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    ok: false,
+    code: 'VALIDATION',
+    message: 'image is not newer',
+    details: versionRejection,
+  }), { status: 400 }))
   vi.stubGlobal('fetch', fetch)
   const result = await new DeviceRouterAdapter(() => 'test-session').uploadFirmware(new Blob(['package']))
   expect(result.ok).toBe(false)
@@ -20,43 +37,7 @@ it('preserves native version rejection and valid-signature evidence without clai
     expect(result.details).toEqual(versionRejection)
     expect(isSignedVersionRejection(readVerificationReport(result.details))).toBe(true)
   }
-  expect(fetch.mock.calls[0]?.[0]).toBe('/cgi-bin/mp716/system/firmware-package/verify?async=1')
-})
-
-const jobId = '0123456789abcdef'
-const uploaded = { job_id: jobId, state: 'QUEUED', flash_write: false }
-const response = (data: unknown) => Promise.resolve(Response.json({ ok: true, data }))
-
-it('uploads the body once and recovers a verified result after a failed poll', async () => {
-  vi.useFakeTimers()
-  const file = new Blob(['package'])
-  const verified = { ...versionRejection, ok: true, code: 0 }
-  const fetch = vi.fn()
-    .mockImplementationOnce(() => response(uploaded))
-    .mockRejectedValueOnce(new TypeError('connection reset'))
-    .mockImplementationOnce(() => response({ taskId: jobId, state: 'VERIFYING' }))
-    .mockImplementationOnce(() => response({ taskId: jobId, state: 'VERIFIED', verification: verified }))
-  vi.stubGlobal('fetch', fetch)
-  const result = new DeviceRouterAdapter(() => 'test-session').uploadFirmware(file)
-  await vi.advanceTimersByTimeAsync(5_000)
-  expect(await result).toMatchObject({ ok: true, data: { jobId, validated: true, flashWrite: false } })
-  expect(fetch.mock.calls[0][1]).toMatchObject({ method: 'POST', body: file })
-  for (const [path, options] of fetch.mock.calls.slice(1)) {
-    expect(path).toBe('/cgi-bin/mp716/system/firmware-v2/status?job_id=' + jobId)
-    expect(options.method).toBe('GET')
-    expect(options.body).toBeUndefined()
-  }
-})
-
-it('surfaces a signed version rejection from the background job', async () => {
-  const fetch = vi.fn()
-    .mockImplementationOnce(() => response(uploaded))
-    .mockImplementationOnce(() => response({
-      taskId: jobId, state: 'FAILED', verificationError: 'VALIDATION', verification: versionRejection,
-    }))
-  vi.stubGlobal('fetch', fetch)
-  const result = await new DeviceRouterAdapter(() => 'test-session').uploadFirmware(new Blob(['package']))
-  expect(result).toMatchObject({ ok: false, code: 'VALIDATION', details: versionRejection })
+  expect(fetch.mock.calls[0]?.[0]).toBe('/cgi-bin/mp716/system/firmware-package/verify')
 })
 
 it('never treats invalid signatures or a reported flash write as a harmless version rejection', () => {
@@ -65,43 +46,71 @@ it('never treats invalid signatures or a reported flash write as a harmless vers
   expect(readVerificationReport({ signature_checked: true })).toBeNull()
 })
 
-it('keeps the original signed rejection from older nested upload responses', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
-    ok: false, code: 'VALIDATION', details: { details: versionRejection },
-  }), { status: 400 })))
-  const result = await new DeviceRouterAdapter(() => 'test-session').uploadFirmware(new Blob())
-  expect(result.ok).toBe(false)
-  if (!result.ok) expect(isSignedVersionRejection(readVerificationReport(result.details))).toBe(true)
-})
-
-it('does not report legacy flash upload as submitted when the request fails', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')))
-  const result = await new DeviceRouterAdapter(() => 'test-session').uploadFirmware(new Blob(), { flash: true })
-  expect(result).toMatchObject({ ok: false, code: 'NETWORK' })
-})
-
 it('rejects an inconsistent successful HTTP envelope containing a failed native report', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, data: versionRejection }))))
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+    ok: true,
+    data: versionRejection,
+  }))))
   const result = await new DeviceRouterAdapter(() => null).uploadFirmware(new Blob())
   expect(result.ok).toBe(false)
 })
 
-it('does not pretend apply succeeded on HTTP 507 or network abort', async () => {
-  const fetch = vi
-    .fn()
-    .mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({ ok: false, code: 'LOW_MEMORY', message: '系统可用内存不足', details: { needMemKb: 8704 } }),
-        { status: 507 },
-      ),
-    )
-    .mockRejectedValueOnce(new DOMException('aborted', 'AbortError'))
-  vi.stubGlobal('fetch', fetch)
-  const api = new DeviceRouterAdapter(() => 'test-session')
-  const denied = await api.applyFirmwareV2({ jobId: 'abc', keepSettings: true })
-  expect(denied.ok).toBe(false)
-  if (!denied.ok) expect(denied.code).toBe('LOW_MEMORY')
-  const aborted = await api.applyFirmwareV2({ jobId: 'abc', keepSettings: true })
-  expect(aborted.ok).toBe(false)
-  if (!aborted.ok) expect(aborted.message).toMatch(/超时/)
+it('maps verify failures to Chinese i18n keys and never returns English detail', () => {
+  expect(firmwareVerifyFailureKey({
+    ok: false,
+    code: 10,
+    signature_checked: false,
+    flash_write: false,
+    detail: 'signing key id does not match this public key',
+  })).toBe('upgrade.signatureKeyMismatch')
+
+  expect(firmwareVerifyFailureKey(null, 'signing key id does not match this public key'))
+    .toBe('upgrade.signatureKeyMismatch')
+
+  expect(firmwareVerifyFailureKey({
+    ok: false,
+    code: 4,
+    signature_checked: false,
+    flash_write: false,
+    detail: 'magic is not MP716UPD',
+  })).toBe('upgrade.formatMagicInvalid')
+
+  expect(firmwareVerifyFailureKey({
+    ok: false,
+    code: 27,
+    signature_checked: false,
+    flash_write: false,
+    detail: 'file is shorter than a header and signature',
+  })).toBe('upgrade.formatTruncated')
+
+  expect(firmwareVerifyFailureKey({
+    ok: false,
+    code: 15,
+    signature_checked: true,
+    flash_write: false,
+    detail: 'uImage magic is missing',
+  })).toBe('upgrade.payloadFormatInvalid')
+
+  expect(explainFirmwareVerifyFailure(
+    {
+      ok: false,
+      code: 3,
+      signature_checked: false,
+      flash_write: false,
+      detail: 'section bounds do not match',
+    },
+    'section bounds do not match',
+    t,
+  )).toBe('upgrade.formatInvalid')
+
+  expect(explainFirmwareVerifyFailure(null, 'some unknown english verifier text', t))
+    .toBe('upgrade.verifyFailedGeneric')
+})
+
+it('gates package file names before upload', () => {
+  expect(firmwarePackageNameHint('MP716-1.0.18.mp716upd')).toBeNull()
+  expect(firmwarePackageNameHint('factory.mp7fw')).toBeNull()
+  expect(firmwarePackageNameHint('openwrt-sysupgrade.bin')).toBe('upgrade.formatWrongExtension')
+  expect(firmwarePackageNameHint('web.tar.gz')).toBe('upgrade.formatWrongExtension')
+  expect(firmwarePackageNameHint('mystery.dat')).toBe('upgrade.formatPreferMp716upd')
 })

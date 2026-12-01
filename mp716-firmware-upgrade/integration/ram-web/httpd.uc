@@ -23,8 +23,50 @@ function ok(data) {
 	reply(200, { ok: true, data: data, ts: time() });
 }
 
+function localize_verify_message(message, details) {
+	let raw = trim(message || '');
+	let detail = '';
+	if (type(details) == 'object' && details)
+		detail = trim(details.detail || details.error || '');
+	let text = length(raw) ? raw : detail;
+	let lower = lc(text);
+	if (index(lower, 'signing key id does not match') >= 0 || index(lower, 'signing key does not match') >= 0)
+		return '固件包签名密钥与本机公钥不一致，请使用与本机匹配的同批正式签名包';
+	if (index(lower, 'ed25519 signature rejected') >= 0)
+		return '固件包签名校验失败，文件可能损坏或被篡改';
+	if (index(lower, 'magic is not mp716upd') >= 0)
+		return '固件包格式不正确（缺少 MP716UPD 标识），请上传 .mp716upd 签名包';
+	if (index(lower, 'not newer than the installed') >= 0)
+		return '签名有效，但包版本不高于当前版本，未执行升级';
+	if (index(lower, 'not enough free memory') >= 0 || index(lower, 'low_memory') >= 0)
+		return '系统可用内存不足，无法完成固件校验';
+	if (index(lower, 'image product does not match') >= 0)
+		return '固件包产品型号与本机不符';
+	if (index(lower, 'hardware revision') >= 0)
+		return '固件包硬件修订与本机档案不符';
+	if (index(lower, 'base firmware') >= 0)
+		return '固件包基线版本与本机不符';
+	if (index(lower, 'shorter than') >= 0 || index(lower, 'truncated') >= 0)
+		return '固件包不完整或已截断，请重新下载完整的 .mp716upd';
+	if (index(lower, 'hash does not match') >= 0)
+		return '固件包内容校验和不一致，请重新下载后再试';
+	if (index(lower, 'does not match') >= 0 || index(lower, 'invalid') >= 0 ||
+	    index(lower, 'rejected') >= 0 || index(lower, 'truncated') >= 0 ||
+	    index(lower, 'manifest') >= 0 || index(lower, 'signature') >= 0 ||
+	    index(lower, 'format') >= 0 || index(lower, 'uimage') >= 0 ||
+	    index(lower, 'squashfs') >= 0)
+		return '固件校验未通过，请使用与本机匹配的 .mp716upd 正式签名包';
+	return length(text) ? text : '固件校验失败';
+}
+
 function fail(status, code, message, details) {
-	reply(status, { ok: false, code: code, message: message, details: details, ts: time() });
+	/* 失败时同时返回 details 与 data，避免调试面板只看 data 时以为“没有数据” */
+	let body = { ok: false, code: code, message: message, ts: time() };
+	if (details != null) {
+		body.details = details;
+		body.data = details;
+	}
+	reply(status, body);
 }
 
 function setup_visible(ubus) {
@@ -291,9 +333,14 @@ function upload_firmware_package(allow_inline_flash) {
 	let uploaded = stream_firmware_upload(size, async_verify);
 	if (uploaded.error) {
 		let e = uploaded.error;
+		if (type(e) != 'object' || !e)
+			e = { code: 'VALIDATION', message: sprintf('%s', e), details: null };
 		let code = e.code || 'VALIDATION';
 		let status = code == 'LOW_MEMORY' || code == 'LOW_TMP' ? 507 : code == 'DEVICE_BUSY' ? 409 : code == 'INTERNAL' ? 500 : 400;
-		return fail(status, code, e.message || '上传失败', e.details || e);
+		let report = e.details != null ? e.details : e;
+		if (type(report) != 'object')
+			report = { ok: false, detail: sprintf('%s', e.message || e) };
+		return fail(status, code, localize_verify_message(e.message || e.error, report), report);
 	}
 	let job = uploaded.job;
 	if (async_verify)

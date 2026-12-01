@@ -17,9 +17,7 @@ const router = useRouter()
 const route = useRoute()
 const username = ref('admin')
 const password = ref('')
-const confirmation = ref('')
 const showPassword = ref(false)
-const mockHintKey = import.meta.env.DEV && getApiMode() === 'mock' ? 'login.mockHint' : ''
 /** 通过 WAN IP 打开登录页时，局域网用户应改连 LAN 地址（NAT 回流常导致 CGI 登录失败） */
 const lanLoginHref = ref<string | null>(null)
 
@@ -36,7 +34,6 @@ onMounted(async () => {
     const ok = await auth.refreshSession()
     if (!ok) auth.setSession(null)
   }
-  void auth.loadPreLogin()
   if (getApiMode() !== 'factory') return
   const loadWanHint = async () => {
     try {
@@ -67,10 +64,6 @@ watch(
 )
 
 async function onSubmit() {
-  if (auth.setupRequired && password.value !== confirmation.value) {
-    auth.error = t('login.setupMismatch')
-    return
-  }
   try {
     await auth.login(username.value, password.value)
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
@@ -147,8 +140,7 @@ async function onSubmit() {
       </header>
 
       <form class="login-form" @submit.prevent="onSubmit">
-        <h2 class="login-form-title">{{ t(auth.setupRequired ? 'login.setupTitle' : 'login.formTitle') }}</h2>
-        <p v-if="auth.setupRequired" class="login-hint">{{ t('login.setupHint') }}</p>
+        <h2 class="login-form-title">{{ t('login.formTitle') }}</h2>
         <div v-if="lanLoginHref" class="login-wan-hint" role="status">
           <p>{{ t('login.wanAccessHint') }}</p>
           <a :href="lanLoginHref" class="login-wan-link">{{ t('login.lanLoginLink') }}</a>
@@ -162,9 +154,7 @@ async function onSubmit() {
               id="pass"
               v-model="password"
               :type="showPassword ? 'text' : 'password'"
-              :autocomplete="auth.setupRequired ? 'new-password' : 'current-password'"
-              :minlength="auth.setupRequired ? 8 : undefined"
-              :maxlength="auth.setupRequired ? 32 : undefined"
+              autocomplete="current-password"
               required
               :placeholder="t('login.passwordPh')"
             />
@@ -179,13 +169,10 @@ async function onSubmit() {
             </button>
           </div>
         </UiField>
-        <UiField v-if="auth.setupRequired" :label="t('login.setupConfirm')" for-id="confirm-password">
-          <input id="confirm-password" v-model="confirmation" type="password" autocomplete="new-password" required />
-        </UiField>
         <UiButton type="submit" block :disabled="auth.loading">
-          {{ t(auth.loading ? 'login.submitting' : auth.setupRequired ? 'login.setupSubmit' : 'login.submit') }}
+          {{ auth.loading ? t('login.submitting') : t('login.submit') }}
         </UiButton>
-        <p v-if="mockHintKey" class="login-hint">{{ t(mockHintKey) }}</p>
+        <p v-if="getApiMode() === 'mock'" class="login-hint">{{ t('login.mockHint') }}</p>
       </form>
     </div>
   </div>

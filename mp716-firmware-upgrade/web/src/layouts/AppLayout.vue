@@ -6,12 +6,18 @@ import LocaleSwitcher from '@/components/LocaleSwitcher.vue'
 import UiIcon from '@/components/UiIcon.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
-import { findNavChildByPath, findPrimaryByPath, primaryNav, showSubnav, type NavChild } from '@/nav'
+import {
+  findNavChildByPath,
+  findPrimaryByPath,
+  primaryNav,
+  showSubnav,
+  type NavChild,
+  type PrimaryNavItem,
+} from '@/nav'
 import UiModal from '@/components/UiModal.vue'
 import ApplyBanner from '@/components/ApplyBanner.vue'
 import { asApplyHandle, formatApiError, getApiMode, getRouterApi, unwrap } from '@/api'
 import { useRootApplyConfirm } from '@/composables/rootApplyConfirm'
-import { systemActionRoute } from '@/composables/useDeviceRebootWait'
 import { useToastStore } from '@/stores/toast'
 
 const { t } = useI18n()
@@ -20,6 +26,8 @@ const router = useRouter()
 const auth = useAuthStore()
 const theme = useThemeStore()
 const mobileOpen = ref(false)
+/** 窄屏抽屉内展开的一级菜单 key（对齐原厂 handleMainMenu 手风琴） */
+const openPrimaryKey = ref<string | null>(null)
 const userOpen = ref(false)
 const rebootOpen = ref(false)
 const rebootBusy = ref(false)
@@ -60,6 +68,29 @@ function sectionHasActive(children: NavChild[]) {
   return children.some((c) => isChildActive(c.to))
 }
 
+function primaryHasMenu(item: PrimaryNavItem) {
+  return showSubnav(item)
+}
+
+function syncDrawerOpenKey() {
+  const cur = currentPrimary.value
+  openPrimaryKey.value = primaryHasMenu(cur) ? cur.key : null
+}
+
+function toggleMobileMenu() {
+  mobileOpen.value = !mobileOpen.value
+  if (mobileOpen.value) syncDrawerOpenKey()
+}
+
+function onMobilePrimary(item: PrimaryNavItem) {
+  if (!primaryHasMenu(item)) {
+    void router.push(item.to)
+    closeTransientChrome()
+    return
+  }
+  openPrimaryKey.value = openPrimaryKey.value === item.key ? null : item.key
+}
+
 const factoryMode = getApiMode() === 'factory'
 function visibleChildren(children: NavChild[]) {
   return factoryMode ? children.filter((c) => !c.native) : children
@@ -76,10 +107,8 @@ async function doReboot() {
   rebootBusy.value = true
   rebootOpen.value = false
   try {
-    const result = unwrap(await getRouterApi().rebootDevice())
-    if (result.systemAction) await router.push(systemActionRoute('reboot', result.systemAction))
-    else if (getApiMode() === 'device') toast.warning(t('sysReboot.waitActionUnconfirmed'))
-    else toast.info(t('common.rebooting'))
+    unwrap(await getRouterApi().rebootDevice())
+    toast.info(t('common.rebooting'))
   } catch (e) {
     toast.error(formatApiError(e, t))
   } finally {
@@ -129,8 +158,8 @@ function onDocumentPointerDown(e: PointerEvent) {
   }
   if (mobileOpen.value) {
     const menuBtn = shell.querySelector('.menu-btn')
-    const subnav = shell.querySelector('.subnav')
-    if (menuBtn?.contains(target) || subnav?.contains(target)) return
+    const drawer = shell.querySelector('.mobile-drawer')
+    if (menuBtn?.contains(target) || drawer?.contains(target)) return
     mobileOpen.value = false
   }
 }
@@ -163,7 +192,13 @@ onBeforeUnmount(() => {
   <div ref="shellRef" class="app-shell" :class="{ 'mobile-open': mobileOpen }">
     <header class="app-header">
       <div class="layout-frame">
-      <button class="menu-btn" type="button" :aria-label="t('common.menu')" @click="mobileOpen = !mobileOpen">
+      <button
+        class="menu-btn"
+        type="button"
+        :aria-label="t('common.menu')"
+        :aria-expanded="mobileOpen"
+        @click="toggleMobileMenu"
+      >
         ☰
       </button>
 
@@ -230,23 +265,62 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <!-- 移动端主菜单 -->
-    <nav class="mobile-primary">
-      <RouterLink
-        v-for="item in primaryNav"
-        :key="item.key"
-        :to="item.to"
-        class="mobile-primary-item"
-        :class="{ active: isPrimaryActive(item.key) }"
-        @click="mobileOpen = false"
-      >
-        <UiIcon :name="item.icon" :size="14" />
-        {{ t(item.labelKey) }}
-      </RouterLink>
-    </nav>
+    <!-- 窄屏：汉堡抽屉承载完整一级+分组（对齐原厂 Drawer；无顶栏横滑 tabs） -->
+    <aside class="mobile-drawer" :class="{ open: mobileOpen }" :aria-hidden="!mobileOpen">
+      <nav class="mobile-drawer-nav" :aria-label="t('common.menu')">
+        <div v-for="item in primaryNav" :key="item.key" class="drawer-group">
+          <button
+            type="button"
+            class="drawer-primary"
+            :class="{
+              active: isPrimaryActive(item.key),
+              open: openPrimaryKey === item.key,
+              leaf: !primaryHasMenu(item),
+            }"
+            @click="onMobilePrimary(item)"
+          >
+            <span class="drawer-primary-ico"><UiIcon :name="item.icon" :size="16" /></span>
+            <span class="drawer-primary-label">{{ t(item.labelKey) }}</span>
+            <span v-if="primaryHasMenu(item)" class="drawer-caret" aria-hidden="true" />
+          </button>
+
+          <div v-if="primaryHasMenu(item) && openPrimaryKey === item.key" class="drawer-panel">
+            <template v-if="item.sections?.length">
+              <div v-for="section in item.sections" :key="section.labelKey" class="drawer-section">
+                <div class="drawer-section-title">{{ t(section.labelKey) }}</div>
+                <RouterLink
+                  v-for="child in visibleChildren(section.children)"
+                  :key="child.to"
+                  :to="child.to"
+                  class="drawer-item"
+                  :class="{ active: isChildActive(child.to) }"
+                  @click="closeTransientChrome"
+                >
+                  <span class="drawer-item-ico"><UiIcon :name="child.icon" :size="15" /></span>
+                  <span>{{ t(child.labelKey) }}</span>
+                </RouterLink>
+              </div>
+            </template>
+            <template v-else>
+              <RouterLink
+                v-for="child in item.children || []"
+                :key="child.to"
+                :to="child.to"
+                class="drawer-item"
+                :class="{ active: isChildActive(child.to) }"
+                @click="closeTransientChrome"
+              >
+                <span class="drawer-item-ico"><UiIcon :name="child.icon" :size="15" /></span>
+                <span>{{ t(child.labelKey) }}</span>
+              </RouterLink>
+            </template>
+          </div>
+        </div>
+      </nav>
+    </aside>
 
     <div class="app-body layout-frame">
-      <aside v-if="hasSub" class="subnav">
+      <aside v-if="hasSub" class="subnav desktop-subnav">
         <div class="subnav-head">
           <span class="subnav-head-ico">
             <UiIcon :name="currentPrimary.icon" :size="16" />
@@ -301,7 +375,7 @@ onBeforeUnmount(() => {
 
       <main class="app-main" :class="{ 'is-surface': route.meta.mainSurface }">
         <ApplyBanner
-          v-if="globalApply"
+          v-if="globalApply && !route.meta.ownApplyBanner"
           class="global-apply-banner"
           :remaining="globalRemaining"
           :applying="globalApplying"
@@ -315,7 +389,12 @@ onBeforeUnmount(() => {
       </main>
     </div>
 
-    <div v-if="mobileOpen" class="backdrop" aria-hidden="true" />
+    <div
+      v-if="mobileOpen"
+      class="backdrop"
+      aria-hidden="true"
+      @click="closeTransientChrome"
+    />
 
     <UiModal
       :open="rebootOpen"
@@ -369,18 +448,23 @@ onBeforeUnmount(() => {
 
 .menu-btn {
   display: none;
+  align-items: center;
+  justify-content: center;
   align-self: center;
   border: 0;
   background: transparent;
   color: #fff;
-  margin-left: 8px;
+  margin: 0 0 0 4px;
+  width: var(--touch-min);
+  height: var(--touch-min);
   min-width: var(--touch-min);
   min-height: var(--touch-min);
-  padding: 6px 10px;
-  border-radius: 6px;
+  padding: 0;
+  border-radius: 8px;
   cursor: pointer;
-  font-size: 1.5rem;
+  font-size: 1.35rem;
   line-height: 1;
+  flex-shrink: 0;
 }
 
 .brand {
@@ -579,40 +663,9 @@ onBeforeUnmount(() => {
   color: var(--color-primary);
 }
 
-/* ===== Mobile primary ===== */
-.mobile-primary {
-  display: flex;
-  flex-shrink: 0;
-  gap: 6px;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  padding: 8px 10px;
-  padding-left: max(10px, var(--safe-left));
-  padding-right: max(10px, var(--safe-right));
-  background: var(--color-surface);
-  border-bottom: 1px solid var(--color-border);
-  z-index: 30;
-}
-
-.mobile-primary-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  border-radius: 999px;
-  min-height: 36px;
-  padding: 8px 12px;
-  font-size: var(--fs-xs);
-  font-weight: var(--fw-medium);
-  line-height: var(--lh-tight);
-  color: var(--color-text);
-  background: var(--color-bg-muted);
-}
-
-.mobile-primary-item.active {
-  color: var(--color-primary);
-  background: var(--color-primary-soft);
-  font-weight: var(--fw-semibold);
+/* ===== Mobile drawer（默认隐藏，窄屏启用） ===== */
+.mobile-drawer {
+  display: none;
 }
 
 /* ===== Body / Sidebar ===== */
@@ -833,9 +886,6 @@ onBeforeUnmount(() => {
   .primary-nav {
     display: flex;
   }
-  .mobile-primary {
-    display: none;
-  }
 }
 
 /* 中等宽度：压缩品牌与右侧，收紧菜单间距 */
@@ -881,9 +931,25 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 959px) {
+  .app-header .layout-frame {
+    align-items: center;
+  }
+
   .menu-btn {
     display: inline-flex;
   }
+
+  .brand {
+    padding-left: 8px;
+    padding-right: 8px;
+    height: auto;
+  }
+
+  .header-right {
+    height: auto;
+    padding-right: 8px;
+  }
+
   .brand-sub {
     display: none;
   }
@@ -896,46 +962,153 @@ onBeforeUnmount(() => {
   .user-name {
     display: none;
   }
-  .mobile-primary {
-    z-index: 32;
-    padding: 8px 12px;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-  }
-  .mobile-primary::-webkit-scrollbar {
+
+  /* 桌面侧栏不在窄屏常驻；导航改走汉堡抽屉 */
+  .desktop-subnav {
     display: none;
   }
-  .app-main {
-    padding: 12px 12px max(20px, env(safe-area-inset-bottom, 0px));
-  }
-  .page-title {
-    font-size: 1.05rem;
-    margin: 0 0 10px;
-    line-height: 1.35;
-  }
-  .subnav {
+
+  .mobile-drawer {
+    display: flex;
+    flex-direction: column;
     position: fixed;
     left: 0;
     top: calc(var(--header-h) + var(--safe-top));
     bottom: 0;
-    width: min(280px, 86vw);
-    height: auto;
+    width: min(100%, 360px);
     z-index: 35;
+    background: var(--color-surface);
+    border-right: 1px solid var(--color-border);
+    box-shadow: 8px 0 28px rgba(15, 23, 42, 0.14);
     transform: translateX(-105%);
     transition: transform 0.2s ease;
-    box-shadow: 8px 0 24px rgba(15, 23, 42, 0.08);
-    overflow: hidden;
-    padding: 12px 10px 0;
-    padding-bottom: 0;
     pointer-events: none;
+    overflow: hidden;
   }
-  .subnav-list {
-    padding-bottom: calc(16px + var(--safe-bottom));
-  }
-  .mobile-open .subnav {
+
+  .mobile-drawer.open {
     transform: translateX(0);
     pointer-events: auto;
   }
+
+  .mobile-drawer-nav {
+    flex: 1;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: 8px 0 calc(16px + var(--safe-bottom));
+  }
+
+  .drawer-group {
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .drawer-primary {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 48px;
+    padding: 0 16px;
+    border: 0;
+    background: transparent;
+    color: var(--color-title);
+    font-size: var(--fs-base);
+    font-weight: var(--fw-medium);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .drawer-primary.active {
+    color: var(--color-primary);
+    background: var(--color-primary-soft);
+    font-weight: var(--fw-semibold);
+  }
+
+  .drawer-primary.open:not(.leaf) {
+    background: var(--color-bg-soft);
+  }
+
+  .drawer-primary-ico {
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    color: inherit;
+    flex-shrink: 0;
+  }
+
+  .drawer-primary-label {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .drawer-caret {
+    width: 8px;
+    height: 8px;
+    border-right: 2px solid var(--color-muted);
+    border-bottom: 2px solid var(--color-muted);
+    transform: rotate(-45deg);
+    transition: transform 0.15s ease;
+    flex-shrink: 0;
+  }
+
+  .drawer-primary.open .drawer-caret {
+    transform: rotate(45deg);
+  }
+
+  .drawer-panel {
+    padding: 0 0 8px;
+    background: var(--color-bg);
+  }
+
+  .drawer-section {
+    padding: 4px 0 6px;
+  }
+
+  .drawer-section-title {
+    padding: 8px 16px 4px 44px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--color-muted);
+  }
+
+  .drawer-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 42px;
+    padding: 0 16px 0 44px;
+    color: var(--color-text);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
+  }
+
+  .drawer-item.active {
+    color: var(--color-primary);
+    background: var(--color-primary-soft);
+    font-weight: var(--fw-semibold);
+  }
+
+  .drawer-item-ico {
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    color: var(--color-muted);
+    flex-shrink: 0;
+  }
+
+  .drawer-item.active .drawer-item-ico {
+    color: var(--color-primary);
+  }
+
+  .backdrop {
+    display: none;
+  }
+
   .mobile-open .backdrop {
     display: block;
     position: fixed;
@@ -943,14 +1116,17 @@ onBeforeUnmount(() => {
     top: calc(var(--header-h) + var(--safe-top));
     background: rgba(10, 31, 68, 0.35);
     z-index: 34;
-    /* 仅作暗化，不拦截点击（否则会挡住主内容按钮，需点两次） */
-    pointer-events: none;
+    pointer-events: auto;
+    cursor: pointer;
   }
+
   .app-main {
     padding: 12px 12px calc(20px + var(--safe-bottom));
   }
   .page-title {
     font-size: var(--fs-md, var(--fs-base));
+    margin: 0 0 10px;
+    line-height: 1.35;
   }
   .icon-btn,
   .user-btn {

@@ -11,12 +11,6 @@ const router = createRouter({
       meta: { public: true, title: '登录' },
     },
     {
-      path: '/system-action-result',
-      name: 'system-action-result',
-      component: () => import('@/pages/system/RebootOnlyPage.vue'),
-      meta: { public: true },
-    },
-    {
       path: '/wizard',
       name: 'wizard',
       component: () => import('@/pages/WizardPage.vue'),
@@ -142,7 +136,7 @@ const router = createRouter({
           path: 'advanced/vpn/wireguard-client',
           name: 'vpn-wireguard-client',
           component: () => import('@/pages/advanced/WireGuardClientPage.vue'),
-          meta: { title: '智能加速' },
+          meta: { title: '智能加速', ownApplyBanner: true },
         },
 
         // Bundle 安全（不进 29 叶侧栏，深链 / 旧 URL 可达）
@@ -279,6 +273,8 @@ const router = createRouter({
         { path: 'logs', redirect: '/advanced/system/log' },
       ],
     },
+    /** 未匹配路由（含原厂路径如 /Network/Ethernet/Settings）回首页 */
+    { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })
 

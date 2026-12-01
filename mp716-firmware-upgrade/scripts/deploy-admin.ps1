@@ -5,7 +5,9 @@ param(
   [string]$WebDist = '',
   [string]$ReleasePubPath = '',
   [switch]$SkipWeb,
-  [switch]$KeepLaboratoryPolicy
+  [switch]$KeepLaboratoryPolicy,
+  # 默认开启生产刷写门；仅在需要“仅验签”时传 -ClosedFlash
+  [switch]$ClosedFlash
 )
 $ErrorActionPreference = 'Stop'
 if ($env:ROUTER_HOST) { $RouterHost = $env:ROUTER_HOST }
@@ -56,10 +58,12 @@ if (Test-Path $sysupLocal) {
 
 $policyRemote = if ($KeepLaboratoryPolicy) {
   @'
-mkdir -p /etc/mp716-upgrade
+mkdir -p /etc/mp716-upgrade /etc/mp716
 [ -f /etc/mp716-upgrade/upgrade-policy ] || echo laboratory > /etc/mp716-upgrade/upgrade-policy
+touch /etc/mp716/allow-flash-upgrade
+chmod 600 /etc/mp716/allow-flash-upgrade
 '@
-} else {
+} elseif ($ClosedFlash) {
   @'
 mkdir -p /etc/mp716-upgrade
 echo production > /etc/mp716-upgrade/upgrade-policy
@@ -68,6 +72,24 @@ echo production > /etc/mp716-upgrade/upgrade-policy
 chmod 644 /etc/mp716-upgrade/upgrade-policy /etc/mp716-upgrade/flash-gate /etc/mp716-upgrade/platform
 rm -f /etc/mp716/allow-flash-upgrade
 for p in /etc/mp716-upgrade/flash-gate /etc/mp716-upgrade/platform /etc/mp716-upgrade/upgrade-policy; do
+  grep -qxF "$p" /lib/upgrade/keep.d/mp716-admin 2>/dev/null || echo "$p" >> /lib/upgrade/keep.d/mp716-admin
+done
+'@
+} else {
+  @'
+mkdir -p /etc/mp716-upgrade
+echo production > /etc/mp716-upgrade/upgrade-policy
+printf '%s\n' operator-waived > /etc/mp716-upgrade/recovery-policy
+printf '%s\n' operator-approved > /etc/mp716-upgrade/flash-gate
+printf '%s\n' confirmed > /etc/mp716-upgrade/platform
+if [ -f /etc/mp716-upgrade/upgrade.pub ] && [ "$(wc -c < /etc/mp716-upgrade/upgrade.pub)" -eq 32 ]; then
+  sha256sum /etc/mp716-upgrade/upgrade.pub | awk '{print $1}' > /etc/mp716-upgrade/production-release.sha256
+fi
+chmod 644 /etc/mp716-upgrade/upgrade-policy /etc/mp716-upgrade/flash-gate /etc/mp716-upgrade/platform \
+  /etc/mp716-upgrade/recovery-policy /etc/mp716-upgrade/production-release.sha256 2>/dev/null || true
+rm -f /etc/mp716/allow-flash-upgrade
+for p in /etc/mp716-upgrade/flash-gate /etc/mp716-upgrade/platform /etc/mp716-upgrade/upgrade-policy \
+  /etc/mp716-upgrade/recovery-policy /etc/mp716-upgrade/production-release.sha256; do
   grep -qxF "$p" /lib/upgrade/keep.d/mp716-admin 2>/dev/null || echo "$p" >> /lib/upgrade/keep.d/mp716-admin
 done
 '@
@@ -128,4 +150,5 @@ sh /usr/share/mp716/mp716-ucode-compile.sh 2>/dev/null || true
 }
 
 ssh "root@$RouterHost" 'rm -rf /tmp/mp716-api-cache; echo DEPLOY_ADMIN_OK'
-Write-Host "Deployed admin + upgrade stack to $RouterHost (policy=production unless -KeepLaboratoryPolicy)"
+$flashNote = if ($KeepLaboratoryPolicy) { 'laboratory+allow-flash' } elseif ($ClosedFlash) { 'production closed-flash' } else { 'production flash-open' }
+Write-Host "Deployed admin + upgrade stack to $RouterHost ($flashNote)"

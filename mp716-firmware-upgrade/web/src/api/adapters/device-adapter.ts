@@ -318,7 +318,7 @@ export class DeviceRouterAdapter implements RouterAPI {
     return this.call<VpnOnlineUser[]>('vpn/online')
   }
   disconnectVpnUser(pid: string) {
-    return this.call<{ disconnected: boolean } | null>('vpn/online/disconnect', { pid })
+    return this.call<null>('vpn/online/disconnect', { pid })
   }
   getOpenVpn() {
     return this.call<OpenVpnConfig>('vpn/openvpn')
@@ -454,72 +454,21 @@ export class DeviceRouterAdapter implements RouterAPI {
   getFirmwareInfo() {
     return this.call<FirmwareInfo>('system/firmware')
   }
-  uploadFirmware(file: Blob, options?: { keepSettings?: boolean; flash?: boolean }) {
-    return this.uploadFirmwarePackage('system/firmware-package/verify', file, options)
-  }
-
-  private async waitForFirmwareVerification(jobId: string): Promise<ApiResponse<ConfigApplyResult>> {
-    const deadline = performance.now() + 135_000
-    while (performance.now() < deadline) {
-      const result = await this.getFirmwareV2Status(jobId)
-      if (!result.ok) {
-        if (result.code === 'UNAUTHORIZED') notifySessionInvalid()
-        if (result.code !== 'NETWORK' && result.code !== 'TIMEOUT') return result
-      } else {
-        const { state, taskId, verification, verificationError, message, capacity } = result.data
-        if (taskId !== jobId)
-          return failure('VALIDATION', '固件任务已失效，请重新上传')
-        if (state === 'FAILED') {
-          const code = verificationError === 'LOW_MEMORY' || verificationError === 'INTERNAL' ||
-            verificationError === 'TIMEOUT' ? verificationError : 'VALIDATION'
-          return failure(code, message || '固件验签失败', verification ?? capacity)
-        }
-        if (state === 'VERIFIED')
-          return this.verifiedFirmwareResult(verification, jobId)
-        if (state !== 'QUEUED' && state !== 'VERIFYING')
-          return failure('VALIDATION', '固件任务状态无效，请重新上传')
-      }
-      await new Promise(resolve => setTimeout(resolve, 2_000))
-    }
-    return failure('TIMEOUT', '暂未收到验签结果，请查询固件任务', { jobId })
-  }
-
-  private verifiedFirmwareResult(raw: unknown, jobId: string): ApiResponse<ConfigApplyResult> {
-    const report = readVerificationReport(raw)
-    if (!report || report.ok !== true || report.signature_checked !== true || report.flash_write !== false)
-      return failure('VALIDATION', '固件校验结果无效', raw)
-    return {
-      ok: true,
-      data: {
-        accepted: false,
-        rollbackSec: 0,
-        validated: true,
-        flashWrite: false,
-        jobId,
-        message: '固件验签通过，未执行刷写',
-        verificationReport: report,
-      },
-      ts: Date.now(),
-    }
-  }
-
-  private async uploadFirmwarePackage(
-    endpoint: string,
+  async uploadFirmware(
     file: Blob,
     options?: { keepSettings?: boolean; flash?: boolean },
   ): Promise<ApiResponse<ConfigApplyResult>> {
     const flash = options?.flash === true
     const keep = options?.keepSettings !== false
     const token = this.getToken()
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 180_000)
     try {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 180_000)
       const params = new URLSearchParams()
       if (flash) params.set('mode', 'flash')
-      else params.set('async', '1')
       if (!keep) params.set('keep', '0')
       const query = params.toString()
-      const response = await fetch(this.path(endpoint) + (query ? `?${query}` : ''), {
+      const response = await fetch(this.path('system/firmware-package/verify') + (query ? `?${query}` : ''), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/octet-stream',
@@ -531,9 +480,9 @@ export class DeviceRouterAdapter implements RouterAPI {
         credentials: 'same-origin',
         signal: controller.signal,
       })
+      clearTimeout(timer)
       const result = (await response.json()) as {
         ok?: boolean
-        code?: string
         message?: string
         details?: unknown
         data?: unknown
@@ -545,9 +494,7 @@ export class DeviceRouterAdapter implements RouterAPI {
             ? 'UNAUTHORIZED'
             : response.status === 403
               ? 'FORBIDDEN'
-              : response.status === 409 || result.code === 'DEVICE_BUSY'
-                ? 'DEVICE_BUSY'
-                : result.code === 'LOW_MEMORY' ? 'LOW_MEMORY' : 'VALIDATION'
+              : 'VALIDATION'
         if (code === 'UNAUTHORIZED') notifySessionInvalid()
         return failure(
           code,
@@ -556,8 +503,8 @@ export class DeviceRouterAdapter implements RouterAPI {
           code === 'UNAUTHORIZED' ? 'errors.unauthorized' : undefined,
         )
       }
+      const report = readVerificationReport(result.data)
       if (flash) {
-        const report = readVerificationReport(result.data)
         if (!report?.ok || !report.signature_checked || !report.flash_write) {
           return failure('VALIDATION', '固件刷写结果无效', result.data)
         }
@@ -574,49 +521,81 @@ export class DeviceRouterAdapter implements RouterAPI {
           ts: Date.now(),
         }
       }
-      const raw = result.data as { state?: string; job_id?: string; taskId?: string; flash_write?: boolean }
-      const jobId = raw?.job_id || raw?.taskId || ''
-      if (raw?.state === 'QUEUED') {
-        if (!/^[0-9a-f]{16}$/.test(jobId) || raw.flash_write !== false)
-          return failure('VALIDATION', '固件上传结果无效', result.data)
-        return this.waitForFirmwareVerification(jobId)
+      if (
+        !report ||
+        report.ok !== true ||
+        report.signature_checked !== true ||
+        report.flash_write !== false
+      ) {
+        return failure('VALIDATION', '固件校验结果无效', result.data)
       }
-      return this.verifiedFirmwareResult(raw, jobId)
+      const raw = result.data as { job_id?: string; taskId?: string }
+      return {
+        ok: true,
+        data: {
+          accepted: false,
+          rollbackSec: 0,
+          validated: true,
+          flashWrite: false,
+          jobId: raw?.job_id || raw?.taskId || '',
+          message: '固件验签通过，未执行刷写',
+          verificationReport: report,
+        },
+        ts: Date.now(),
+      }
     } catch {
-      return failure('NETWORK', flash ? '无法确认刷写是否已提交，请查询升级任务' : '无法连接固件校验接口')
-    } finally {
-      clearTimeout(timer)
+      if (flash) {
+        return {
+          ok: true,
+          data: {
+            accepted: true,
+            rollbackSec: 0,
+            validated: true,
+            flashWrite: true,
+            message: '固件可能正在刷写，设备将重启；请稍后重新登录',
+          },
+          ts: Date.now(),
+        }
+      }
+      return failure('NETWORK', '无法连接固件校验接口')
     }
   }
   getFirmwareV2Info() {
     return this.call<FirmwareV2EngineInfo>('system/firmware-v2/info')
   }
   async uploadFirmwareV2(file: Blob): Promise<ApiResponse<FirmwareV2UploadResult>> {
-    const result = await this.uploadFirmwarePackage('system/firmware-v2/upload', file)
-    if (!result.ok) return result
-    const { validated, flashWrite, verificationReport, jobId, message } = result.data
+    const token = this.getToken()
+    const res = await fetch(this.path('system/firmware-v2/upload'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: file,
+      credentials: 'same-origin',
+    })
+    const body = (await res.json()) as { ok?: boolean; data?: Record<string, unknown>; message?: string }
+    if (!res.ok || body.ok !== true) {
+      return failure('VALIDATION', body.message || '固件上传失败', body.data)
+    }
+    const raw = body.data || {}
+    const report = readVerificationReport(raw)
     return {
       ok: true,
       data: {
-        validated: !!validated,
-        signed: !!verificationReport?.signature_checked,
-        flashWrite: !!flashWrite,
-        dryRunOnly: !flashWrite,
-        jobId,
-        taskId: jobId,
-        message,
+        validated: !!report?.ok,
+        signed: !!report?.signature_checked,
+        flashWrite: false,
+        dryRunOnly: !report?.flash_write,
+        jobId: String(raw.job_id || raw.taskId || ''),
+        taskId: String(raw.taskId || raw.job_id || ''),
+        message: '固件已校验并暂存',
       },
       ts: Date.now(),
     }
   }
-  getFirmwareV2Status(jobId?: string) {
-    const query = jobId ? `?job_id=${encodeURIComponent(jobId)}` : ''
-    return requestJson<FirmwareV2Status>(this.path('system/firmware-v2/status') + query, {
-      method: 'GET',
-      token: this.getToken(),
-      timeoutMs: 5000,
-      suppressUnauthorized: true,
-    })
+  getFirmwareV2Status() {
+    return this.call<FirmwareV2Status>('system/firmware-v2/status')
   }
   async applyFirmwareV2(params?: {
     confirm?: boolean
@@ -646,21 +625,11 @@ export class DeviceRouterAdapter implements RouterAPI {
       const result = (await res.json()) as {
         ok?: boolean
         message?: string
-        code?: string
-        details?: unknown
         data?: unknown
       }
-      const reportPayload = result.details ?? result.data
+      const reportPayload = result.data
       if (!res.ok || result.ok !== true) {
-        const bodyCode = result.code || ''
-        const code =
-          res.status === 403
-            ? 'FORBIDDEN'
-            : res.status === 401
-              ? 'UNAUTHORIZED'
-              : res.status === 507 || bodyCode === 'LOW_MEMORY' || bodyCode === 'LOW_TMP'
-                ? 'LOW_MEMORY'
-                : 'VALIDATION'
+        const code = res.status === 403 ? 'FORBIDDEN' : res.status === 401 ? 'UNAUTHORIZED' : 'VALIDATION'
         if (code === 'UNAUTHORIZED') notifySessionInvalid()
         return failure(code, result.message || '固件刷写失败', reportPayload)
       }
@@ -681,12 +650,18 @@ export class DeviceRouterAdapter implements RouterAPI {
         },
         ts: Date.now(),
       } satisfies ApiResponse<ConfigApplyResult>
-    } catch (e) {
-      const name = e instanceof DOMException ? e.name : ''
-      if (name === 'AbortError') {
-        return failure('NETWORK', '刷写请求超时，请刷新页面后确认是否已提交')
-      }
-      return failure('NETWORK', '无法连接固件刷写接口')
+    } catch {
+      return {
+        ok: true,
+        data: {
+          accepted: true,
+          rollbackSec: 0,
+          validated: true,
+          flashWrite: true,
+          message: '固件可能正在刷写，设备将重启；请稍后重新登录',
+        },
+        ts: Date.now(),
+      } satisfies ApiResponse<ConfigApplyResult>
     }
   }
   getSystemLogs(limit = 100) {

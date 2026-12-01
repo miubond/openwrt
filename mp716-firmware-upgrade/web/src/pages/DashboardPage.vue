@@ -5,7 +5,8 @@ import { useRouter, useRoute } from 'vue-router'
 import UiCard from '@/components/UiCard.vue'
 import UiButton from '@/components/UiButton.vue'
 import UiIcon from '@/components/UiIcon.vue'
-import type { PhysicalPortStatus, SystemStatus } from '@/api/types'
+import UiModal from '@/components/UiModal.vue'
+import type { PhysicalPortStatus, SystemStatus, WirelessClient } from '@/api/types'
 import { formatApiError, getRouterApi, isMissingNativeRouteError, isUnauthorizedError, unwrap } from '@/api'
 import { DeviceRouterAdapter } from '@/api/adapters/device-adapter'
 import { useAuthStore } from '@/stores/auth'
@@ -34,6 +35,9 @@ const wan = ref<WanStatusView | null>(null)
 const wifi = ref<WifiStatusView | null>(null)
 const physicalPorts = ref<PhysicalPortStatus[]>([])
 const devices = ref<DeviceView[]>([])
+const assocOpen = ref(false)
+const assocLoading = ref(false)
+const assocClients = ref<WirelessClient[]>([])
 let timer: number | undefined
 let loadSeq = 0
 
@@ -93,6 +97,28 @@ function wanAccessLabel(proto: string) {
   const path = `dashboard.netType.${key}`
   const mapped = t(path)
   return mapped === path ? raw : mapped
+}
+
+async function openAssocClients() {
+  assocOpen.value = true
+  assocLoading.value = true
+  try {
+    assocClients.value = unwrap(await getRouterApi().getWirelessClients())
+  } catch (e) {
+    assocClients.value = []
+    await handleLoadError(e)
+  } finally {
+    assocLoading.value = false
+  }
+}
+
+function closeAssocClients() {
+  assocOpen.value = false
+}
+
+/** 对齐原厂首页拓扑：Internet→WAN 状态、路由器→设备信息、终端→终端管理 */
+function goTopo(name: 'network-wan-status' | 'sys-device' | 'devices') {
+  void router.push({ name })
 }
 
 async function handleLoadError(e: unknown) {
@@ -277,7 +303,13 @@ onUnmounted(() => {
         </template>
 
         <div class="topo">
-          <div class="node">
+          <div
+            class="node node-link"
+            role="link"
+            tabindex="0"
+            @click="goTopo('network-wan-status')"
+            @keydown.enter.prevent="goTopo('network-wan-status')"
+          >
             <div class="node-ico globe"><UiIcon name="globe" :size="26" /></div>
             <strong>{{ t('dashboard.internet') }}</strong>
             <span v-if="wan" class="pill" :class="wanLinkUp ? 'ok' : 'off'">{{
@@ -288,17 +320,23 @@ onUnmounted(() => {
 
           <div class="link">
             <div class="line" />
-            <div v-if="wan" class="rates rates-traffic">
+            <div v-if="wan && wanLinkUp" class="rates rates-traffic">
               <span class="rate-up">↑ {{ wanRateText(wan.txRateBps) }}</span>
               <span class="rate-down">↓ {{ wanRateText(wan.rxRateBps) }}</span>
             </div>
-            <div v-else class="rates">
+            <div v-else-if="!wan" class="rates">
               <span class="skel skel-line" aria-hidden="true" />
               <span class="skel skel-line" aria-hidden="true" />
             </div>
           </div>
 
-          <div class="node main">
+          <div
+            class="node main node-link"
+            role="link"
+            tabindex="0"
+            @click="goTopo('sys-device')"
+            @keydown.enter.prevent="goTopo('sys-device')"
+          >
             <div class="node-ico router"><UiIcon name="router" :size="28" /></div>
             <strong>{{ t('dashboard.router') }}</strong>
             <span class="pill ok">{{ t('dashboard.routerOk') }}</span>
@@ -308,19 +346,27 @@ onUnmounted(() => {
 
           <div class="link">
             <div class="line" />
-            <div class="rates">
+            <div class="rates rates-sta">
               <span v-if="!devicesLoading || devices.length">{{ t('dashboard.staListCount', { n: staListCount }) }}</span>
-              <span v-else class="skel skel-line" aria-hidden="true" />
+              <span v-else class="skel skel-line skel-sta-count" aria-hidden="true" />
             </div>
           </div>
 
-          <div class="node">
+          <div
+            class="node node-terminals node-link"
+            role="link"
+            tabindex="0"
+            @click="goTopo('devices')"
+            @keydown.enter.prevent="goTopo('devices')"
+          >
             <div class="node-ico pc"><UiIcon name="pc" :size="26" /></div>
             <strong>{{ t('dashboard.terminals') }}</strong>
-            <span v-if="!devicesLoading || devices.length" class="pill ok">{{
-              t('dashboard.staListHint', { n: staListCount })
-            }}</span>
-            <span v-else class="skel skel-pill" aria-hidden="true" />
+            <span class="topo-sta-slot">
+              <span v-if="!devicesLoading || devices.length" class="pill ok">{{
+                t('dashboard.staListHint', { n: staListCount })
+              }}</span>
+              <span v-else class="skel skel-pill skel-sta-hint" aria-hidden="true" />
+            </span>
           </div>
         </div>
       </UiCard>
@@ -383,7 +429,7 @@ onUnmounted(() => {
               <div>
                 <dt>{{ t('dashboard.associated') }}</dt>
                 <dd>
-                  <button class="link-btn clients-link" type="button" @click="router.push({ name: 'devices' })">
+                  <button class="link-btn clients-link" type="button" @click="openAssocClients">
                     {{ t('dashboard.clientsView', { n: wifi.clients ?? 0 }) }}
                   </button>
                 </dd>
@@ -506,10 +552,67 @@ onUnmounted(() => {
         </UiCard>
       </div>
     </template>
+
+    <UiModal
+      :open="assocOpen"
+      :title="t('dashboard.assocListTitle')"
+      size="md"
+      hide-footer
+      placement="upper"
+      @close="closeAssocClients"
+    >
+      <div v-if="assocLoading" class="assoc-loading" aria-busy="true">{{ t('common.loading') }}</div>
+      <p v-else-if="!assocClients.length" class="assoc-empty">{{ t('dashboard.assocEmpty') }}</p>
+      <div v-else class="table-wrap assoc-table-wrap">
+        <table class="table assoc-table">
+          <thead>
+            <tr>
+              <th class="col-idx">{{ t('dashboard.assocIndex') }}</th>
+              <th class="col-mac">{{ t('dashboard.mac') }}</th>
+              <th class="col-duration">{{ t('dashboard.assocDuration') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(c, i) in assocClients" :key="c.mac">
+              <td class="col-idx">{{ i + 1 }}</td>
+              <td class="col-mac mono">{{ c.mac }}</td>
+              <td class="col-duration">{{ formatUptime(c.connectedSec, t) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </UiModal>
   </div>
 </template>
 
 <style scoped>
+.assoc-loading,
+.assoc-empty {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--fs-sm);
+  text-align: center;
+  padding: 1.25rem 0;
+}
+.assoc-table-wrap {
+  overflow-x: auto;
+}
+.assoc-table {
+  width: 100%;
+  table-layout: fixed;
+}
+.assoc-table .col-idx {
+  width: 4rem;
+  text-align: center;
+}
+.assoc-table .col-mac,
+.assoc-table .col-duration {
+  width: calc((100% - 4rem) / 2);
+}
+.assoc-table .mono {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-sm);
+}
 .mb {
   margin-bottom: 1rem;
 }
@@ -583,6 +686,13 @@ onUnmounted(() => {
   height: 1.35rem;
   border-radius: 999px;
   vertical-align: middle;
+}
+.skel-sta-hint {
+  width: 100%;
+  min-width: 13rem;
+}
+.skel-sta-count {
+  width: 5.5rem;
 }
 .skel-line {
   width: 4.75rem;
@@ -733,6 +843,27 @@ onUnmounted(() => {
   gap: 0.35rem;
   min-width: 120px;
   text-align: center;
+}
+.node-link {
+  cursor: pointer;
+  border-radius: 12px;
+  outline: none;
+  transition: background 0.15s ease;
+}
+/* 预留「终端列表（HYID 46）n 台」宽度，避免骨架→实文切换时拓扑抖动 */
+.node-terminals {
+  min-width: 13.5rem;
+  flex-shrink: 0;
+}
+.topo-sta-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 13rem;
+  min-height: 1.35rem;
+}
+.rates-sta {
+  min-width: 5.5rem;
 }
 .node strong {
   color: var(--color-title);
@@ -957,16 +1088,18 @@ onUnmounted(() => {
   }
 
   .topo-card :deep(.title-row) {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
+    flex-wrap: nowrap;
+    align-items: center;
+    min-width: 0;
+  }
+
+  .topo-card :deep(.typo-card-title) {
+    white-space: nowrap;
   }
 
   .topo-status {
-    max-width: 100%;
-    white-space: normal;
-    text-align: left;
-    line-height: 1.35;
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 
   .topo-card :deep(.diagnose-btn) {

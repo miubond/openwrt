@@ -10,7 +10,6 @@ export type ApiErrorCode =
   | 'ROLLBACK'
   | 'NOT_IMPLEMENTED'
   | 'INTERNAL'
-  | 'LOW_MEMORY'
 
 export interface ApiResult<T> {
   ok: true
@@ -570,7 +569,6 @@ export interface ConfigApplyResult {
   accepted: boolean
   rollbackSec: number
   taskId?: string
-  systemAction?: SystemActionReceipt
   validated?: boolean
   flashWrite?: boolean
   message?: string
@@ -581,17 +579,11 @@ export interface ConfigApplyResult {
   reconnectIp?: string
 }
 
-export interface SystemActionReceipt {
-  id: string
-  boot: string
-}
-
 export interface FirmwareVerificationReport {
   ok: boolean
   code: number
   signature_checked: boolean
   flash_write: boolean
-  firmware_version?: string
   bytes_programmed?: number
   erased?: boolean
   detail?: string
@@ -655,12 +647,6 @@ export interface PreLoginConfig {
   firstBoot: number
   /** 0 时首次启动可直接进向导而不先登录 */
   needAuthorized: number
-  setupRequired?: boolean
-  bootId?: string
-  systemAction?: { id: string; state: 'pending' | 'failed' } | null
-  factoryResetMarker?: boolean
-  firmwareVersion?: string
-  firmwareBoot?: { state: string; expectedVersion: string }
   companyName?: string
   sysMode?: number
 }
@@ -668,7 +654,6 @@ export interface PreLoginConfig {
 export interface LoginParams {
   username: string
   password: string
-  initializePassword?: boolean
 }
 
 export interface LoginResult {
@@ -845,9 +830,6 @@ export interface FirmwareV2Status {
   taskId?: string
   message?: string
   ts?: number
-  verification?: FirmwareVerificationReport | null
-  verificationError?: string | null
-  capacity?: unknown
 }
 
 export interface ConfigTaskStatus {

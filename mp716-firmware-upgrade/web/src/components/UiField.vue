@@ -151,16 +151,33 @@ withDefaults(
 @media (max-width: 640px) {
   .field.field--horizontal {
     grid-template-columns: 1fr;
+    column-gap: 0;
+    row-gap: 8px;
+    margin-bottom: 14px;
   }
 
   .field.field--horizontal > .label {
+    grid-column: 1;
+    grid-row: 1;
     padding-top: 0;
   }
 
-  .field.field--horizontal > .control,
+  .field.field--horizontal > .control {
+    grid-column: 1;
+    grid-row: 2;
+    max-width: none;
+  }
+
   .field.field--horizontal > .hint,
   .field.field--horizontal > .error {
     grid-column: 1;
+    grid-row: 3;
+    max-width: none;
+  }
+
+  .settings-form .field.field--horizontal > .control,
+  .settings-form .field.field--horizontal > .hint,
+  .settings-form .field.field--horizontal > .error {
     max-width: none;
   }
 }

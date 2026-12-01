@@ -22,7 +22,6 @@ export const useAuthStore = defineStore('auth', () => {
   const error = ref<string | null>(null)
   const firstBoot = ref(0)
   const needAuthorized = ref(1)
-  const setupRequired = ref(false)
   const preLoginLoaded = ref(false)
   let preLoginPromise: Promise<void> | null = null
   let refreshPromise: Promise<boolean> | null = null
@@ -80,7 +79,6 @@ export const useAuthStore = defineStore('auth', () => {
     } else {
       localStorage.removeItem(TOKEN_KEY)
       sessionTrustedUntil = 0
-      preLoginLoaded.value = false
       try {
         sessionStorage.removeItem(TRUST_UNTIL_KEY)
       } catch {
@@ -92,20 +90,17 @@ export const useAuthStore = defineStore('auth', () => {
   async function loadPreLogin() {
     if (preLoginLoaded.value) return
     if (preLoginPromise) return preLoginPromise
-    /** 原生已登录会话无需再拉 prelogin，避免与首页 CGI 争抢 */
-    if (isNativeDevice && token.value) {
-      firstBoot.value = 0
-      needAuthorized.value = 1
-      preLoginLoaded.value = true
-      return
-    }
     preLoginPromise = (async () => {
       try {
+        /** 原生已登录会话无需再拉 prelogin，避免与首页 CGI 争抢 */
+        if (isNativeDevice && token.value) {
+          firstBoot.value = 0
+          needAuthorized.value = 1
+          return
+        }
         const data = unwrap(await getRouterApi().getPreLoginConfig())
         firstBoot.value = data.firstBoot
         needAuthorized.value = data.needAuthorized
-        setupRequired.value = isNativeDevice && data.setupRequired === true
-        if (setupRequired.value) error.value = null
       } catch {
         firstBoot.value = 0
         needAuthorized.value = 1
@@ -133,17 +128,12 @@ export const useAuthStore = defineStore('auth', () => {
     loading.value = true
     error.value = null
     try {
-      const res = await getRouterApi().login({
-        username,
-        password,
-        ...(setupRequired.value ? { initializePassword: true } : {}),
-      })
+      const res = await getRouterApi().login({ username, password })
       if (!res.ok) {
         error.value = res.message
         throw new Error(res.message)
       }
       setSession(res.data.token)
-      setupRequired.value = false
       markSessionEstablished()
     } catch (e) {
       setSession(null)
@@ -190,7 +180,6 @@ export const useAuthStore = defineStore('auth', () => {
     firstBoot,
     needAuthorized,
     preLoginLoaded,
-    setupRequired,
     login,
     logout,
     refreshSession,

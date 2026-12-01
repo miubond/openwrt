@@ -50,7 +50,7 @@ const wan = reactive<QuickSettingWan>({
 
 const wanTypeOptions = computed(() => [
   { value: 'wired', label: t('wizard.wired') },
-  ...(!isNative ? [{ value: 'mobile', label: t('wizard.cellular') }] : []),
+  { value: 'mobile', label: t('wizard.cellular') },
 ])
 
 const useApnOptions = computed(() => [
@@ -208,7 +208,6 @@ onMounted(() => void load())
         <h2 class="section">{{ t('wizard.networkSection') }}</h2>
         <UiField :label="t('wan.accessMode')">
           <UiSelect v-model="wan.wanType" :options="wanTypeOptions" />
-          <small v-if="isNative">{{ t('wan.nativeWiredOnly') }}</small>
         </UiField>
 
         <template v-if="wan.wanType === 'mobile'">

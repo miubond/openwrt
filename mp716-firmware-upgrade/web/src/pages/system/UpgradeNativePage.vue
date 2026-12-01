@@ -8,7 +8,12 @@ import UiModal from '@/components/UiModal.vue'
 import LoadingState from '@/components/LoadingState.vue'
 import { ApiCallError, formatApiError, getRouterApi, unwrap } from '@/api'
 import type { FirmwareInfo, FirmwareVerificationReport } from '@/api'
-import { readVerificationReport, isSignedVersionRejection } from '@/api/firmware-verification'
+import {
+  readVerificationReport,
+  isSignedVersionRejection,
+  explainFirmwareVerifyFailure,
+  firmwarePackageNameHint,
+} from '@/api/firmware-verification'
 import { useToastStore } from '@/stores/toast'
 
 const { t } = useI18n()
@@ -24,16 +29,27 @@ const fileName = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 const verification = ref<FirmwareVerificationReport | null>(null)
 const outcome = ref('')
-const outcomeKind = ref<'success' | 'warn' | 'error'>('success')
 const jobId = ref('')
 const verifyReady = ref(false)
 
 const canUpload = computed(() => info.value?.canUpgrade !== false)
 const flashEnabled = computed(() => !!info.value?.flashUpgradeEnabled)
 const verifyOnly = computed(() => !flashEnabled.value)
+/** 实验室/开发策略保留原始校验 JSON；生产环境只展示中文结论 */
+const showVerifyDebug = computed(() => {
+  const policy = (info.value?.upgradePolicy || '').toLowerCase()
+  if (policy === 'laboratory' || policy === 'development') return true
+  if (policy === 'production') return false
+  return !import.meta.env.PROD
+})
 const confirmOpen = ref(false)
-const canApply = computed(() => flashEnabled.value && verifyReady.value && !!jobId.value &&
-  !!verification.value?.firmware_version && !uploading.value && !applying.value)
+const canApply = computed(() => flashEnabled.value && verifyReady.value && !!jobId.value)
+const outcomeKind = computed<'success' | 'warn' | 'error'>(() => {
+  if (!outcome.value) return 'success'
+  if (verifyReady.value && flashEnabled.value) return 'success'
+  if (verifyReady.value && verifyOnly.value) return 'warn'
+  return 'error'
+})
 
 function show(value?: string) {
   const raw = (value || '').trim()
@@ -52,20 +68,14 @@ async function load() {
 }
 
 function pickFile() {
-  if (uploading.value || applying.value || confirmOpen.value) return
   fileInput.value?.click()
 }
 
 function explain(report: FirmwareVerificationReport | null, fallback: string) {
-  if (isSignedVersionRejection(report)) return t('upgrade.signedVersionRejected')
-  const detail = `${report?.detail || ''} ${report?.error || ''}`
-  if (/not enough free memory|low_memory/i.test(detail)) return t('upgrade.memoryRejected')
-  if (report?.detail) return report.detail
-  return fallback
+  return explainFirmwareVerifyFailure(report, fallback, t)
 }
 
 function onFile(e: Event) {
-  if (uploading.value || applying.value || confirmOpen.value) return
   const next = (e.target as HTMLInputElement).files?.[0] ?? null
   file.value = next
   fileName.value = next?.name || ''
@@ -84,6 +94,14 @@ function validateFile(): boolean {
     toast.error(t('upgrade.noFile'))
     return false
   }
+  const nameHint = firmwarePackageNameHint(file.value.name || fileName.value)
+  if (nameHint === 'upgrade.formatWrongExtension') {
+    toast.error(t(nameHint))
+    return false
+  }
+  if (nameHint === 'upgrade.formatPreferMp716upd') {
+    toast.warning(t(nameHint))
+  }
   const maxBytes = info.value?.maxBytes ?? 0
   if (maxBytes > 0 && file.value.size > maxBytes) {
     const tip = info.value?.maxSizeLabel
@@ -94,7 +112,6 @@ function validateFile(): boolean {
 }
 
 function onVerifyClick() {
-  if (uploading.value || applying.value || confirmOpen.value) return
   if (!validateFile()) return
   void runVerify()
 }
@@ -105,8 +122,7 @@ function onApplyClick() {
 }
 
 async function runVerify() {
-  const selected = file.value
-  if (!selected || uploading.value || applying.value || !validateFile()) return
+  if (!file.value || !validateFile()) return
   uploading.value = true
   verification.value = null
   outcome.value = ''
@@ -114,26 +130,27 @@ async function runVerify() {
   verifyReady.value = false
   try {
     const result = unwrap(
-      await getRouterApi().uploadFirmware(selected, {
+      await getRouterApi().uploadFirmware(file.value, {
         keepSettings: keepSettings.value,
         flash: false,
       }),
     )
-    if (file.value !== selected) return
     verification.value = result.verificationReport || null
     jobId.value = (result.jobId || '').trim()
     verifyReady.value = !!result.validated && !!jobId.value
     outcome.value = flashEnabled.value ? t('upgrade.successVerifyReady') : t('upgrade.successValidateOnly')
-    outcomeKind.value = flashEnabled.value ? 'success' : 'warn'
     toast.success(outcome.value)
   } catch (e) {
     verification.value = readVerificationReport(e instanceof ApiCallError ? e.details : null)
-    outcome.value = e instanceof ApiCallError && e.code === 'LOW_MEMORY'
-      ? t('upgrade.memoryRejected')
-      : explain(verification.value, formatApiError(e, t))
-    outcomeKind.value = isSignedVersionRejection(verification.value) ? 'warn' : 'error'
-    if (outcomeKind.value === 'warn') toast.warning(outcome.value)
-    else toast.error(outcome.value)
+    const msg = explain(verification.value, formatApiError(e, t))
+    // 有校验结果区时只在该区展示一次，避免 toast + 结果条 + 校验区三重复
+    if (verification.value) {
+      outcome.value = ''
+    } else {
+      outcome.value = msg
+      if (isSignedVersionRejection(verification.value)) toast.warning(msg)
+      else toast.error(msg)
+    }
   } finally {
     uploading.value = false
   }
@@ -141,47 +158,32 @@ async function runVerify() {
 
 async function runApply() {
   confirmOpen.value = false
-  if (!canApply.value) return
-  const task = jobId.value
-  const version = verification.value?.firmware_version || ''
-  const api = getRouterApi()
+  if (!jobId.value) return
   applying.value = true
-  let boot = ''
-  async function waitForUpgrade() {
-    verifyReady.value = false
-    await router.push({ name: 'sys-reboot', query: { wait: '1', firmware: '1', task, version, boot } })
-  }
   try {
-    boot = unwrap(await api.getPreLoginConfig()).bootId || ''
     const result = unwrap(
-      await api.applyFirmwareV2({
-        jobId: task,
+      await getRouterApi().applyFirmwareV2({
+        jobId: jobId.value,
         keepSettings: keepSettings.value,
       }),
     )
     verification.value = result.verificationReport || verification.value
     if (result.flashWrite) {
       outcome.value = t('upgrade.applySubmitted')
-      outcomeKind.value = 'success'
       toast.success(outcome.value)
-      await waitForUpgrade()
+      await router.push({ name: 'sys-reboot', query: { wait: '1' } })
       return
     }
-    outcome.value = result.message || t('upgrade.checkRejected')
-    outcomeKind.value = 'error'
-    toast.error(outcome.value)
+    toast.error(result.message || t('upgrade.checkRejected'))
   } catch (e) {
-    if (e instanceof ApiCallError && e.code === 'NETWORK' && boot) {
-      await waitForUpgrade()
-      return
+    verification.value = readVerificationReport(e instanceof ApiCallError ? e.details : null)
+    const msg = explain(verification.value, formatApiError(e, t))
+    if (verification.value) {
+      outcome.value = ''
+    } else {
+      outcome.value = msg
+      toast.error(msg)
     }
-    const report = readVerificationReport(e instanceof ApiCallError ? e.details : null)
-    if (report) verification.value = report
-    const apiCode = e instanceof ApiCallError ? e.code : ''
-    if (apiCode === 'LOW_MEMORY') outcome.value = t('upgrade.memoryRejected')
-    else outcome.value = explain(report, formatApiError(e, t))
-    outcomeKind.value = 'error'
-    toast.error(outcome.value)
   } finally {
     applying.value = false
   }
@@ -217,13 +219,12 @@ onMounted(() => void load())
                 ref="fileInput"
                 class="hidden"
                 type="file"
-                accept=".mp716upd,.mp7fw,.bin,application/octet-stream"
-                :disabled="uploading || applying || confirmOpen"
+                accept=".mp716upd,.mp7fw,application/octet-stream"
                 @change="onFile"
               />
               <div class="file-box">
                 <input class="name" :value="fileName" readonly />
-                <button class="select" type="button" :disabled="uploading || applying || confirmOpen" @click="pickFile">{{ t('upgrade.pick') }}</button>
+                <button class="select" type="button" @click="pickFile">{{ t('upgrade.pick') }}</button>
               </div>
               <UiButton variant="secondary" :disabled="uploading || applying || !file" @click="onVerifyClick">
                 {{ uploading ? t('upgrade.verifying') : t('upgrade.validateFirmware') }}
@@ -242,7 +243,7 @@ onMounted(() => void load())
           <div class="row keep-row">
             <div class="label" />
             <label class="keep">
-              <input v-model="keepSettings" type="checkbox" :disabled="!flashEnabled || applying || confirmOpen" />
+              <input v-model="keepSettings" type="checkbox" :disabled="!flashEnabled" />
               {{ t('upgrade.keepSettings') }}
             </label>
           </div>
@@ -252,26 +253,42 @@ onMounted(() => void load())
           <p v-else-if="verifyOnly && verifyReady" class="warn">{{ t('upgrade.verifyOnly') }}</p>
           <p v-else-if="flashEnabled" class="warn">{{ t('upgrade.warnRun') }}</p>
           <p v-if="jobId" class="hint">{{ t('upgrade.jobReady', { id: jobId }) }}</p>
-          <p v-if="outcome" class="result" :class="`result--${outcomeKind}`">{{ outcome }}</p>
+          <p
+            v-if="outcome && !(verification && !verification.ok)"
+            class="result"
+            :class="`result--${outcomeKind}`"
+          >{{ outcome }}</p>
         </template>
 
         <section v-if="verification" class="verification" :aria-label="t('upgrade.validationReport')">
           <h3>{{ t('upgrade.validationReport') }}</h3>
-          <p :class="verification.signature_checked ? 'signature-pass' : 'warn'">
-            {{ verification.signature_checked ? t('upgrade.signaturePassed') : t('upgrade.signatureFailed') }}
+          <p :class="verification.ok && verification.signature_checked ? 'signature-pass' : 'warn'">
+            {{
+              verification.ok && verification.signature_checked
+                ? t('upgrade.signaturePassed')
+                : t('upgrade.signatureFailed')
+            }}
           </p>
-          <p v-if="!verification.ok" class="warn">
+          <p v-if="!verification.ok" class="result result--error">
             {{ explain(verification, t('upgrade.checkRejected')) }}
           </p>
-          <p>{{ t('upgrade.resultCode') }}: {{ verification.code }}</p>
-          <p>{{ t('upgrade.flashWrite') }}: {{ String(verification.flash_write) }}</p>
-          <p v-if="flashEnabled && verification.flash_write === false" class="hint">
+          <p
+            v-else-if="flashEnabled && verification.flash_write === false && !showVerifyDebug"
+            class="hint"
+          >
             {{ t('upgrade.flashWriteVerifyPhase') }}
           </p>
-          <details>
-            <summary>{{ t('upgrade.rawReport') }}</summary>
-            <pre>{{ JSON.stringify(verification, null, 2) }}</pre>
-          </details>
+          <template v-if="showVerifyDebug">
+            <p>{{ t('upgrade.resultCode') }}: {{ verification.code }}</p>
+            <p>{{ t('upgrade.flashWrite') }}: {{ String(verification.flash_write) }}</p>
+            <p v-if="flashEnabled && verification.flash_write === false" class="hint">
+              {{ t('upgrade.flashWriteVerifyPhase') }}
+            </p>
+            <details>
+              <summary>{{ t('upgrade.rawReport') }}</summary>
+              <pre>{{ JSON.stringify(verification, null, 2) }}</pre>
+            </details>
+          </template>
         </section>
       </div>
     </UiCard>
