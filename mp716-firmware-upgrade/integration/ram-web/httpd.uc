@@ -35,7 +35,7 @@ function localize_verify_message(message, details) {
 	if (index(lower, 'ed25519 signature rejected') >= 0)
 		return '固件包签名校验失败，文件可能损坏或被篡改';
 	if (index(lower, 'magic is not mp716upd') >= 0)
-		return '固件包格式不正确（缺少 MP716UPD 标识），请上传 .mp716upd 签名包';
+		return '固件包格式不正确，请上传 MP716 签名固件包';
 	if (index(lower, 'not newer than the installed') >= 0)
 		return '签名有效，但包版本不高于当前版本，未执行升级';
 	if (index(lower, 'not enough free memory') >= 0 || index(lower, 'low_memory') >= 0)
@@ -47,7 +47,7 @@ function localize_verify_message(message, details) {
 	if (index(lower, 'base firmware') >= 0)
 		return '固件包基线版本与本机不符';
 	if (index(lower, 'shorter than') >= 0 || index(lower, 'truncated') >= 0)
-		return '固件包不完整或已截断，请重新下载完整的 .mp716upd';
+		return '固件包不完整或已截断，请重新下载完整的签名固件包';
 	if (index(lower, 'hash does not match') >= 0)
 		return '固件包内容校验和不一致，请重新下载后再试';
 	if (index(lower, 'does not match') >= 0 || index(lower, 'invalid') >= 0 ||
@@ -55,7 +55,7 @@ function localize_verify_message(message, details) {
 	    index(lower, 'manifest') >= 0 || index(lower, 'signature') >= 0 ||
 	    index(lower, 'format') >= 0 || index(lower, 'uimage') >= 0 ||
 	    index(lower, 'squashfs') >= 0)
-		return '固件校验未通过，请使用与本机匹配的 .mp716upd 正式签名包';
+		return '固件校验未通过，请使用与本机匹配的正式签名固件包';
 	return length(text) ? text : '固件校验失败';
 }
 
@@ -286,14 +286,14 @@ function apply_locked_job(job_id, keep) {
 	let job = job_get(job_id);
 	if (!job_can_apply(job))
 		return fail(400, 'VALIDATION', '升级任务已过期、被替换或已提交');
-	let cap = firmware_capacity_check(job.size, 'apply');
+	let rev = reverify_job_image(job);
+	if (rev.error)
+		return fail(400, 'VALIDATION', rev.error, rev.report);
+	let cap = firmware_capacity_check(job.size, rev.report.unified_bin === true ? 'apply_in_place' : 'apply');
 	if (!cap.ok) {
 		let st = cap.code == 'LOW_TMP' ? 507 : cap.code == 'LOW_MEMORY' ? 507 : 400;
 		return fail(st, cap.code || 'VALIDATION', cap.message || '容量不足', cap);
 	}
-	let rev = reverify_job_image(job);
-	if (rev.error)
-		return fail(400, 'VALIDATION', rev.error, rev.report);
 	job_clear_apply_result();
 	job_mark_phase(job_id, 'submitted', { keep: keep == true });
 	let result = apply_firmware_package(job.path, keep, rev.report, { job_id: job_id, taskId: job_id });

@@ -15,8 +15,10 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
 
+from packer.image_format import ImageError
 from packer.mp716_fwverify import load_profile, load_public_key
 from packer.size_budget import ROOTFS_DATA_BUDGET_BYTES, check_mp716upd
+from packer.unified_image import prepare_prefix
 
 
 def require(condition, message):
@@ -53,7 +55,7 @@ def git(*args):
     return subprocess.check_output(["git", "-C", str(PROJECT), *args], text=True).strip()
 
 
-def release(inputs, public_path, key, output):
+def release(inputs, public_path, key, output, *, unified_candidate=False):
     version = config("firmware.version")
     require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "Invalid firmware version")
     commit = git("rev-parse", "HEAD")
@@ -74,6 +76,8 @@ def release(inputs, public_path, key, output):
     require(inspected["image_sha256"] == digest(sysupgrade) and inspected["api_contract"] == api
             and inspected["firmware_source_commit"] == commit
             and inspected["overlay_bytes"] >= ROOTFS_DATA_BUDGET_BYTES, "Sysupgrade inspection mismatch")
+    if unified_candidate:
+        require(inspected.get("unified_bin_supported") is True, "Inspected image lacks the unified BIN upgrade runtime")
     for image, directory, kind in ((sysupgrade, lan, "sysupgrade"), (initramfs, ram, "initramfs")):
         abi = read_json(directory / "vpn-plugin-abi-report.json")
         delivery = abi["delivery"]
@@ -94,27 +98,48 @@ def release(inputs, public_path, key, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as staging:
         stage = Path(staging)
-        package = stage / f"MP716-{version}.mp716upd"
-        invoke([sys.executable, "scripts/release_preflight.py", "--payload", str(sysupgrade),
-                "--private-key", str(key), "--trusted-public-key", str(public_path),
-                "--out", str(package), "--hardware-revision", profile["hardware_revision"],
-                "--firmware-version", version, "--base-firmware", profile["base_firmware"],
-                "--web-ui", web_version, "--upgrade-engine", profile["upgrade_engine"],
-                "--build-time", build_time], stage / "pack.json")
+        extension = ".bin" if unified_candidate else ".mp716upd"
+        package = stage / f"MP716-{version}{extension}"
+        with tempfile.TemporaryDirectory(dir=stage) as temporary:
+            payload = sysupgrade
+            expected_hash = inspected["image_sha256"]
+            format_option = []
+            if unified_candidate:
+                temp = Path(temporary)
+                factory_dir = temp / "factory"
+                factory = invoke([sys.executable, "scripts/stage-factory-install.py", str(sysupgrade),
+                                  "--inspection", str(lan / "joint-image.json"), "--build-commit", commit,
+                                  "--version", version, "--output", str(factory_dir)], temp / "factory.json")
+                payload = factory_dir / factory["image"]
+                signed_prefix, _ = prepare_prefix(payload.read_bytes())
+                expected_hash = hashlib.sha256(signed_prefix).hexdigest()
+                format_option = ["--unified"]
+            invoke([sys.executable, "scripts/release_preflight.py", "--payload", str(payload),
+                    "--private-key", str(key), "--trusted-public-key", str(public_path),
+                    "--out", str(package), "--hardware-revision", profile["hardware_revision"],
+                    "--firmware-version", version, "--base-firmware", profile["base_firmware"],
+                    "--web-ui", web_version, "--upgrade-engine", profile["upgrade_engine"],
+                    "--build-time", build_time, *format_option], stage / "pack.json")
         verification = invoke([sys.executable, "packer/mp716_fwverify.py", str(package),
                                "--public-key", str(public_path), "--profile",
                                str(PROJECT / "config/production-device.profile")], stage / "offline-verify.json")
-        require(verification["ok"] and verification["payload_sha256"] == inspected["image_sha256"],
+        require(verification["ok"] and verification["signature_checked"] and verification["payload_sha256"] == expected_hash,
                 "Signed package does not match the inspected payload")
-        size = check_mp716upd(package)
-        require(size.ok, size.reason)
+        if unified_candidate:
+            require(verification.get("container_format") == "MP716BIN", "Expected a unified MP716 BIN")
+            flash_span = inspected["flash_span_bytes"]
+        else:
+            size = check_mp716upd(package)
+            require(size.ok, size.reason)
+            flash_span = size.flash_image_bytes
         sys_name = stage / f"MP716-{version}-sysupgrade.bin"
         ram_name = stage / f"MP716-{version}-initramfs.bin"
         shutil.copyfile(sysupgrade, sys_name)
         shutil.copyfile(initramfs, ram_name)
         files = [
             {"name": path.name, "sha256": digest(path), "bytes": path.stat().st_size, "purpose": purpose}
-            for path, purpose in ((package, "production_upgrade"), (sys_name, "internal_sysupgrade"),
+            for path, purpose in ((package, "unified_upgrade_candidate" if unified_candidate else "production_upgrade"),
+                                  (sys_name, "internal_sysupgrade"),
                                   (ram_name, "ram_verification"))
         ]
         manifest = {
@@ -126,10 +151,13 @@ def release(inputs, public_path, key, output):
             "frontend_source_tree_sha256": source["source_tree_sha256"],
             "api_contract": api, "api_source_commit": commit, "upgrade_engine": profile["upgrade_engine"],
             "signing_public_key_sha256": hashlib.sha256(public).hexdigest(),
-            "flash_span_bytes": size.flash_image_bytes, "overlay_bytes": inspected["overlay_bytes"],
+            "flash_span_bytes": flash_span, "overlay_bytes": inspected["overlay_bytes"],
             "offline_signature_verified": True, "hardware_acceptance": "UNVERIFIED",
             "customer_upgrade_file": package.name, "artifacts": files,
         }
+        if unified_candidate:
+            manifest["production_flash_allowed"] = False
+            manifest["upload_entrypoints"] = {"stock_014_web": "UNVERIFIED", "native_web": "UNVERIFIED"}
         manifest_path = stage / "build-manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         (stage / "SHA256SUMS").write_text(
@@ -149,8 +177,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("inputs", "public-key", "private-key", "output"):
         parser.add_argument(f"--{name}", required=True, type=Path)
+    parser.add_argument("--unified-candidate", action="store_true", help="prepare the single signed BIN for hardware acceptance")
     args = parser.parse_args()
     try:
-        release(args.inputs.resolve(), args.public_key.resolve(), args.private_key.resolve(), args.output.resolve())
-    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as exc:
+        release(args.inputs.resolve(), args.public_key.resolve(), args.private_key.resolve(), args.output.resolve(),
+                unified_candidate=args.unified_candidate)
+    except (ValueError, OSError, ImageError, KeyError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"{exc}\n")

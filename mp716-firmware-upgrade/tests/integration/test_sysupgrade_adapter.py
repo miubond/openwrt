@@ -11,7 +11,8 @@ import tarfile
 import unittest
 from pathlib import Path
 
-from tests.support.images import signed_image, uimage_payload, write_meminfo, write_profile
+from packer.mp716_fwpack import pack_file
+from tests.support.images import signed_image, uimage_payload, unified_candidate, write_meminfo, write_profile
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "integration" / "openwrt-package" / "files" / "usr" / "sbin" / "mp716-sysupgrade"
@@ -74,11 +75,16 @@ class SysupgradeAdapterTests(unittest.TestCase):
                 'if command -v cygpath >/dev/null 2>&1; then\n'
                 '  root=$(cygpath -m "$root"); image=$(cygpath -m "$image")\n'
                 'fi\n'
-                'if [ "$#" = 7 ]; then\n'
-                '  out=$5; pending=$7\n'
-                '  if command -v cygpath >/dev/null 2>&1; then out=$(cygpath -m "$out"); pending=$(cygpath -m "$pending"); fi\n'
-                '  set -- --extract "$out" --pending-state "$pending"\n'
-                'else\n  set --\nfi\n'
+                'case "$#" in\n'
+                '  7) out=$5; pending=$7\n'
+                '     if command -v cygpath >/dev/null 2>&1; then out=$(cygpath -m "$out"); pending=$(cygpath -m "$pending"); fi\n'
+                '     set -- --extract "$out" --pending-state "$pending" ;;\n'
+                '  5) pending=$5\n'
+                '     if command -v cygpath >/dev/null 2>&1; then pending=$(cygpath -m "$pending"); fi\n'
+                '     set -- --pending-state "$pending" ;;\n'
+                '  3) set -- ;;\n'
+                '  *) exit 91 ;;\n'
+                'esac\n'
                 'exec "$exe" check --root "$root" --image "$image" "$@"\n'
             ),
         }.items():
@@ -87,10 +93,10 @@ class SysupgradeAdapterTests(unittest.TestCase):
             path.chmod(path.stat().st_mode | stat.S_IEXEC)
         self.custom = self.root / "demo.mp716upd"
         payload = uimage_payload() + b"test-metadata-placeholder"
-        blob, _, public = signed_image(payload)
+        blob, self.seed, self.public = signed_image(payload)
         self.custom.write_bytes(blob)
         (self.root / "expected.bin").write_bytes(payload)
-        (self.root / "upgrade.pub").write_bytes(public)
+        (self.root / "upgrade.pub").write_bytes(self.public)
         write_profile(self.root / "device.profile")
         write_meminfo(self.root / "meminfo", 40000)
         for name in (
@@ -141,7 +147,8 @@ class SysupgradeAdapterTests(unittest.TestCase):
         self.assertIn("platform_unconfirmed", refused.stdout)
         self.assertFalse(self.trace.exists())
         vendor = self.run_adapter("verify", posix(self.vendor))
-        self.assertEqual(vendor.returncode, 9)
+        self.assertNotEqual(vendor.returncode, 0)
+        self.assertFalse(json.loads(vendor.stdout)["signature_checked"])
         forced = self.run_adapter("apply", posix(self.custom), "-F")
         self.assertEqual(forced.returncode, 24)
         self.assertFalse(self.trace.exists())
@@ -260,6 +267,54 @@ class SysupgradeAdapterTests(unittest.TestCase):
         result = json.loads((self.root / "apply-result.json").read_text(encoding="utf-8"))
         self.assertEqual(result["error"], "sysupgrade_test")
         self.assertFalse(result["flash_write"])
+
+    def test_unified_bin_is_verified_and_passed_in_place_to_sysupgrade(self) -> None:
+        self.platform.write_text("confirmed\n", encoding="utf-8")
+        self.gate.write_text("serial-recovery-verified\n", encoding="utf-8")
+        candidate = self.root / "candidate.bin"
+        candidate.write_bytes(unified_candidate())
+        key = self.root / "test.priv"
+        key.write_bytes(self.seed)
+        unified = self.root / "signed.bin"
+        packing = pack_file(
+            candidate, key, unified, hardware_revision="mp716-r0-test", firmware_version="1.0.20",
+            base_firmware="014", web_ui="0.2.8", upgrade_engine="1.0.0", build_time="2026-12-01T11:00:00Z",
+            allow_downgrade=False, expected_public_key=self.public, unified=True,
+        )
+        self.assertTrue(packing["ok"], packing)
+        verify = self.run_adapter("verify", posix(unified))
+        report = json.loads(verify.stdout)
+        self.assertEqual(verify.returncode, 0, report)
+        self.assertTrue(report["unified_bin"])
+        self.assertTrue(report["signature_checked"])
+        self.assertFalse(report["flash_write"])
+
+        rejected = self.run_adapter("apply", posix(candidate))
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertFalse(json.loads(rejected.stdout)["flash_write"])
+        self.assertFalse(self.trace.exists())
+
+        signed = unified.read_bytes()
+        (self.root / "expected.bin").write_bytes(signed)
+        proc = self.run_adapter("apply", posix(unified))
+        self.assertEqual(proc.returncode, 99, proc.stderr)
+        tested, submitted = self.trace.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(tested, f"sysupgrade -T -n {posix(unified)}")
+        self.assertTrue(submitted.endswith(f" -n {posix(unified)}"), submitted)
+        self.assertEqual(unified.read_bytes(), signed)
+        with tarfile.open(self.root / "submitted.tgz", "r:gz") as archive:
+            state = archive.extractfile("./etc/mp716-upgrade/sysupgrade.pending").read().decode("ascii")
+        self.assertIn("expected_custom_firmware=1.0.20", state)
+        self.assertIn(f"payload_sha256={report['payload_sha256']}", state)
+
+    def test_legacy_pending_state_requires_extraction(self) -> None:
+        pending = self.root / "unextracted.pending"
+        proc = subprocess.run(
+            [str(EXE), "check", "--root", str(self.root), "--image", str(self.custom), "--pending-state", str(pending)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(json.loads(proc.stdout)["error"], "usage")
+        self.assertFalse(pending.exists())
 
     def test_config_backup_failure_reports_terminal_state_without_flash(self) -> None:
         self.platform.write_text("confirmed\n", encoding="utf-8")

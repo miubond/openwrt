@@ -135,7 +135,14 @@ class JointReleaseTests(unittest.TestCase):
             lan.mkdir(parents=True)
             ram.mkdir()
             payload = lan / "openwrt-yunxm_mp716-squashfs-sysupgrade.bin"
-            payload.write_bytes(uimage_payload())
+            body = uimage_payload()
+            metadata = {
+                "supported_devices": ["yunxm,mp716"],
+                "version": {"version": stage.config("openwrt.version"), "target": "ramips/mt76x8"},
+            }
+            record = bytes(8) + json.dumps(metadata).encode("ascii")
+            payload.write_bytes(body + record + FWTOOL_TRAILER.pack(
+                b"FWx0", zlib.crc32(body + record) ^ 0xFFFFFFFF, 1, bytes(3), len(record) + FWTOOL_TRAILER.size))
             ram_image = ram / "openwrt-yunxm_mp716-initramfs-kernel.bin"
             ram_image.write_bytes(b"synthetic RAM fixture")
             pub, priv = root / "upgrade.pub", root / "upg.priv"
@@ -154,15 +161,14 @@ class JointReleaseTests(unittest.TestCase):
                 (directory / "ucode-compile.log").write_text("ucode compile passed\n", encoding="utf-8")
                 (directory / filename).write_bytes(pub.read_bytes())
             (lan / "openwrt.config").write_text("fixture\n", encoding="ascii")
-            (lan / "sysupgrade-metadata.json").write_text(json.dumps({
-                "supported_devices": ["yunxm,mp716"],
-                "version": {"version": stage.config("openwrt.version"), "target": "ramips/mt76x8"},
-            }), encoding="utf-8")
-            (lan / "joint-image.json").write_text(json.dumps({
+            (lan / "sysupgrade-metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+            inspected = {
                 "image_sha256": stage.digest(payload), "api_contract": stage.config("native-api.version"),
                 "firmware_source_commit": stage.git("rev-parse", "HEAD"),
-                "kernel": "fixture", "overlay_bytes": 1048576,
-            }), encoding="utf-8")
+                "kernel": "fixture", "overlay_bytes": FIRMWARE_PARTITION_BYTES - ERASE_BLOCK_BYTES,
+                "flash_span_bytes": len(body),
+            }
+            (lan / "joint-image.json").write_text(json.dumps(inspected), encoding="utf-8")
             version = stage.config("firmware.version")
             web = stage.read_json(ROOT / "web/package.json")["version"]
             profile = stage.load_profile(ROOT / "config/production-device.profile")
@@ -170,6 +176,7 @@ class JointReleaseTests(unittest.TestCase):
             (inputs / "target-device.profile").write_text(
                 "".join(f"{key}={value}\n" for key, value in profile.items()), encoding="ascii")
             output = root / "release"
+            candidate = root / "candidate"
             # The fixture lives outside the source checkout, like the signing runner.
             with patch.dict(os.environ, {"GITHUB_SHA": stage.git("rev-parse", "HEAD")}):
                 (ram / "ram-upgrade.pub").write_bytes(bytes(32))
@@ -177,9 +184,22 @@ class JointReleaseTests(unittest.TestCase):
                     stage.release(inputs, pub, priv, output)
                 (ram / "ram-upgrade.pub").write_bytes(pub.read_bytes())
                 stage.release(inputs, pub, priv, output)
+                with self.assertRaisesRegex(ValueError, "lacks the unified BIN"):
+                    stage.release(inputs, pub, priv, candidate, unified_candidate=True)
+                inspected["unified_bin_supported"] = True
+                (lan / "joint-image.json").write_text(json.dumps(inspected), encoding="utf-8")
+                stage.release(inputs, pub, priv, candidate, unified_candidate=True)
             manifest = stage.read_json(output / "build-manifest.json")
             self.assertEqual(manifest["hardware_acceptance"], "UNVERIFIED")
             self.assertEqual(manifest["customer_upgrade_file"], f"MP716-{version}.mp716upd")
             for item in manifest["artifacts"]:
                 path = output / item["name"]
                 self.assertEqual(item["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            candidate_manifest = stage.read_json(candidate / "build-manifest.json")
+            self.assertEqual(candidate_manifest["customer_upgrade_file"], f"MP716-{version}.bin")
+            self.assertFalse(candidate_manifest["production_flash_allowed"])
+            self.assertEqual(set(candidate_manifest["upload_entrypoints"].values()), {"UNVERIFIED"})
+            self.assertFalse(list(candidate.glob("*.mp716upd")))
+            signed_body, _, signed_meta = split_sysupgrade_metadata((candidate / f"MP716-{version}.bin").read_bytes())
+            self.assertEqual(signed_body[64:], body[64:])
+            self.assertIn("mp716_auth", signed_meta)

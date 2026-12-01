@@ -63,6 +63,7 @@ void mp716_report_fail(struct mp716_report *report, int code, const char *detail
 {
 	report->code = code;
 	report->upgraded = 0;
+	report->unified_bin = 0;
 	snprintf(report->error, sizeof(report->error), "%s", mp716_error_name(code));
 	snprintf(report->detail, sizeof(report->detail), "%s", detail ? detail : "");
 }
@@ -127,6 +128,7 @@ void mp716_report_write_json(FILE *fp, const struct mp716_report *report)
 	fprintf(fp, ",\"task_code\":%d", report->task_code);
 	fprintf(fp, ",\"uimage_name\":");
 	json_string(fp, report->uimage_name);
+	fprintf(fp, ",\"unified_bin\":%s", report->unified_bin ? "true" : "false");
 	fprintf(fp, ",\"unrecoverable\":%s", report->unrecoverable ? "true" : "false");
 	fprintf(fp, ",\"upgrade_engine\":");
 	json_string(fp, report->upgrade_engine);

@@ -90,9 +90,9 @@ export function firmware_capacity_check(file_bytes, phase) {
 	let mem = mem_available_kb();
 	let tmp = tmp_free_kb();
 	let image_kb = int((file_bytes + 1023) / 1024);
-	// Verification reads the staged container. Only apply needs room for extraction.
+	// Verification and unified BIN apply use the already staged file.
 	let need_mem = (phase == 'upload' ? image_kb : 0) + MEM_VERIFY_EXTRA_KB;
-	let need_tmp = (phase == 'verify' ? 0 : image_kb) + TMP_MIN_EXTRA_KB;
+	let need_tmp = (phase == 'verify' || phase == 'apply_in_place' ? 0 : image_kb) + TMP_MIN_EXTRA_KB;
 	if (file_bytes <= 0 || file_bytes > FIRMWARE_MAX_BYTES)
 		return { ok: false, code: 'VALIDATION', message: '固件文件不能超过 8M', memAvailableKb: mem, tmpFreeKb: tmp };
 	if (tmp < need_tmp)

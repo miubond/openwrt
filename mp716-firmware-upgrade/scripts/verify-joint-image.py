@@ -36,9 +36,11 @@ def verify(image, unsquashfs, web_report, staged_root):
         root = Path(tmp) / "image"
         paths = {file.relative_to(staged_root).as_posix()
                  for file in staged_root.rglob("*") if file.is_file()}
+        verifier = "usr/sbin/mp716-upgraded"
         subprocess.run(
             [str(unsquashfs), "-no-progress", "-d", str(root), "-offset",
-             str(info.squashfs_offset), str(image), "www", "usr/share/mp716", *sorted(paths - {"www", "usr/share/mp716"})],
+             str(info.squashfs_offset), str(image), "www", "usr/share/mp716",
+             *sorted((paths | {verifier}) - {"www", "usr/share/mp716"})],
             check=True, stdout=subprocess.DEVNULL,
         )
         web = root / "www/mp716"
@@ -67,6 +69,9 @@ def verify(image, unsquashfs, web_report, staged_root):
             "flash_span_bytes": budget.flash_image_bytes,
             "overlay_bytes": free,
             "api_contract": web_report["api_contract"],
+            "unified_bin_supported": (root / verifier).is_file()
+            and b'"unified_bin"' in (root / verifier).read_bytes()
+            and b"apply_in_place" in (root / "usr/share/mp716/httpd.uc").read_bytes(),
             "native_overlay_files": len(paths),
             "web_files": len(observed),
         }

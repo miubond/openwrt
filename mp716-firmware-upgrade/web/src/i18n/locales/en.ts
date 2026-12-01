@@ -276,16 +276,16 @@ export default {
     hwRevisionMismatch: 'Package hardware revision does not match this device profile.',
     baseFirmwareMismatch: 'Package base firmware does not match this device.',
     hashMismatch: 'Package content hash mismatch. Re-download the file and try again.',
-    manifestInvalid: 'Package manifest is invalid. Use a complete MP716 signed package (.mp716upd).',
+    manifestInvalid: 'Package manifest is invalid. Use a complete signed MP716 firmware package.',
     formatInvalid:
-      'Invalid firmware package format. Upload an MP716 signed package (.mp716upd), not a plain sysupgrade .bin or archive.',
+      'Invalid firmware package format. Upload a signed MP716 firmware package.',
     formatMagicInvalid:
-      'Invalid package format (missing MP716UPD magic). Choose a signed .mp716upd firmware package.',
+      'Invalid package format. Choose a signed MP716 firmware package.',
     formatVersionUnsupported: 'Unsupported package format version. Use a signed package accepted by this device.',
-    formatTruncated: 'Package is incomplete or truncated. Re-download a full .mp716upd and try again.',
+    formatTruncated: 'Package is incomplete. Download the signed firmware again.',
     formatWrongExtension:
-      'Wrong file type. Choose a signed .mp716upd (or .mp7fw) package; do not upload a plain .bin or archive.',
-    formatPreferMp716upd: 'Prefer a signed .mp716upd firmware package for upgrade.',
+      'Choose a signed MP716 .bin, .mp716upd or .mp7fw file.',
+    formatPreferMp716upd: 'Choose a signed MP716 firmware package.',
     payloadFormatInvalid:
       'Internal image structure is invalid (kernel/rootfs check failed). Use a correct signed package.',
     packageReadFailed: 'Cannot read the package or local verifier resources. Retry or choose another file.',

@@ -17,6 +17,10 @@ on:
         description: Build production inputs for signing outside GitHub
         type: boolean
         default: false
+      unified_candidate:
+        description: Prepare one signed BIN for dual-entry hardware acceptance (UNVERIFIED)
+        type: boolean
+        default: false
       release_public_key_hex:
         description: Raw Ed25519 public key in hex for offline signing mode
         type: string
@@ -90,10 +94,15 @@ jobs:
         env:
           PRODUCTION: ${{ inputs.production }}
           OFFLINE_SIGNING: ${{ inputs.offline_signing }}
+          UNIFIED_CANDIDATE: ${{ inputs.unified_candidate }}
           PUBLIC_KEY_HEX: ${{ vars.MP716_RELEASE_PUBLIC_KEY_HEX }}
           OFFLINE_PUBLIC_KEY_HEX: ${{ inputs.release_public_key_hex }}
         run: |
           set -euo pipefail
+          if [ "$UNIFIED_CANDIDATE" = true ] && [ "$PRODUCTION" != true ]; then
+            echo 'Unified candidates require the production trust profile'
+            exit 1
+          fi
           if [ "$OFFLINE_SIGNING" = true ]; then
             test "$PRODUCTION" = true || { echo "Offline signing requires production mode"; exit 1; }
             if [ -n "$OFFLINE_PUBLIC_KEY_HEX" ]; then
@@ -180,6 +189,7 @@ jobs:
           (cd build/factory-install-014 && sha256sum -c SHA256SUMS)
 
       - name: Upload stock 014 first-install candidate for internal testing
+        if: ${{ !inputs.unified_candidate }}
         uses: actions/upload-artifact@v4
         with:
           name: mp716-factory-install-014-UNVERIFIED-${{ github.sha }}
@@ -318,6 +328,7 @@ jobs:
         env:
           PUBLIC_KEY_HEX: ${{ vars.MP716_RELEASE_PUBLIC_KEY_HEX }}
           SIGNING_KEY_B64: ${{ secrets.MP716_RELEASE_PRIVATE_KEY_B64 }}
+          UNIFIED_CANDIDATE: ${{ inputs.unified_candidate }}
         run: |
           set -euo pipefail
           umask 077
@@ -328,17 +339,24 @@ jobs:
           unset SIGNING_KEY_B64
           python3 -c 'import os, re, pathlib, sys; raw = os.environ["PUBLIC_KEY_HEX"]; assert re.fullmatch(r"[0-9a-fA-F]{64}", raw), "Invalid release public key"; pathlib.Path(sys.argv[1]).write_bytes(bytes.fromhex(raw))' "$keys/upgrade.pub"
           mkdir -p build/ci-logs
+          mode=()
+          suffix=mp716upd
+          if [ "$UNIFIED_CANDIDATE" = true ]; then
+            mode+=(--unified-candidate)
+            suffix=bin
+          fi
           python3 scripts/stage-production-release.py --inputs build/sign-inputs \
             --public-key "$keys/upgrade.pub" --private-key "$keys/signing.key" \
-            --output build/production-release 2>&1 | tee build/ci-logs/production-sign.log
+            --output build/production-release "${mode[@]}" 2>&1 | tee build/ci-logs/production-sign.log
           (cd build/production-release && sha256sum -c SHA256SUMS)
-          printf 'version=%s\n' "$(cat config/firmware.version)" >> "$GITHUB_OUTPUT"
-      - name: Upload customer upgrade package
+          version=$(cat config/firmware.version)
+          printf 'version=%s\npackage_name=MP716-%s.%s\n' "$version" "$version" "$suffix" >> "$GITHUB_OUTPUT"
+      - name: Upload signed upgrade file
         id: customer
         uses: actions/upload-artifact@v4
         with:
-          name: MP716-${{ steps.sign.outputs.version }}-production-upgrade
-          path: mp716-firmware-upgrade/build/production-release/MP716-*.mp716upd
+          name: MP716-${{ steps.sign.outputs.version }}-${{ inputs.unified_candidate && 'dual-entry-candidate-UNVERIFIED' || 'production-upgrade' }}
+          path: mp716-firmware-upgrade/build/production-release/${{ steps.sign.outputs.package_name }}
           if-no-files-found: error
           compression-level: 0
       - name: Upload internal images and manifest
@@ -354,7 +372,7 @@ jobs:
           CUSTOMER_URL: ${{ steps.customer.outputs.artifact-url }}
           INTERNAL_URL: ${{ steps.internal.outputs.artifact-url }}
         run: |
-          printf '### MP716 production-signed build\n\nOffline signature verified. Hardware acceptance UNVERIFIED.\n\n- [Customer upgrade package](%s)\n- [Internal images and manifest](%s)\n' "$CUSTOMER_URL" "$INTERNAL_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf '### MP716 signed build\n\nOffline signature verified. Hardware acceptance UNVERIFIED.\n\n- [Signed upgrade file](%s)\n- [Internal images and manifest](%s)\n' "$CUSTOMER_URL" "$INTERNAL_URL" >> "$GITHUB_STEP_SUMMARY"
       - name: Keep signing failure logs
         if: failure()
         uses: actions/upload-artifact@v4

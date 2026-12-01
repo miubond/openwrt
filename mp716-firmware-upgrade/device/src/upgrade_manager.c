@@ -188,6 +188,10 @@ int mp716_cmd_check(const struct mp716_paths *paths, const char *image, const ch
 	}
 	if (rc == MP716_OK && pending_path) {
 		struct mp716_state pending;
+		if (!payload_path && (!report->unified_bin || !report->signature_checked)) {
+			mp716_report_fail(report, MP716_ERR_USAGE, "pending state without extraction requires a verified unified BIN");
+			return MP716_ERR_USAGE;
+		}
 		mp716_state_init(&pending);
 		pending.id = MP716_ST_REBOOT_REQUIRED;
 		snprintf(pending.name, sizeof(pending.name), "%s", mp716_state_name(pending.id));
@@ -196,7 +200,8 @@ int mp716_cmd_check(const struct mp716_paths *paths, const char *image, const ch
 		snprintf(pending.payload_sha256, sizeof(pending.payload_sha256), "%s", report->payload_sha256);
 		rc = mp716_state_store(pending_path, &pending);
 		if (rc != MP716_OK) {
-			mp716_remove_file(payload_path);
+			if (payload_path)
+				mp716_remove_file(payload_path);
 			mp716_report_fail(report, rc, "pending upgrade record cannot be saved");
 		}
 	}
@@ -513,6 +518,11 @@ int mp716_cmd_apply(const struct mp716_paths *paths, const char *backend, const 
 		save_failure(paths, &state, report);
 		unlock(paths, owned);
 		return report->code;
+	}
+	if (report->unified_bin) {
+		mp716_report_fail(report, MP716_ERR_USAGE, "the fake backend accepts only MP716UPD payload containers");
+		unlock(paths, owned);
+		return MP716_ERR_USAGE;
 	}
 	snprintf(version, sizeof(version), "%s", report->firmware_version);
 	snprintf(sha_hex, sizeof(sha_hex), "%s", report->payload_sha256);

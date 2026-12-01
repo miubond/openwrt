@@ -29,8 +29,8 @@
     "src/api/factory-endpoints.ts": "1aa695501f61b9e7d36b3b9f80e1b22ce7bcbf562344a11ceb728ec004287f22",
     "src/api/factory-hyid.ts": "282bf66b3ac73dc33f1d75012dcb36a244f89b9c79955e914d4051435dd75ba9",
     "src/api/factory/md5.ts": "2af3d0f590f97ce847468de9eaf1b6c9d9035254c75d2e9b96bd87e06390f234",
-    "src/api/firmware-verification.spec.ts": "9398d772c97ca7fd32a03b78055cc81dd10c2bdf0c4fb54d27c34ef824bd50e1",
-    "src/api/firmware-verification.ts": "b851b26d9eb5383ee26cbcc657a3315671443313ccc8714e3257cb5db53eafd7",
+    "src/api/firmware-verification.spec.ts": "fb4ca11b8e8d2aef028d4ed3015183b2869aefbbbad25ac4aa6a31d5c8b093f4",
+    "src/api/firmware-verification.ts": "55f7c6a45fce8889201820dd018ca1bdb68b31efc258af2318625076537ca874",
     "src/api/http.ts": "67407cead9008325c8cc9f200d5a80ba714ff3df156dd02188d15e98e90b7ad4",
     "src/api/index.native.ts": "9e68dba0348219d2997e92004850c0481a8ea8d85e6baaf385a748a6fd4e2db0",
     "src/api/index.prod.ts": "a7de9e53ef89fdc809f6e78a6e9143d757631f59971fbb953f3febbea9ea7219",
@@ -75,9 +75,9 @@
     "src/composables/useSettingsSave.ts": "9932dbfe16f0a2638b7904df955c5c819d17e5fe6757fdb9cf08f50b7d585cd4",
     "src/constants/time-zones.ts": "71b84670c6032cc647e9ae535a3c43bc86a09781a042ad58464d94b94ca13ab2",
     "src/i18n/index.ts": "d5587953041c960837ba5af84e981f6ff24a28b407b804044f333d42e81a05bd",
-    "src/i18n/locales/en.ts": "569cafa5f14a4b591a99290c7dad0a7b244ea33f8c2052afa6347677114fda20",
-    "src/i18n/locales/zh-CN.ts": "b00f6046d5358d5ebd149b113453d83b2ab6592c06accd92917e8a77b6373731",
-    "src/i18n/locales/zh-TW.ts": "1c73e96fbf4c44c0e861c8d5092ba1868d4544e3992534e021ec6f6f745a1696",
+    "src/i18n/locales/en.ts": "e4344fc239c0d0fb4dd9dda78d41baefde599e2c37f872eb8a4b7bfcc46a6025",
+    "src/i18n/locales/zh-CN.ts": "9e48f48810178771daf202cb6b7829b48bb003ef9279d9c724e5059362fd86ea",
+    "src/i18n/locales/zh-TW.ts": "54b97e138802b70edd3a55694fb20c93960be420f65c979faf219b86616f521a",
     "src/i18n/t-global.ts": "fc87fb2a7c16673efe590cbdfa11311e6bb36762c27d6cc712619f2bb53d0f4f",
     "src/layouts/AppLayout.vue": "749face6fb5cf16d33d0e6df184f5a121c74dd4bf73d426f3bdc942aec254b30",
     "src/main.ts": "8e1817543c086dead4eeed74345d1b1298adfd7ceff857154476cca61797bbd5",
@@ -136,7 +136,7 @@
     "src/pages/system/ResetOnlyPage.vue": "6e4e0167da0935cdc82ab9dca18cb7da5a1be89d82e0a781709ab50d930b5863",
     "src/pages/system/ScheRebootPage.vue": "5b12f8eb840d34c08bde8342486698535be1ac74d32d73af7882089d65b3f055",
     "src/pages/system/TimePage.vue": "d53a29825dab3c7751c84900a09e835c3689106334acef1590246c49bcabc79c",
-    "src/pages/system/UpgradeNativePage.vue": "da301c7bf8eea6e7c83bfbe0799363ebbdb97e59677047be6114ed85bbfacc20",
+    "src/pages/system/UpgradeNativePage.vue": "21ba7aac6362a653130156c3c8ec6a94527c96b8d0535f6bdaa9b5dfd8f5dbe8",
     "src/pages/system/UpgradePage.vue": "dad7a3b0a1160b29e7c414b3b4ee65862e53c8e42c89936cd23fcdc7da00b667",
     "src/pages/wifi/NativeWifiCapabilities.spec.ts": "2e1d1f6eab65ca11968471aba40beceaedb9ca537418491dd9a7295694f394f8",
     "src/pages/wifi/WifiAdvancedPage.vue": "0364a833f3f125f19778b3f3e87cbbebd03012f621fac04b03aa7c02aee69249",
@@ -185,8 +185,8 @@
     "vite.config.ts": "393a4ce70b0bd62c13969ee39c50fac67bec1ab93c103832cb81c574c84182f9"
   },
   "generated": true,
-  "source_commit": "7845bd38a3b6dabc6b325db0a1a621c1958c5836",
+  "source_commit": "0cf2ef69b4d0d8f88a81645d9e523ca842f29235",
   "source_dirty": false,
   "source_project": "openwrt_system",
-  "source_tree_sha256": "1e806ef3ab4610575d720b3936cfa8f3a16e4b91186bbc6194c931f65ba3150e"
+  "source_tree_sha256": "7dbc698f81440d855ea2cd5ac0d61beb28d452c266632e155c5dafbdb2ab326b"
 }

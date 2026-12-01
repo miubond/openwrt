@@ -110,7 +110,7 @@ it('maps verify failures to Chinese i18n keys and never returns English detail',
 it('gates package file names before upload', () => {
   expect(firmwarePackageNameHint('MP716-1.0.18.mp716upd')).toBeNull()
   expect(firmwarePackageNameHint('factory.mp7fw')).toBeNull()
-  expect(firmwarePackageNameHint('openwrt-sysupgrade.bin')).toBe('upgrade.formatWrongExtension')
+  expect(firmwarePackageNameHint('MP716-1.0.20.bin')).toBeNull()
   expect(firmwarePackageNameHint('web.tar.gz')).toBe('upgrade.formatWrongExtension')
   expect(firmwarePackageNameHint('mystery.dat')).toBe('upgrade.formatPreferMp716upd')
 })

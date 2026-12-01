@@ -219,7 +219,7 @@ onMounted(() => void load())
                 ref="fileInput"
                 class="hidden"
                 type="file"
-                accept=".mp716upd,.mp7fw,application/octet-stream"
+                accept=".bin,.mp716upd,.mp7fw,application/octet-stream"
                 @change="onFile"
               />
               <div class="file-box">

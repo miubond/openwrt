@@ -58,8 +58,9 @@ def main(argv: list[str]) -> int:
     if args.allow_downgrade:
         print("release signing requires a forward upgrade", file=sys.stderr)
         return 14
-    if out.suffix != ".mp716upd":
-        print("output must use the .mp716upd extension", file=sys.stderr)
+    extension = ".bin" if args.unified else ".mp716upd"
+    if out.suffix != extension:
+        print(f"output must use the {extension} extension", file=sys.stderr)
         return 23
     if out.resolve() in {key, args.trusted_public_key.resolve(), Path(args.payload).resolve()}:
         print("output must be separate from the keys and payload", file=sys.stderr)
@@ -80,6 +81,7 @@ def main(argv: list[str]) -> int:
         build_time=args.build_time,
         allow_downgrade=False,
         expected_public_key=public_key,
+        unified=args.unified,
     )
     print(json.dumps(result, sort_keys=True))
     return int(result["code"])

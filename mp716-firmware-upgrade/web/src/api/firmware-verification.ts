@@ -123,7 +123,7 @@ export function explainFirmwareVerifyFailure(
 export function firmwarePackageNameHint(fileName: string): string | null {
   const name = (fileName || '').trim().toLowerCase()
   if (!name) return 'upgrade.noFile'
-  if (/\.(mp716upd|mp7fw)$/.test(name)) return null
-  if (/\.(bin|img|tar\.gz|tgz|zip|rar|7z)$/.test(name)) return 'upgrade.formatWrongExtension'
+  if (/\.(bin|mp716upd|mp7fw)$/.test(name)) return null
+  if (/\.(img|tar\.gz|tgz|zip|rar|7z)$/.test(name)) return 'upgrade.formatWrongExtension'
   return 'upgrade.formatPreferMp716upd'
 }
