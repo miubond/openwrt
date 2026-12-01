@@ -6,6 +6,7 @@ on:
     paths:
       - 'mp716-firmware-upgrade/**'
       - '!mp716-firmware-upgrade/docs/**'
+      - '!mp716-firmware-upgrade/web/**'
       - '.github/workflows/mp716-firmware.yml'
   workflow_dispatch:
     inputs:
@@ -39,8 +40,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: mp716-firmware-${{ github.ref }}
-  cancel-in-progress: true
+  group: mp716-firmware-${{ github.ref }}-${{ inputs.imagebuilder_run && 'quick' || inputs.production && 'release' || 'test' }}
+  cancel-in-progress: ${{ !inputs.production }}
 
 jobs:
   package:
@@ -136,12 +137,37 @@ jobs:
           # An incompatible restored directory is ignored, never relabelled.
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-mp716-toolchain-v2-
 
+      - name: Cache OpenWrt compiler results
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/mp716-compiler-results
+          key: ${{ runner.os }}-${{ runner.arch }}-mp716-ccache-v1-${{ hashFiles('mp716-firmware-upgrade/config/openwrt.commit') }}-${{ github.sha }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-mp716-ccache-v1-${{ hashFiles('mp716-firmware-upgrade/config/openwrt.commit') }}-
+
       - name: Build and verify LAN and RAM images
         id: images
         env:
           MP716_REQUIRE_UCODE_COMPILE: '1'
           MP716_EXPORT_IMAGEBUILDER: ${{ (inputs.export_imagebuilder && '1') || '0' }}
-        run: bash scripts/build-ci-images.sh
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 512Mi
+        run: MP716_CCACHE_DIR="$HOME/.cache/mp716-compiler-results" bash scripts/build-ci-images.sh
+
+      - name: Report LAN and RAM build timings
+        if: ${{ always() && !cancelled() }}
+        run: |
+          {
+            for target in target-images ram-images; do
+              if [ -s "build/$target/build-timing.txt" ]; then
+                printf '### %s\n\n```text\n' "$target"
+                cat "build/$target/build-timing.txt"
+                if [ -s "build/$target/ccache.log" ]; then
+                  cat "build/$target/ccache.log"
+                fi
+                printf '```\n\n'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check independently verified toolchain cache
         id: toolchain-ready
@@ -242,7 +268,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-      - name: Report build times and downloads
+      - name: Report validations and downloads
         if: ${{ !inputs.production }}
         env:
           RELEASE_URL: ${{ steps.release-artifact.outputs.artifact-url }}
@@ -251,8 +277,6 @@ jobs:
           {
             echo '### MP716 · UNVERIFIED'
             echo
-            grep -hE '^(MP716 toolchain cache |LAN sysupgrade elapsed:|RAM initramfs elapsed:)' \
-              build/ci-logs/sysupgrade.log build/ci-logs/initramfs.log | sed 's/^/- /'
             grep -h '^ucode compile passed' \
               build/target-images/ucode-compile.log build/ram-images/ucode-compile.log | sed 's/^/- /'
             echo
@@ -400,11 +424,12 @@ jobs:
           PRODUCTION: ${{ inputs.production }}
           EXPORT: ${{ inputs.export_imagebuilder }}
           OFFLINE_SIGNING: ${{ inputs.offline_signing }}
+          UNIFIED_CANDIDATE: ${{ inputs.unified_candidate }}
           PUBLIC_KEY: ${{ inputs.release_public_key_hex }}
           SOURCE_RUN: ${{ inputs.imagebuilder_run }}
           EXPECTED_SHA: ${{ inputs.imagebuilder_sha256 }}
         run: |
-          if [[ "$PRODUCTION" = true || "$OFFLINE_SIGNING" = true || -n "$PUBLIC_KEY" || "$EXPORT" = true || ! "$SOURCE_RUN" =~ ^[0-9]+$ || ! "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+          if [[ "$PRODUCTION" = true || "$OFFLINE_SIGNING" = true || "$UNIFIED_CANDIDATE" = true || -n "$PUBLIC_KEY" || "$EXPORT" = true || ! "$SOURCE_RUN" =~ ^[0-9]+$ || ! "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
             echo "Quick mode requires a numeric run ID and manifest digest, and cannot sign a production release or export a new builder." >&2
             exit 1
           fi

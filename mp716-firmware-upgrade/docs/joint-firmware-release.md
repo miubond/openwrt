@@ -25,6 +25,14 @@ python3 scripts/stage-production-release.py --inputs build/sign-inputs \
 
 固件构建会核对 `/www/index.html`、`/www/mp716/` 的文件及哈希，以及 Native API、CGI、升级服务、VPN 配置和依赖。目标 ucode 使用镜像自身的 MIPS 解释器在 CI 编译检查。容量按 8 MiB 芯片和 7,872 KiB firmware 分区计算，以 64 KiB 擦除块对齐，至少留 1 MiB 给 `rootfs_data`。
 
+## 构建速度
+
+纯 Web 提交由独立 Web Package 验证。需要完整验收或正式签名时，手动运行 Firmware Package。正式构建、普通测试和 Image Builder 各有自己的并发组，正式构建可排队完成。
+
+全量构建保留 LAN 和 RAM 的独立镜像检查，使用固定 OpenWrt 版本的 `ccache` 复用编译结果。GitHub 配置 512 MiB 编译缓存和编译器内容校验。任务摘要列出两种镜像的用时和各自的缓存命中情况。首次运行需要填充缓存，同一分支的后续构建可据实测比较。 [OpenWrt 编译缓存](https://github.com/openwrt/openwrt/blob/v25.12.6/rules.mk#L320-L327) [GitHub 缓存范围](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache)
+
+历史 `46602919948` 两轮均命中工具链缓存，LAN 和 RAM 分别耗时约 42 分钟和 20 分钟。历史 Image Builder `46370574342` 的任务耗时 72 秒，仅生成 LAN 测试包。 [全量构建记录](https://github.com/miubond/openwrt/actions/runs/46602919948) [快速构建记录](https://github.com/miubond/openwrt/actions/runs/46370574342)
+
 ## 产物
 
 - `MP716-<version>.mp716upd` 供客户上传。

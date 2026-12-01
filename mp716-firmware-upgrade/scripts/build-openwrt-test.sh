@@ -132,6 +132,12 @@ CONFIG_TARGET_ramips_mt76x8=y
 CONFIG_TARGET_ramips_mt76x8_DEVICE_yunxm_mp716=y
 CONFIG_PACKAGE_mp716-sysupgrade=y
 CONFIG
+if [ -n "${MP716_CCACHE_DIR:-}" ]; then
+	mkdir -p "$MP716_CCACHE_DIR"
+	printf 'CONFIG_CCACHE=y\nCONFIG_CCACHE_DIR="%s"\n' "$MP716_CCACHE_DIR" >> .config
+	export CCACHE_STATSLOG="$output/ccache-stats.log"
+	: > "$CCACHE_STATSLOG"
+fi
 if [ "$lan_candidate" -eq 0 ]; then
 	echo CONFIG_TARGET_ROOTFS_INITRAMFS=y >> .config
 else
@@ -186,6 +192,9 @@ required_config=(CONFIG_TARGET_ramips_mt76x8_DEVICE_yunxm_mp716 CONFIG_PACKAGE_m
 	CONFIG_PACKAGE_kmod-mt7603 CONFIG_PACKAGE_wpad-basic-mbedtls
 	CONFIG_PACKAGE_firewall4 CONFIG_PACKAGE_miniupnpd-nftables CONFIG_PACKAGE_swconfig
 	CONFIG_PACKAGE_dnsmasq)
+if [ -n "${MP716_CCACHE_DIR:-}" ]; then
+	required_config+=(CONFIG_CCACHE)
+fi
 if [ "$lan_candidate" -eq 1 ] && [ "${MP716_EXPORT_IMAGEBUILDER:-0}" = 1 ]; then
 	required_config+=(CONFIG_IB CONFIG_IB_STANDALONE)
 fi
@@ -222,6 +231,11 @@ done
 jobs=${JOBS:-2}
 make -j"$jobs" download V=s 2>&1 | tee "$output/download.log"
 make -j"$jobs" V=s 2>&1 | tee "$output/build.log"
+if [ -n "${MP716_CCACHE_DIR:-}" ]; then
+	if ! CCACHE_DIR="$MP716_CCACHE_DIR" staging_dir/host/bin/ccache --show-log-stats > "$output/ccache.log"; then
+		echo 'Unable to report OpenWrt compiler cache statistics' >&2
+	fi
+fi
 
 target=bin/targets/ramips/mt76x8
 shopt -s nullglob

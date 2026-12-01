@@ -2,7 +2,7 @@ name: MP716 Web Package
 
 on:
   push:
-    branches: [main, codex/mp716-versioned-artifacts]
+    branches: [main, codex/mp716-versioned-artifacts, codex/mp716-vpn-106, codex/mp716-vpn-107, codex/mp716-unified-bin]
     paths:
       - 'mp716-firmware-upgrade/web/**'
       - 'mp716-firmware-upgrade/scripts/sync-web-reference.py'
