@@ -11,7 +11,6 @@
     "package.json": "2d6bca58c739253fe7f2da527337f11a2307c685b841c7914eb1a932e668991f",
     "packages/mp716-rpc/files/usr/libexec/rpcd/mp716": "3c09211839d56fbaa38b630ad265cb0281fb79284e8bdb1e9b320ce81a153a00",
     "public/favicon.svg": "61bc9a161de58248288e6905425d7180f0624c2865007b97d763fdac12043a66",
-    "public/icons.svg": "b45fa506195cfcdef406ba9f0c77b36ddc1a7c224040926ec70abc2fdea7b93a",
     "scripts/package-native-web.py": "740074474e3a7b9339f7e8f65e3edf03e52e22e10ad8a5d602c098fdeadcc003",
     "src/App.vue": "0c6d72a8aaea2c6d12d883cc2d96900e0d56bfeec0d56525c86813625aaeec4a",
     "src/api/adapters/device-adapter.ts": "c766e81dba0b7bdd9d3053cf8296dbfe30725ccad8f8a39ca0950c4917fdd236",
@@ -186,8 +185,8 @@
     "vite.config.ts": "393a4ce70b0bd62c13969ee39c50fac67bec1ab93c103832cb81c574c84182f9"
   },
   "generated": true,
-  "source_commit": "b88dcf2db8f56e87b99d39b0cf6f0f0d1d834afe",
+  "source_commit": "b2ec0a21dc3d41a3e01290e960a5087fc9bc0ba1",
   "source_dirty": false,
   "source_project": "openwrt_system",
-  "source_tree_sha256": "38807678f30909c9524e0aac2f63dc085fb8b38e377b77819dea11589c992fc6"
+  "source_tree_sha256": "38d67564e5c1506dd4b34440d9d80eb2a456d98d5d978906cd1d92d48f9adb33"
 }
