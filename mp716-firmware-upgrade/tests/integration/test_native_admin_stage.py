@@ -84,6 +84,23 @@ class NativeAdminStageTests(unittest.TestCase):
         self.assertIn('delete "wireless.$sec.disabled"', body)
         self.assertIn('/sbin/wifi up', body)
 
+    def test_ssh_lan_defaults_and_upgrade_normalization_are_staged(self):
+        config = (self.root / 'etc/config/dropbear').read_bytes()
+        self.assertIn(b"option enable '1'\n", config)
+        self.assertIn(b"option DirectInterface 'lan'\n", config)
+        self.assertIn(b"option Port '22'\n", config)
+        hook = self.root / 'etc/uci-defaults/95-mp716-ssh-lan'
+        self.assertEqual(hook.read_bytes(), (SOURCE / hook.name).read_bytes().replace(b'\r\n', b'\n'))
+
+    def test_stock_migration_program_is_staged_before_admin_and_without_private_inputs(self):
+        scripts = sorted(path.name for path in (self.root / 'etc/uci-defaults').iterdir())
+        migration = '98-mp716-014-migration'
+        self.assertLess(scripts.index('97-mp716-wireless-defaults'), scripts.index(migration))
+        self.assertLess(scripts.index(migration), scripts.index('98-mp716-admin'))
+        self.assertTrue((self.root / 'usr/share/mp716/stock-014-migration.uc').is_file())
+        self.assertFalse((self.root / 'etc/mp716-migration').exists())
+        self.assertNotIn('mp716-migration/', (self.root / 'lib/upgrade/mp716-config.allow').read_text())
+
     def test_native_services_survive_boot_and_upgrade_configuration_retention(self):
         defaults = (self.root / 'etc/uci-defaults/98-mp716-admin').read_text()
         for service in ('mp716-admin', 'mp716-vpn', 'mp716-timefix'):

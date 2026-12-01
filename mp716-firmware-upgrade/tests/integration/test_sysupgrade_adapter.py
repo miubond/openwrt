@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -295,3 +296,34 @@ class SysupgradeAdapterTests(unittest.TestCase):
                     "etc/mp716-vpn/client.ovpn", "etc/shadow", "etc/mp716-upgrade/sysupgrade.pending",
                 })
                 self.assertEqual(filtered.extractfile("etc/mp716-upgrade/sysupgrade.pending").read(), pending.read_bytes())
+
+    def test_stock_migration_restore_accepts_only_complete_regular_data_pair(self) -> None:
+        script = self.root / "stock-preinit-filter.sh"
+        hook = PREINIT.read_text(encoding="utf-8").replace("/lib/upgrade/mp716-config.allow", posix(self.allowlist))
+        script.write_bytes(("boot_hook_add() { :; }\n" + hook + '\nmp716_filter_backup "$1" z\n').encode())
+        keys = ("etc/mp716-migration/migration.json", "etc/mp716-migration/root-password.hash")
+        cases = {
+            "mixed": (*keys, "etc/uci-defaults/99-mp716-stock-014", "etc/shadow", "etc/config/network"),
+            "partial": keys[:1],
+            "duplicate": (*keys, "./" + keys[0]),
+            "symlink": keys,
+        }
+        for label, names in cases.items():
+            with self.subTest(label=label):
+                path = self.root / (label + ".tar.gz")
+                with tarfile.open(path, "w:gz") as tar:
+                    for name in names:
+                        member = tarfile.TarInfo(name)
+                        member.mode = 0o777
+                        if label == "symlink" and name == keys[1]:
+                            member.type, member.linkname = tarfile.SYMTYPE, "/etc/shadow"
+                            tar.addfile(member)
+                        else:
+                            member.size = 1
+                            tar.addfile(member, io.BytesIO(b"x"))
+                result = subprocess.run([self.shell, posix(script), posix(path)], capture_output=True, check=False)
+                self.assertEqual(result.returncode == 0, label == "mixed")
+                if label == "mixed":
+                    with tarfile.open(path) as filtered:
+                        self.assertEqual(set(filtered.getnames()), set(keys))
+                        self.assertTrue(all(m.isfile() and m.mode == 0o600 for m in filtered))

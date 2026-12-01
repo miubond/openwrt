@@ -40,7 +40,7 @@ install -d -m 755 "$root/mp716-ci/output"
 runner_user="$(id -u):$(id -g)"
 entrypoints=(
 	httpd admin-tick firmware-boot-confirm firmware-verify-task apply-task system-apply
-	vpn-render vpn-hook vpn-health wg-health
+	vpn-render vpn-hook vpn-health wg-health stock-014-migration
 )
 for entry in "${entrypoints[@]}"; do
 	echo "Compile $image_type /usr/share/mp716/$entry.uc"

@@ -6,10 +6,13 @@ import json
 import os
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from packer.image_format import FWTOOL_TRAILER, ImageError, split_sysupgrade_metadata
+from packer.size_budget import ERASE_BLOCK_BYTES, FIRMWARE_PARTITION_BYTES
 from tests.support.images import uimage_payload
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,6 +26,69 @@ def script(name):
 
 
 class JointReleaseTests(unittest.TestCase):
+    def test_stock_candidate_can_be_retried_without_overwriting_existing_files(self):
+        stage = script("stage-factory-install")
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "factory"
+            image = b"candidate"
+            report = {"image": "factory.bin", "sha256": hashlib.sha256(image).hexdigest()}
+            stage.stage_candidate(output, image, report)
+            path = output / report["image"]
+            original_mtime = path.stat().st_mtime_ns
+            stage.stage_candidate(output, image, report)
+            self.assertEqual(path.stat().st_mtime_ns, original_mtime)
+            path.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "Output conflicts"):
+                stage.stage_candidate(output, image, report)
+            self.assertEqual(path.read_bytes(), b"changed")
+
+    def test_stock_first_install_preserves_payload_and_requires_inspected_mp716_image(self):
+        stage = script("stage-factory-install")
+        body = uimage_payload() + b"\xff" * 12 + b"\xde\xad\xc0\xde"
+        span = len(uimage_payload())
+        metadata = {
+            "supported_devices": ["yunxm,mp716"],
+            "version": {"version": (ROOT / "config/openwrt.version").read_text().strip(),
+                        "target": "ramips/mt76x8"},
+        }
+        commit = "a" * 40
+        inspection = {"firmware_source_commit": commit, "flash_span_bytes": span,
+                      "overlay_bytes": FIRMWARE_PARTITION_BYTES - ERASE_BLOCK_BYTES}
+
+        def native_image(metadata):
+            record = bytes(8) + json.dumps(metadata).encode("ascii")
+            unsigned = body + record
+            return unsigned + FWTOOL_TRAILER.pack(b"FWx0", zlib.crc32(unsigned) ^ 0xFFFFFFFF,
+                                                 1, bytes(3), len(record) + FWTOOL_TRAILER.size)
+
+        native = native_image(metadata)
+        inspection["image_sha256"] = hashlib.sha256(native).hexdigest()
+        candidate, report = stage.factory_image(native, inspection, commit)
+        self.assertEqual(len(candidate), len(native))
+        self.assertEqual(candidate[32:64], b"ZC-AP".ljust(32, b"\0"))
+        rebuilt_body, record, actual_metadata = split_sysupgrade_metadata(candidate)
+        self.assertEqual(rebuilt_body[64:], body[64:])
+        self.assertEqual(record, split_sysupgrade_metadata(native)[1])
+        self.assertEqual(actual_metadata, metadata)
+        self.assertEqual(report["hardware_acceptance"], "UNVERIFIED")
+        self.assertFalse(report["production_flash_allowed"])
+
+        with self.assertRaisesRegex(ValueError, "build commit"):
+            stage.factory_image(native, inspection, "b" * 40)
+        with self.assertRaisesRegex(ValueError, "production size gate"):
+            stage.factory_image(native, {**inspection, "overlay_bytes": 0}, commit)
+        damaged = native[:-1] + bytes([native[-1] ^ 1])
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            stage.factory_image(damaged, inspection, commit)
+        crc_offset = len(native) - FWTOOL_TRAILER.size + 4
+        damaged = native[:crc_offset] + bytes([native[crc_offset] ^ 1]) + native[crc_offset + 1:]
+        with self.assertRaisesRegex(ImageError, "metadata CRC"):
+            stage.factory_image(damaged, {**inspection, "image_sha256": hashlib.sha256(damaged).hexdigest()}, commit)
+        wrong_board = native_image({**metadata, "supported_devices": ["another,router"]})
+        with self.assertRaisesRegex(ValueError, "native MP716"):
+            stage.factory_image(wrong_board,
+                                {**inspection, "image_sha256": hashlib.sha256(wrong_board).hexdigest()}, commit)
+
     def test_contract_and_extra_web_files_fail_closed(self):
         gate = script("check-web-release")
         self.assertEqual(gate.check_contract(), "mp716-native/v1")

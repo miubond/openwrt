@@ -27,12 +27,12 @@ python3 scripts/plan-stock-migration.py /private/backup-current.tar.gz --output 
 
 工具不连接设备，不应用配置，不运行升级命令。输出：
 
-- `migration.uci`：只转换支持的字段，保留设备自己的 MAC、管理地址、Wi-Fi、DHCP、WAN、NTP、UPnP。
+- `migration.json`：记录白名单字段的数据，保留设备自己的 MAC、管理地址、Wi-Fi、DHCP、WAN、NTP、UPnP。
 - `root-password.hash`：设备 root 哈希，后续首次启动时合并到新系统 shadow，保留其他系统账户。
-- `mp716-stock-014-migration.tar.gz`：供经核验的 OpenWrt 配置恢复流程使用，内含受板型与设备配置检查保护的首次启动脚本；不是镜像或原厂上传文件。
+- `mp716-stock-014-migration.tar.gz`：通过原厂 `sysupgrade -f` 携带的私有迁移归档，仅包含上述两个权限为 `0600` 的普通文件。请为每台设备重新生成归档。
 - `migration-report.json`：不含密码，记录来源 SHA256、迁移范围、归档 SHA256 以及尚未应用的状态。
 
-仅有这个配置归档不会修改通用 sysupgrade 镜像。通用下载包不含设备的 SSID、密码和 IP。不能把原厂完整备份覆盖到新系统；原厂 VLAN 写法、无线驱动、厂商 CGI、VPN 和业务二进制都与新系统不同。
+迁移程序内置于首迁固件，在生成板级配置之后、启动管理服务之前校验并导入白名单字段。内置程序验证两份输入并应用配置，成功后删除私有输入。通用镜像可独立构建，设备专用配置由 `sysupgrade -f` 另行携带。原厂网页的保留配置选项能否传递该归档仍待验证。原厂 VLAN 写法、无线驱动、厂商 CGI、VPN 和业务二进制与新系统不同，完整原厂备份供恢复原厂时使用。
 
 目前只转换实测的有线路由 + DHCP WAN 模式。检测到已启用的 VPN、QoS、DDNS、DMZ、端口转发、ACL 或不同 WAN 模式时拒绝生成，需补充适配。关闭的可选功能保留在原始备份，未宣称可用。原厂 WAN HTTP 管理若已开启，私有计划会保留 IPv4 TCP/80 例外；公共镜像保留上游 WAN 默认拒绝。
 

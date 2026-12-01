@@ -19,7 +19,9 @@ itself is not copied into the signed buffer.
 from __future__ import annotations
 
 import hashlib
+import json
 import struct
+import zlib
 from dataclasses import dataclass
 
 MAGIC = b"MP716UPD"
@@ -42,6 +44,7 @@ IH_COMP_LZMA = 3
 SQUASHFS_MAGIC = b"hsqs"
 SQUASHFS_MAJOR = 4
 SQUASHFS_XZ = 4
+FWTOOL_TRAILER = struct.Struct(">4sIB3sI")
 
 
 class ImageError(Exception):
@@ -157,6 +160,28 @@ class PayloadStructure:
     squashfs_bytes_used: int
     historical_offset_match: bool
     lzma_dictionary: int
+
+
+def split_sysupgrade_metadata(payload: bytes) -> tuple[bytes, bytes, dict]:
+    """Read the fwtool metadata trailer used by the MP716 build."""
+    trailer_size = FWTOOL_TRAILER.size
+    if len(payload) <= trailer_size + 8:
+        raise ImageError(code("format"), "format", "OpenWrt sysupgrade metadata trailer is missing")
+    magic, crc, kind, reserved, size = FWTOOL_TRAILER.unpack_from(payload, len(payload) - trailer_size)
+    if (magic, kind, reserved) != (b"FWx0", 1, bytes(3)) or not trailer_size + 8 < size < len(payload):
+        raise ImageError(code("format"), "format", "OpenWrt sysupgrade metadata trailer is invalid")
+    if crc != (zlib.crc32(payload[:-trailer_size]) ^ 0xFFFFFFFF):
+        raise ImageError(code("hash"), "hash", "OpenWrt sysupgrade metadata CRC does not match")
+    record = payload[-size:-trailer_size]
+    if record[:8] != bytes(8):
+        raise ImageError(code("format"), "format", "OpenWrt sysupgrade metadata header is invalid")
+    try:
+        metadata = json.loads(record[8:])
+    except (UnicodeError, ValueError) as exc:
+        raise ImageError(code("format"), "format", "OpenWrt sysupgrade metadata is not valid JSON") from exc
+    if not isinstance(metadata, dict):
+        raise ImageError(code("format"), "format", "OpenWrt sysupgrade metadata must be an object")
+    return payload[:-size], record, metadata
 
 
 def inspect_payload(payload: bytes) -> PayloadStructure:

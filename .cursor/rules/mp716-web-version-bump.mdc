@@ -1,0 +1,24 @@
+---
+description: 部署/热更 Web 时必须先 bump 版本号
+alwaysApply: true
+---
+
+# Web 更新必须升版本号
+
+每次构建并部署/热更 MP716 Web（含仅推 `dist-openwrt` 到路由器）之前，**先**升高版本号，再 build、再部署。
+
+## 要改的文件
+
+1. `D:\goweb\src\openwrt_system\package.json` 的 `version`（主源码，权威）
+2. 同步 `openwrt_system/package-lock.json` 顶层 version（若存在）
+3. 同步 `mp716-firmware-upgrade/web/package.json`（及对应 package-lock）快照版本
+
+## 版本规则
+
+- 热更/页面修复：patch（如 `0.2.3` → `0.2.4`）
+- 功能增量：minor
+- 勿在未改代码的情况下重复部署同一版本号冒充“最新”
+
+## 部署后校验
+
+设备上 `/etc/mp716-web.version` 与 `package.json` 新版本一致；入口资源 HTTP 200。

@@ -1,30 +1,15 @@
 #!/bin/sh
-# Only installed by an explicitly prepared private migration archive.
-set -e
+# Runs after board/network defaults and before the MP716 admin service.
 . /lib/functions/system.sh
-[ "$(board_name)" = yunxm,mp716 ]
+[ "$(board_name)" = yunxm,mp716 ] || exit 0
 directory=/etc/mp716-migration
-[ -s "$directory/migration.uci" ]
-[ -s "$directory/root-password.hash" ]
-[ "$(uci -q get network.lan.device)" = br-lan ]
-[ "$(uci -q get network.wan.device)" = eth0.2 ]
-[ -x /sbin/fw4 ] && [ -x /usr/sbin/miniupnpd ]
-[ "$(uci -q get firewall.@rule[1].name)" = Allow-Ping ]
-# Restore wired access and credentials even if radio detection is delayed.
-# This is the MP716 DT node path, independent of a transient phy index.
-/sbin/wifi config || :
-if [ "$(uci -q get wireless.radio0)" != wifi-device ]; then
-	uci set wireless.radio0=wifi-device
-	uci set wireless.radio0.type=mac80211
-	uci set wireless.radio0.path=platform/10300000.wmac
-	uci set wireless.radio0.band=2g
-fi
-uci -q batch < "$directory/migration.uci"
-read -r root_hash < "$directory/root-password.hash"
-temporary=$(mktemp /tmp/mp716-shadow.XXXXXX)
+[ -e "$directory/migration.json" ] || exit 0
+umask 077
+temporary="$(mktemp /etc/.mp716-shadow.XXXXXX)" || exit 1
 trap 'rm -f "$temporary"' EXIT
-awk -F: -v OFS=: -v value="$root_hash" '$1=="root" {$2=value} {print}' /etc/shadow > "$temporary"
-grep -q '^root:' "$temporary"
-cat "$temporary" > /etc/shadow
-chmod 600 /etc/shadow
-rm -f "$directory/migration.uci" "$directory/root-password.hash"
+if ! /usr/bin/ucode -s /usr/share/mp716/stock-014-migration.uc "$temporary" >/dev/null 2>&1; then
+	echo 'MP716: could not apply stock configuration migration' >&2
+	exit 1
+fi
+rm -f "$directory/migration.json" "$directory/root-password.hash" || exit 1
+rmdir "$directory" 2>/dev/null || :

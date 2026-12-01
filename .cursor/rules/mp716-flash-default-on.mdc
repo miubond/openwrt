@@ -1,0 +1,25 @@
+---
+description: 实验室设备默认开启固件刷写门
+alwaysApply: true
+---
+
+# 刷写默认开启
+
+实验室路由器（`192.168.199.1`）**默认开启** Web 固件刷写，不要再部署成“仅校验”。
+
+## 当前约定
+
+- 策略：`/etc/mp716-upgrade/upgrade-policy` = `production`
+- 门禁：`platform=confirmed`，`flash-gate=operator-approved`（可配合 `recovery-policy=operator-waived`）
+- 公钥指纹：`production-release.sha256` 与 `/etc/mp716-upgrade/upgrade.pub` 一致
+- 上述文件列入 `/lib/upgrade/keep.d/mp716-admin`，刷机后保留
+
+## 部署时
+
+- `deploy-admin.ps1`：**默认打开刷写门**；仅当明确要求“只验签”时才加 `-ClosedFlash`
+- 热更 Web / admin 后应用 `GET /cgi-bin/mp716/system/firmware` 确认 `flashUpgradeEnabled=true`
+- 禁止把已开启的 `flash-gate` / `platform` 改回 `closed` / `unconfirmed`，除非用户明确要求关闭
+
+## 页面预期
+
+升级页应出现「开始升级」，且不再显示「本机未启用刷写时仅验签」。

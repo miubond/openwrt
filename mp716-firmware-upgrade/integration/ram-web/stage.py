@@ -167,9 +167,24 @@ def stage(
     port_map_uci = root / "etc/uci-defaults/94-mp716-port-map-defaults"
     shutil.copyfile(Path(__file__).with_name("94-mp716-port-map-defaults"), port_map_uci)
     port_map_uci.chmod(0o755)
+    for source, destination, mode in (
+        ("dropbear.config", "etc/config/dropbear", 0o600),
+        ("95-mp716-ssh-lan", "etc/uci-defaults/95-mp716-ssh-lan", 0o755),
+    ):
+        path = root / destination
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(Path(__file__).with_name(source).read_bytes().replace(b"\r\n", b"\n"))
+        path.chmod(mode)
     wireless_defaults = root / "etc/uci-defaults/97-mp716-wireless-defaults"
-    shutil.copyfile(Path(__file__).with_name("97-mp716-wireless-defaults"), wireless_defaults)
+    wireless_defaults.write_bytes(Path(__file__).with_name(wireless_defaults.name).read_bytes().replace(b"\r\n", b"\n"))
     wireless_defaults.chmod(0o755)
+    migration = Path(__file__).resolve().parents[1] / "migration"
+    for source, destination, mode in (
+        ("99-mp716-stock-014", root / "etc/uci-defaults/98-mp716-014-migration", 0o755),
+        ("stock-014-migration.uc", gateway.with_name("stock-014-migration.uc"), 0o644),
+    ):
+        destination.write_bytes((migration / source).read_bytes().replace(b"\r\n", b"\n"))
+        destination.chmod(mode)
     defaults = root / "etc/uci-defaults/98-mp716-admin"
     defaults.parent.mkdir(parents=True, exist_ok=True)
     defaults.write_text("#!/bin/sh\n/etc/init.d/mp716-admin enable\n/etc/init.d/mp716-vpn enable\n/etc/init.d/mp716-timefix enable\n/etc/init.d/mp716-admin start\n/etc/init.d/mp716-vpn start\n/etc/init.d/mp716-timefix start\n", encoding="ascii")

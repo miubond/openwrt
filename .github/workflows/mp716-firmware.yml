@@ -170,6 +170,23 @@ jobs:
             ~/.cache/mp716-firmware/*/openwrt/staging_dir/toolchain-*
           key: ${{ steps.toolchain-cache.outputs.cache-primary-key }}
 
+      - name: Stage and verify stock 014 first-install candidate
+        run: |
+          set -euo pipefail
+          python3 scripts/stage-factory-install.py build/payload.bin \
+            --inspection build/target-images/joint-image.json --build-commit "$GITHUB_SHA" \
+            --version "$(cat config/firmware.version)" \
+            --output build/factory-install-014 2>&1 | tee build/ci-logs/factory-install-014.log
+          (cd build/factory-install-014 && sha256sum -c SHA256SUMS)
+
+      - name: Upload stock 014 first-install candidate for internal testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-factory-install-014-UNVERIFIED-${{ github.sha }}
+          path: mp716-firmware-upgrade/build/factory-install-014/
+          if-no-files-found: error
+          compression-level: 0
+
       - name: Package and verify test container
         if: ${{ !inputs.production }}
         run: bash scripts/package-ci-test.sh "$RUNNER_TEMP/mp716-test"

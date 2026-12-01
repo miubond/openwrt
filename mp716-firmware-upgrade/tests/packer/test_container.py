@@ -2,13 +2,22 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from packer.image_format import FIRMWARE_BYTES, HEADER_BYTES, HISTORICAL_SQUASHFS_OFFSET, code, parse_header  # noqa: E402
+from packer.image_format import (  # noqa: E402
+    FIRMWARE_BYTES,
+    FWTOOL_TRAILER,
+    HEADER_BYTES,
+    HISTORICAL_SQUASHFS_OFFSET,
+    code,
+    parse_header,
+)
 from packer.manifest import loads_manifest  # noqa: E402
 from packer.mp716_fwpack import main as pack_main  # noqa: E402
 from packer.mp716_fwverify import verify_file  # noqa: E402
@@ -49,6 +58,42 @@ class PackTests(unittest.TestCase):
         self.assertFalse(report["historical_offset_match"])
         self.assertNotEqual(report["squashfs_offset"], HISTORICAL_SQUASHFS_OFFSET)
         self.assertLessEqual(report["payload_size"], FIRMWARE_BYTES)
+
+    def test_export_requires_signature_and_mp716_sysupgrade_metadata(self) -> None:
+        def with_metadata(board: str) -> bytes:
+            metadata = {"supported_devices": [board], "version": {"target": "ramips/mt76x8"}}
+            record = bytes(8) + json.dumps(metadata).encode()
+            body = uimage_payload() + record
+            return body + FWTOOL_TRAILER.pack(b"FWx0", zlib.crc32(body) ^ 0xFFFFFFFF,
+                                              1, bytes(3), len(record) + FWTOOL_TRAILER.size)
+
+        payload = with_metadata("yunxm,mp716")
+        signed, _, _ = signed_image(payload, seed=self.seed)
+        bad_metadata_crc = bytearray(payload)
+        bad_metadata_crc[len(payload) - FWTOOL_TRAILER.size + 4] ^= 1
+        cases = (
+            (self.blob, "format"),
+            (signed_image(with_metadata("other,board"), seed=self.seed)[0], "product"),
+            (signed_image(bytes(bad_metadata_crc), seed=self.seed)[0], "hash"),
+            (signed[:-1] + bytes([signed[-1] ^ 1]), "signature"),
+        )
+        with tempfile.TemporaryDirectory() as work:
+            exported = Path(work) / "candidate.bin"
+            for blob, error in cases:
+                with self.subTest(error=error):
+                    report = verify_file(self._write(blob), self.key, self.profile, extract_sysupgrade=exported)
+                    self.assertEqual(report["error"], error)
+                    self.assertFalse(exported.exists())
+
+            image = self._write(signed)
+            report = verify_file(image, self.key, self.profile, extract_sysupgrade=exported)
+            self.assertTrue(report["ok"])
+            self.assertFalse(report["flash_write"])
+            self.assertEqual(report["stock_014_compatibility"], "REQUIRES_SYSUPGRADE_TEST")
+            self.assertEqual(exported.read_bytes(), payload)
+            report = verify_file(image, self.key, self.profile, extract_sysupgrade=exported)
+            self.assertEqual(report["error"], "io")
+            self.assertEqual(exported.read_bytes(), payload)
 
     def test_help_commands(self) -> None:
         for args in (["--help"], ["inspect", "--help"], ["pack", "--help"], ["verify", "--help"], ["compare", "--help"]):

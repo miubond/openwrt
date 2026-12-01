@@ -11,8 +11,15 @@ mp716_filter_backup() (
 	trap 'rm -rf "$work"' EXIT
 	mkdir "$work/files" || exit 1
 	tar "-tv${format}f" "$archive" > "$work/list" || exit 1
+	paths="$MP716_CONFIG_PATHS etc/mp716-upgrade/sysupgrade.pending"
+	migration=''
+	if awk '$NF ~ /^(\.\/)?etc\/mp716-migration\// { found = 1 } END { exit !found }' "$work/list"; then
+		migration=1
+		paths='etc/mp716-migration/migration.json etc/mp716-migration/root-password.hash'
+		mkdir -m 700 "$work/files/etc" "$work/files/etc/mp716-migration" || exit 1
+	fi
 	: > "$work/selected"
-	for path in $MP716_CONFIG_PATHS etc/mp716-upgrade/sysupgrade.pending; do
+	for path in $paths; do
 		entry="$(awk -v wanted="$path" '
 			{
 				name = $NF
@@ -26,11 +33,20 @@ mp716_filter_backup() (
 				if (selected) print selected
 			}
 		' "$work/list")" || exit 1
-		[ -n "$entry" ] || continue
+		if [ -z "$entry" ]; then
+			[ -z "$migration" ] || exit 1
+			continue
+		fi
 		mkdir -p "$work/files/${path%/*}" || exit 1
 		# Stream only the selected regular file. No path, link or device
 		# from the old archive is ever extracted into either root filesystem.
 		(ulimit -f 1024; tar "-xO${format}f" "$archive" "$entry") > "$work/files/$path" || exit 1
+		if [ -n "$migration" ]; then
+			size="$(wc -c < "$work/files/$path")" || exit 1
+			limit=65536
+			[ "$path" != etc/mp716-migration/root-password.hash ] || limit=256
+			[ "$size" -gt 0 ] && [ "$size" -le "$limit" ] || exit 1
+		fi
 		printf '%s\n' "$path" >> "$work/selected"
 	done
 	tar "-c${format}f" "$archive.mp716-filtered" -C "$work/files" -T "$work/selected" &&

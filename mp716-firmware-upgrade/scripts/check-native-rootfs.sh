@@ -7,6 +7,9 @@ native_entries=(usr/sbin/uhttpd sbin/rpcd usr/bin/ucode usr/bin/jsonfilter
 	www/index.html www/mp716/index.html www/cgi-bin/mp716
 	etc/init.d/mp716-admin etc/init.d/mp716-vpn etc/init.d/mp716-timefix
 	etc/rc.d/S18mp716-admin etc/rc.d/S59mp716-vpn etc/rc.d/S99mp716-timefix
+	etc/config/dropbear etc/init.d/dropbear etc/rc.d/S19dropbear usr/sbin/dropbear
+	etc/uci-defaults/95-mp716-ssh-lan
+	etc/uci-defaults/98-mp716-014-migration usr/share/mp716/stock-014-migration.uc
 	etc/uci-defaults/94-mp716-port-map-defaults etc/uci-defaults/97-mp716-wireless-defaults
 	etc/uci-defaults/98-mp716-admin etc/mp716-build.version etc/mp716-build.date
 	usr/share/mp716/port-map-chassis-default.json usr/share/mp716/mp716-port-map-defaults.sh

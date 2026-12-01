@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -26,8 +27,10 @@ from packer.image_format import (
     inspect_payload,
     parse_header,
     signing_message,
+    split_sysupgrade_metadata,
 )
 from packer.manifest import loads_manifest, parse_semver
+from packer.size_budget import PRODUCTION_MAX_BYTES
 
 NAMES = {
     0: "ok",
@@ -164,6 +167,7 @@ def verify_file(
     meminfo_path: Path | None = None,
     require_memory: bool = False,
     operator_allow_downgrade: bool = False,
+    extract_sysupgrade: Path | None = None,
 ) -> dict:
     report = _base_report("verify")
     report["vendor_software_version"] = ""
@@ -201,6 +205,22 @@ def verify_file(
                 raise ImageError(code("low_memory"), "low_memory", "not enough free memory to verify")
         else:
             report["memory_checked"] = False
+        if extract_sysupgrade is not None:
+            if profile.get("base_firmware") != "014":
+                raise ImageError(code("base_firmware"), "base_firmware", "sysupgrade export targets stock firmware 014")
+            payload = parsed["payload"]
+            body, _, metadata = split_sysupgrade_metadata(payload)
+            if structure.squashfs_offset + structure.squashfs_bytes_used > len(body):
+                raise ImageError(code("rootfs"), "rootfs", "SquashFS overlaps the sysupgrade metadata")
+            version = metadata.get("version")
+            if (metadata.get("supported_devices") != ["yunxm,mp716"]
+                    or not isinstance(version, dict) or version.get("target") != "ramips/mt76x8"):
+                raise ImageError(code("product"), "product", "sysupgrade metadata does not target MP716")
+            if len(payload) > PRODUCTION_MAX_BYTES:
+                raise ImageError(code("size"), "size", "sysupgrade does not leave the MP716 overlay budget")
+            _write_sysupgrade(extract_sysupgrade, payload)
+            report["extracted_sysupgrade"] = str(extract_sysupgrade)
+            report["stock_014_compatibility"] = "REQUIRES_SYSUPGRADE_TEST"
     except ImageError as exc:
         report["code"] = exc.code
         report["error"] = exc.error
@@ -216,6 +236,22 @@ def verify_file(
     report["upgraded"] = False
     report["flash_write"] = False
     return report
+
+
+def _write_sysupgrade(path: Path, payload: bytes) -> None:
+    if path.suffix.lower() != ".bin":
+        raise ImageError(code("path"), "path", "sysupgrade output must use a .bin filename")
+    try:
+        stream = path.open("xb")
+    except OSError as exc:
+        raise ImageError(code("io"), "io", f"cannot create sysupgrade output: {exc}") from exc
+    try:
+        with stream:
+            stream.write(payload)
+    except OSError as exc:
+        with suppress(OSError):
+            path.unlink()
+        raise ImageError(code("io"), "io", f"cannot write sysupgrade output: {exc}") from exc
 
 
 def compare_files(left: Path, right: Path) -> dict:
@@ -336,6 +372,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--meminfo")
     parser.add_argument("--require-memory", action="store_true")
     parser.add_argument("--allow-downgrade", action="store_true")
+    parser.add_argument("--extract-sysupgrade", type=Path, metavar="OUTPUT.bin",
+                        help="after verification, export the MP716 payload for stock 014 sysupgrade -T")
     args = parser.parse_args(argv)
     report = verify_file(
         Path(args.image),
@@ -344,6 +382,7 @@ def main(argv: list[str] | None = None) -> int:
         meminfo_path=Path(args.meminfo) if args.meminfo else None,
         require_memory=args.require_memory,
         operator_allow_downgrade=args.allow_downgrade,
+        extract_sysupgrade=args.extract_sysupgrade,
     )
     return _emit(report)
 
