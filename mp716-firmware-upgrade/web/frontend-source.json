@@ -75,9 +75,9 @@
     "src/composables/useSettingsSave.ts": "9932dbfe16f0a2638b7904df955c5c819d17e5fe6757fdb9cf08f50b7d585cd4",
     "src/constants/time-zones.ts": "71b84670c6032cc647e9ae535a3c43bc86a09781a042ad58464d94b94ca13ab2",
     "src/i18n/index.ts": "d5587953041c960837ba5af84e981f6ff24a28b407b804044f333d42e81a05bd",
-    "src/i18n/locales/en.ts": "12c27f6a6b417ab28a42b7549552efb34bfa8d2f63ed5c14b4c430217cdc31c4",
-    "src/i18n/locales/zh-CN.ts": "1e2fdafde131d88181fab8a4842347a98bbd080beda78b2a71fd05b4e6af58c3",
-    "src/i18n/locales/zh-TW.ts": "c8412420083f02c187c28e8a3868c020e167942f456bf968ac96221956c6c3d3",
+    "src/i18n/locales/en.ts": "569cafa5f14a4b591a99290c7dad0a7b244ea33f8c2052afa6347677114fda20",
+    "src/i18n/locales/zh-CN.ts": "b00f6046d5358d5ebd149b113453d83b2ab6592c06accd92917e8a77b6373731",
+    "src/i18n/locales/zh-TW.ts": "1c73e96fbf4c44c0e861c8d5092ba1868d4544e3992534e021ec6f6f745a1696",
     "src/i18n/t-global.ts": "fc87fb2a7c16673efe590cbdfa11311e6bb36762c27d6cc712619f2bb53d0f4f",
     "src/layouts/AppLayout.vue": "749face6fb5cf16d33d0e6df184f5a121c74dd4bf73d426f3bdc942aec254b30",
     "src/main.ts": "8e1817543c086dead4eeed74345d1b1298adfd7ceff857154476cca61797bbd5",
@@ -87,7 +87,7 @@
     "src/pages/DashboardPhysicalPorts.spec.ts": "37c414e96b28b0341fd42d2b2e759f6cd3d97ebc5b8ad15d83761b8d3e22e768",
     "src/pages/DevicesPage.spec.ts": "adb1171148dd63bdb2a9946fd48a30c5f6d8005066b7c8ebd6b8fe1911bbd8ae",
     "src/pages/DevicesPage.vue": "0d85fcb0d122430abf93d0ac8aa38af4d5adf904276e98b38cd2573e5d1f7847",
-    "src/pages/LoginPage.vue": "a4e1affdf39f632ad8941284eba8d096657ece1129e8148ddbe09a6774539d46",
+    "src/pages/LoginPage.vue": "b33d1c6a8265c5903a1399a2686f76d2a752eb70aaf35d5cebbde966cc898adb",
     "src/pages/LogsNativePage.vue": "332a40e5fcc39362dae9cf195ea4d937cf4e6e58be71e3da93b75338b3588ff1",
     "src/pages/LogsPage.vue": "90f9c68b495afac5f64123835f166e7996fd9296fc7621d16c3a4c8122031d2a",
     "src/pages/PendingFactoryPage.vue": "738b906484dc3c9593b92cf6240e804cee43dde7488ef089ba99a95a0d879852",
@@ -185,8 +185,8 @@
     "vite.config.ts": "393a4ce70b0bd62c13969ee39c50fac67bec1ab93c103832cb81c574c84182f9"
   },
   "generated": true,
-  "source_commit": "b2ec0a21dc3d41a3e01290e960a5087fc9bc0ba1",
+  "source_commit": "7845bd38a3b6dabc6b325db0a1a621c1958c5836",
   "source_dirty": false,
   "source_project": "openwrt_system",
-  "source_tree_sha256": "38d67564e5c1506dd4b34440d9d80eb2a456d98d5d978906cd1d92d48f9adb33"
+  "source_tree_sha256": "1e806ef3ab4610575d720b3936cfa8f3a16e4b91186bbc6194c931f65ba3150e"
 }

@@ -253,7 +253,7 @@ export default {
     hidePassword: '隱藏密碼',
     submit: '登入',
     submitting: '登入中…',
-    mockHint: '開發模式：mock 帳號 root 或 admin / 密碼 admin',
+    devLoginHint: '開發模式：可用 root 或 admin / 密碼 admin',
     wanAccessHint:
       '您正透過廣域網（WAN）位址開啟本頁。若電腦與路由器在同一區域網內，請改以區域網位址登入；否則登入請求往往無法到達管理介面。',
     lanLoginLink: '開啟區域網登入頁',

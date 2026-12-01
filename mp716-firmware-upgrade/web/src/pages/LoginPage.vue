@@ -172,7 +172,7 @@ async function onSubmit() {
         <UiButton type="submit" block :disabled="auth.loading">
           {{ auth.loading ? t('login.submitting') : t('login.submit') }}
         </UiButton>
-        <p v-if="getApiMode() === 'mock'" class="login-hint">{{ t('login.mockHint') }}</p>
+        <p v-if="getApiMode() === 'mock'" class="login-hint">{{ t('login.devLoginHint') }}</p>
       </form>
     </div>
   </div>

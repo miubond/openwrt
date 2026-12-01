@@ -253,7 +253,7 @@ export default {
     hidePassword: 'Hide password',
     submit: 'Sign in',
     submitting: 'Signing in…',
-    mockHint: 'Dev mode: mock account root or admin / password admin',
+    devLoginHint: 'Dev mode: sign in as root or admin / password admin',
     wanAccessHint:
       'This page was opened using the WAN address. If your PC is on the same LAN as the router, sign in via the LAN address instead; otherwise login requests often never reach the admin API.',
     lanLoginLink: 'Open LAN sign-in page',
