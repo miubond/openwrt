@@ -44,6 +44,12 @@ def factory_image(native, inspection, commit):
     if (span > PRODUCTION_MAX_BYTES or overlay < ROOTFS_DATA_BUDGET_BYTES or
             overlay != inspection.get("overlay_bytes") or span != inspection.get("flash_span_bytes")):
         raise ValueError("MP716 Flash span or Overlay does not match the production size gate")
+    # The stock updater may write the whole upload, including padding and metadata.
+    # Count every erase block that the candidate could touch under that assumption.
+    full_write_erase_span = (len(native) + ERASE_BLOCK_BYTES - 1) // ERASE_BLOCK_BYTES * ERASE_BLOCK_BYTES
+    unwritten_tail = FIRMWARE_PARTITION_BYTES - full_write_erase_span
+    if unwritten_tail < ROOTFS_DATA_BUDGET_BYTES:
+        raise ValueError("Complete stock image leaves less than the required 1 MiB after erase-block alignment")
     if struct.unpack_from(">II", body, 16) != (0x80000000, 0x80000000):
         raise ValueError("Unexpected MP716 uImage load or entry address")
 
@@ -72,8 +78,12 @@ def factory_image(native, inspection, commit):
         "uimage_name": result.uimage_name,
         "flash_span_bytes": span,
         "overlay_bytes": overlay,
+        "full_write_erase_span_bytes": full_write_erase_span,
+        "unwritten_tail_after_full_image_bytes": unwritten_tail,
         "offline_validation": "PASS",
         "hardware_acceptance": "UNVERIFIED",
+        "vendor_web_upload_tested": False,
+        "appended_signature_tested": False,
         "production_flash_allowed": False,
     }
 

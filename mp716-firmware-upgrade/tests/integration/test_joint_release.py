@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from packer.image_format import FWTOOL_TRAILER, ImageError, split_sysupgrade_metadata
-from packer.size_budget import ERASE_BLOCK_BYTES, FIRMWARE_PARTITION_BYTES
+from packer.size_budget import ERASE_BLOCK_BYTES, FIRMWARE_PARTITION_BYTES, ROOTFS_DATA_BUDGET_BYTES
 from tests.support.images import uimage_payload
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,9 +55,9 @@ class JointReleaseTests(unittest.TestCase):
         inspection = {"firmware_source_commit": commit, "flash_span_bytes": span,
                       "overlay_bytes": FIRMWARE_PARTITION_BYTES - ERASE_BLOCK_BYTES}
 
-        def native_image(metadata):
+        def native_image(metadata, extra_padding=0):
             record = bytes(8) + json.dumps(metadata).encode("ascii")
-            unsigned = body + record
+            unsigned = body + b"\xff" * extra_padding + record
             return unsigned + FWTOOL_TRAILER.pack(b"FWx0", zlib.crc32(unsigned) ^ 0xFFFFFFFF,
                                                  1, bytes(3), len(record) + FWTOOL_TRAILER.size)
 
@@ -71,6 +71,8 @@ class JointReleaseTests(unittest.TestCase):
         self.assertEqual(record, split_sysupgrade_metadata(native)[1])
         self.assertEqual(actual_metadata, metadata)
         self.assertEqual(report["hardware_acceptance"], "UNVERIFIED")
+        self.assertFalse(report["vendor_web_upload_tested"])
+        self.assertFalse(report["appended_signature_tested"])
         self.assertFalse(report["production_flash_allowed"])
 
         with self.assertRaisesRegex(ValueError, "build commit"):
@@ -88,6 +90,18 @@ class JointReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "native MP716"):
             stage.factory_image(wrong_board,
                                 {**inspection, "image_sha256": hashlib.sha256(wrong_board).hexdigest()}, commit)
+
+        limit = FIRMWARE_PARTITION_BYTES - ROOTFS_DATA_BUDGET_BYTES
+        boundary = native_image(metadata, limit - len(native))
+        _, boundary_report = stage.factory_image(
+            boundary, {**inspection, "image_sha256": hashlib.sha256(boundary).hexdigest()}, commit)
+        self.assertEqual(boundary_report["overlay_bytes"], FIRMWARE_PARTITION_BYTES - ERASE_BLOCK_BYTES)
+        self.assertEqual(boundary_report["full_write_erase_span_bytes"], limit)
+        self.assertEqual(boundary_report["unwritten_tail_after_full_image_bytes"], ROOTFS_DATA_BUDGET_BYTES)
+        oversized = native_image(metadata, limit - len(native) + 1)
+        with self.assertRaisesRegex(ValueError, "Complete stock image leaves less"):
+            stage.factory_image(
+                oversized, {**inspection, "image_sha256": hashlib.sha256(oversized).hexdigest()}, commit)
 
     def test_contract_and_extra_web_files_fail_closed(self):
         gate = script("check-web-release")
