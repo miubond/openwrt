@@ -182,6 +182,7 @@ def stage(
     for source, destination, mode in (
         ("99-mp716-stock-014", root / "etc/uci-defaults/98-mp716-014-migration", 0o755),
         ("stock-014-migration.uc", gateway.with_name("stock-014-migration.uc"), 0o644),
+        ("stock-014-web.uc", gateway.with_name("stock-014-web.uc"), 0o644),
     ):
         destination.write_bytes((migration / source).read_bytes().replace(b"\r\n", b"\n"))
         destination.chmod(mode)

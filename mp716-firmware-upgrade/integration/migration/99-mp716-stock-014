@@ -3,13 +3,28 @@
 . /lib/functions/system.sh
 [ "$(board_name)" = yunxm,mp716 ] || exit 0
 directory=/etc/mp716-migration
-[ -e "$directory/migration.json" ] || exit 0
 umask 077
+stock="$directory/stock-014"
+stock_state=''
+if [ -d "$stock" ]; then
+	[ ! -L "$directory" ] && [ ! -L "$stock" ] && [ ! -L "$stock/uci" ] && [ ! -L "$stock/shadow" ] || exit 1
+	[ -d "$stock/uci" ] && [ -f "$stock/shadow" ] || exit 1
+	stock_state="$(mktemp -d /tmp/mp716-stock-uci.XXXXXX)" || exit 1
+else
+	[ -f "$directory/migration.json" ] || exit 0
+fi
+temporary=''
+trap 'rm -f "$temporary"; [ -z "$stock_state" ] || rmdir "$stock_state" 2>/dev/null' EXIT
 temporary="$(mktemp /etc/.mp716-shadow.XXXXXX)" || exit 1
-trap 'rm -f "$temporary"' EXIT
-if ! /usr/bin/ucode -s /usr/share/mp716/stock-014-migration.uc "$temporary" >/dev/null 2>&1; then
+# Use -S (strict). Lowercase -s is a compile-strip flag and is not a run mode.
+if ! /usr/bin/ucode -S /usr/share/mp716/stock-014-migration.uc "$temporary" "$stock_state" >/dev/null 2>&1; then
 	echo 'MP716: could not apply stock configuration migration' >&2
 	exit 1
 fi
-rm -f "$directory/migration.json" "$directory/root-password.hash" || exit 1
+if [ -n "$stock_state" ]; then
+	rm -f "$stock"/uci/* "$stock/shadow" || exit 1
+	rmdir "$stock/uci" "$stock" || exit 1
+else
+	rm -f "$directory/migration.json" "$directory/root-password.hash" || exit 1
+fi
 rmdir "$directory" 2>/dev/null || :

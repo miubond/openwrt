@@ -4,6 +4,7 @@
 [ "$(board_name)" = yunxm,mp716 ] || exit 0
 # The stock migration owns the restored radio state, including disabled flags.
 [ ! -e /etc/mp716-migration/migration.json ] || exit 0
+[ ! -d /etc/mp716-migration/stock-014 ] || exit 0
 # An uninitialized device accepts password setup from the wired LAN only.
 [ -n "$(awk -F: '$1=="root" { print $2; exit }' /etc/shadow)" ] || exit 0
 for sec in radio0 default_radio0; do

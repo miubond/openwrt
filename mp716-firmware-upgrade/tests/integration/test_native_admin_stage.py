@@ -98,6 +98,7 @@ class NativeAdminStageTests(unittest.TestCase):
         self.assertLess(scripts.index('97-mp716-wireless-defaults'), scripts.index(migration))
         self.assertLess(scripts.index(migration), scripts.index('98-mp716-admin'))
         self.assertTrue((self.root / 'usr/share/mp716/stock-014-migration.uc').is_file())
+        self.assertTrue((self.root / 'usr/share/mp716/stock-014-web.uc').is_file())
         self.assertFalse((self.root / 'etc/mp716-migration').exists())
         self.assertNotIn('mp716-migration/', (self.root / 'lib/upgrade/mp716-config.allow').read_text())
 

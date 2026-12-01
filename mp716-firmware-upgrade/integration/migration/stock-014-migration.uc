@@ -2,8 +2,10 @@
 
 import { readfile, writefile, stat, chmod, rename } from 'fs';
 import { cursor } from 'uci';
+import { stock_web_plan } from '/usr/share/mp716/stock-014-web.uc';
 
 const directory = '/etc/mp716-migration/';
+const stock_directory = directory + 'stock-014/';
 const fields = [
 	/^network\.lan\.(ipaddr|device|macaddr)$/,
 	/^network\.wan\.(device|proto|macaddr|hostname|mtu|peerdns|dns|metric)$/,
@@ -98,37 +100,58 @@ function validate_plan(doc) {
 	return entries;
 }
 
+function root_record(shadow) {
+	if (!shadow || length(shadow) > 65536)
+		die('invalid shadow input');
+	const lines = split(shadow, '\n');
+	let record = null;
+	for (let i = 0; i < length(lines); i++) {
+		let parts = split(lines[i], ':');
+		if (parts[0] == 'root') {
+			if (record || length(parts) != 9)
+				die('invalid or duplicate root shadow record');
+			record = { lines, line: i, parts };
+		}
+	}
+	if (!record)
+		die('missing root shadow record');
+	return record;
+}
+
 function migrate_shadow(shadow, hash) {
 	if (!hash || !(match(hash, /^\$1\$[a-zA-Z0-9./]{1,8}\$[a-zA-Z0-9./]{22}$/) ||
 		       match(hash, /^\$5\$(rounds=[0-9]{4,9}\$)?[a-zA-Z0-9./]{1,16}\$[a-zA-Z0-9./]{43}$/) ||
 		       match(hash, /^\$6\$(rounds=[0-9]{4,9}\$)?[a-zA-Z0-9./]{1,16}\$[a-zA-Z0-9./]{86}$/)))
 		die('invalid password hash');
-	const lines = split(shadow, '\n');
-	let count = 0;
-	for (let i = 0; i < length(lines); i++) {
-		let parts = split(lines[i], ':');
-		if (parts[0] == 'root') {
-			if (length(parts) != 9)
-				die('invalid root shadow record');
-			count++;
-			parts[1] = hash;
-			lines[i] = join(':', parts);
-		}
-	}
-	if (count != 1)
-		die('missing or duplicate root shadow record');
-	return join('\n', lines);
+	const record = root_record(shadow);
+	record.parts[1] = hash;
+	record.lines[record.line] = join(':', record.parts);
+	return join('\n', record.lines);
 }
 
-function apply_migration(shadow_tmp) {
-	let input = readfile(directory + 'migration.json', 65537);
-	let hash = readfile(directory + 'root-password.hash', 257);
-	let shadow = readfile('/etc/shadow', 65537);
-	if (!input || length(input) > 65536 || !hash || length(hash) > 256 ||
-	    !shadow || length(shadow) > 65536)
-		die('invalid migration inputs');
-	const entries = validate_plan(json(input));
-	const migrated_shadow = migrate_shadow(shadow, replace(hash, /\n$/, ''));
+function apply_migration(shadow_tmp, stock_state) {
+	let plan, hash;
+	if (stock_state) {
+		// Only the preinit-filtered data directory is visible to this UCI cursor.
+		const source = cursor(stock_directory + 'uci', stock_state);
+		const packages = ['network', 'wireless', 'dhcp', 'system', 'upnpd', 'huayi_firewall',
+			'ddns', 'ppl2tp', 'pptpd', 'xl2tpd', 'openvpn', 'huayi_qos'];
+		for (let i = 0; i < length(packages); i++)
+			if ((i < 6 || stat(stock_directory + 'uci/' + packages[i])) && !source.load(packages[i]))
+				die('invalid quarantined stock UCI package');
+		plan = stock_web_plan(source);
+		hash = root_record(readfile(stock_directory + 'shadow', 65537)).parts[1];
+	}
+	else {
+		let input = readfile(directory + 'migration.json', 65537);
+		hash = readfile(directory + 'root-password.hash', 257);
+		if (!input || length(input) > 65536 || !hash || length(hash) > 256)
+			die('invalid migration inputs');
+		plan = json(input);
+		hash = replace(hash, /\n$/, '');
+	}
+	const entries = validate_plan(plan);
+	const migrated_shadow = migrate_shadow(readfile('/etc/shadow', 65537), hash);
 	let c = cursor();
 	if (c.get('network', 'lan', 'device') != 'br-lan' ||
 	    c.get('network', 'wan', 'device') != 'eth0.2' ||
@@ -166,4 +189,4 @@ function apply_migration(shadow_tmp) {
 		die('could not install root credentials');
 }
 
-apply_migration(ARGV[0]);
+apply_migration(ARGV[0], ARGV[1]);

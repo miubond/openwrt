@@ -49,7 +49,7 @@ for entry in "${entrypoints[@]}"; do
 	test -s "$root/mp716-ci/output/$entry.ucb"
 done
 install -d -m 1777 "$root/tmp"
-for test in auth-bootstrap firmware-job; do
+for test in auth-bootstrap firmware-job stock-014-web; do
 	install -m 644 "$project/integration/ram-web/tests/$test.uc" "$root/mp716-ci/$test-test.uc"
 	sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
 		"/mp716-ci/$test-test.uc"

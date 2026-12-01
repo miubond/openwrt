@@ -327,3 +327,84 @@ class SysupgradeAdapterTests(unittest.TestCase):
                     with tarfile.open(path) as filtered:
                         self.assertEqual(set(filtered.getnames()), set(keys))
                         self.assertTrue(all(m.isfile() and m.mode == 0o600 for m in filtered))
+
+    def test_stock_web_backup_stages_only_allowed_private_data(self) -> None:
+        script = self.root / "stock-web-preinit-filter.sh"
+        hook = PREINIT.read_text(encoding="utf-8").replace("/lib/upgrade/mp716-config.allow", posix(self.allowlist))
+        script.write_bytes(("boot_hook_add() { :; }\n" + hook + '\nmp716_filter_backup "$1" "$2"\n').encode())
+
+        source = {
+            "etc/config/network": b"network data",
+            "etc/config/wireless": b"wireless data",
+            "etc/config/dhcp": b"dhcp data",
+            "etc/config/system": b"system data",
+            "etc/config/upnpd": b"upnpd data",
+            "etc/config/huayi_firewall": b"stock marker and policy",
+            "etc/shadow": b"shadow data",
+            "etc/config/huayi_qos": b"",
+        }
+        archive_members = source | {
+            "etc/config/unsupported": b"unlisted data",
+            "etc/uci-defaults/98-mp716-014-migration": b"untrusted code",
+            "root/.ssh/authorized_keys": b"untrusted keys",
+        }
+        expected = {
+            "etc/mp716-migration/stock-014/" + ("uci/" + name.rsplit("/", 1)[1] if name.startswith("etc/config/") else "shadow"): body
+            for name, body in source.items()
+        }
+        for mode, flag in (("w", ""), ("w:gz", "z")):
+            with self.subTest(mode=mode):
+                path = self.root / "stock-original.tar"
+                with tarfile.open(path, mode) as tar:
+                    for i, (name, body) in enumerate(archive_members.items()):
+                        member = tarfile.TarInfo(("./" if i % 2 else "") + name)
+                        member.size = len(body)
+                        member.mode = 0o777
+                        tar.addfile(member, io.BytesIO(body))
+                result = subprocess.run([self.shell, posix(script), posix(path), flag], capture_output=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with tarfile.open(path) as filtered:
+                    self.assertEqual(set(filtered.getnames()), set(expected))
+                    for member in filtered:
+                        self.assertTrue(member.isfile())
+                        self.assertEqual(member.mode, 0o600)
+                        self.assertEqual(filtered.extractfile(member).read(), expected[member.name])
+
+    def test_stock_web_backup_refuses_untrusted_or_oversized_inputs(self) -> None:
+        script = self.root / "stock-web-reject-filter.sh"
+        hook = PREINIT.read_text(encoding="utf-8").replace("/lib/upgrade/mp716-config.allow", posix(self.allowlist))
+        script.write_bytes(("boot_hook_add() { :; }\n" + hook + '\nmp716_filter_backup "$1" z\n').encode())
+        marker = "etc/config/huayi_firewall"
+        required = ("etc/config/network", "etc/config/wireless", "etc/config/dhcp", "etc/config/system",
+                    "etc/config/upnpd", marker, "etc/shadow")
+        for case in ("symlink", "hardlink", "directory", "missing", "duplicate", "mixed", "oversized", "total"):
+            with self.subTest(case=case):
+                path = self.root / (case + "-stock.tar.gz")
+                names = list(required)
+                if case == "missing":
+                    names.remove("etc/shadow")
+                elif case == "duplicate":
+                    names.append("./" + marker)
+                elif case == "mixed":
+                    names.extend(("etc/mp716-migration/migration.json", "etc/mp716-migration/root-password.hash"))
+                with tarfile.open(path, "w:gz") as tar:
+                    for index, name in enumerate(names):
+                        member = tarfile.TarInfo(name)
+                        if case in ("symlink", "hardlink", "directory") and name == marker:
+                            member.type = {"symlink": tarfile.SYMTYPE, "hardlink": tarfile.LNKTYPE,
+                                           "directory": tarfile.DIRTYPE}[case]
+                            if case != "directory":
+                                member.linkname = "etc/config/network"
+                            tar.addfile(member)
+                            continue
+                        size = 1
+                        if case == "oversized" and name == marker:
+                            size = 65537
+                        elif case == "total" and index < 5:
+                            size = 65536
+                        member.size = size
+                        tar.addfile(member, io.BytesIO(b"x" * size))
+                original = path.read_bytes()
+                result = subprocess.run([self.shell, posix(script), posix(path)], capture_output=True, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(path.read_bytes(), original)
