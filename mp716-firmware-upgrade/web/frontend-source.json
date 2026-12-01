@@ -6,7 +6,7 @@
     "firmware/scripts/stage-web-overlay.mjs": "e5b3788988deafdc34a2819661635df5ee83b7e84db47fd8d147a73c76fecc57",
     "firmware/scripts/verify-production-bundle.mjs": "e011e3e3a3a62267dc134862bb22ecef26d7b1c0edf33a12d888b4e51e4291b7",
     "index.html": "7d59d1acd17357bd36544f4e225e3dd85eff709dcf716e2e62a43f1e5d62ebfe",
-    "native-web-contract.json": "73cd24cbb13e58b1ac32aad8aaacc2dd6ecb89a994da13ab251fa519630d5b8b",
+    "native-web-contract.json": "5c43466720bd5b5a625e3e0a740e21ae8c7d6ddb9c42e3669b04cea682c93b88",
     "package-lock.json": "135357dfd939b91838db3481a2c094fc736c5f1e4a6608b2495554920ba6a7b4",
     "package.json": "2d6bca58c739253fe7f2da527337f11a2307c685b841c7914eb1a932e668991f",
     "packages/mp716-rpc/files/usr/libexec/rpcd/mp716": "3c09211839d56fbaa38b630ad265cb0281fb79284e8bdb1e9b320ce81a153a00",
@@ -186,8 +186,8 @@
     "vite.config.ts": "393a4ce70b0bd62c13969ee39c50fac67bec1ab93c103832cb81c574c84182f9"
   },
   "generated": true,
-  "source_commit": "77a8ccb7e65efb6fc6dba04a5d8076c1bb3306c5",
+  "source_commit": "b88dcf2db8f56e87b99d39b0cf6f0f0d1d834afe",
   "source_dirty": false,
   "source_project": "openwrt_system",
-  "source_tree_sha256": "35f74b3faa25705d7e3c5d43f48cc8fe35fe3335860d9efee13f36d8750041d2"
+  "source_tree_sha256": "38807678f30909c9524e0aac2f63dc085fb8b38e377b77819dea11589c992fc6"
 }
