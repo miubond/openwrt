@@ -10,7 +10,7 @@ const ACTION_FILE = ADMIN_RUNTIME + '/system-action';
 const RESET_MARKER = '/etc/mp716-admin/factory-reset-marker';
 
 /**
- * 在 CGI 里用 `(...) &` 起的后台任务会随 CGI 退出被 SIGHUP/进程组清理杀掉；
+ * 在 CGI 里用 (...) & 起的后台任务会随 CGI 退出被 SIGHUP/进程组清理杀掉；
  * 必须用 start-stop-daemon -b（setsid + 脱离）托管延时动作。
  */
 function detached(name, body) {
@@ -46,7 +46,7 @@ function start_system_action(reset) {
 	let fail = "printf '%s\\n' '" + id + " failed' > '" + ACTION_FILE + "'\n";
 	let script = 'sync\nsleep 3\n';
 	if (reset)
-		script += 'if ! /sbin/firstboot -y; then\n' + fail + 'exit 1\nfi\n';
+		script += 'if ! /bin/sh /usr/share/mp716/cloud-factory-reset.sh; then\n' + fail + 'exit 1\nfi\n';
 	script += 'if ! /sbin/reboot; then\n' + fail + 'exit 1\nfi\n';
 	if (!detached('system-action', script)) {
 		unlink(ACTION_FILE);

@@ -18,7 +18,7 @@
     "src/api/adapters/mock-adapter.prod-stub.ts": "ad389b9e33b01828af32e4759329b83c8ffa8eb01bbdba5d65653212819d8353",
     "src/api/adapters/mock-adapter.ts": "66f7192a23451e08cd8ba4b6a3b635947a574d25af56aafb4f04cbbe0ab05528",
     "src/api/adapters/mock-state.ts": "828c57ac266d2f1648fb97e84303275ada5a1f6752aa352b21b31509170be104",
-    "src/api/contract-manifest.ts": "be9e8d2a11d56f54a9e5cdab4e3c41c54d3128371fb98f6a26a3ab82f064712b",
+    "src/api/contract-manifest.ts": "ed7da1c117e7e5ceabc92a2d30bf70697e48b7de5dce3a2549c742953c81b20e",
     "src/api/core-native-values.spec.ts": "dc8f22c1865beda13f2af28fe0469fa89f0da937db4f814b8e88495f372b0a59",
     "src/api/create-native-api.ts": "0bc3d15d09dc3f103359c3927af667e5d580e60eb3fcc46df09d7660bc1360f3",
     "src/api/create-router-api.prod.ts": "8d05f0dfe88c25f0285bb3c1dc1401ad106b2de15e226e05d1cb0688b4325afe",
@@ -75,9 +75,9 @@
     "src/composables/useSettingsSave.ts": "9932dbfe16f0a2638b7904df955c5c819d17e5fe6757fdb9cf08f50b7d585cd4",
     "src/constants/time-zones.ts": "71b84670c6032cc647e9ae535a3c43bc86a09781a042ad58464d94b94ca13ab2",
     "src/i18n/index.ts": "d5587953041c960837ba5af84e981f6ff24a28b407b804044f333d42e81a05bd",
-    "src/i18n/locales/en.ts": "e4344fc239c0d0fb4dd9dda78d41baefde599e2c37f872eb8a4b7bfcc46a6025",
-    "src/i18n/locales/zh-CN.ts": "9e48f48810178771daf202cb6b7829b48bb003ef9279d9c724e5059362fd86ea",
-    "src/i18n/locales/zh-TW.ts": "54b97e138802b70edd3a55694fb20c93960be420f65c979faf219b86616f521a",
+    "src/i18n/locales/en.ts": "988bf7a3e4f83f0e8760f152f798106e0df449b6e39a685649a25ddadd43f8ce",
+    "src/i18n/locales/zh-CN.ts": "7ac5ec0b33ab08acfb46c9198f19db23be15c30e7b9703e7082a581f8d5b4bf8",
+    "src/i18n/locales/zh-TW.ts": "fffb9e4b2d547983896bb067e160069a7e3a0fd887fadfbd72ec751ea538de6a",
     "src/i18n/t-global.ts": "fc87fb2a7c16673efe590cbdfa11311e6bb36762c27d6cc712619f2bb53d0f4f",
     "src/layouts/AppLayout.vue": "749face6fb5cf16d33d0e6df184f5a121c74dd4bf73d426f3bdc942aec254b30",
     "src/main.ts": "8e1817543c086dead4eeed74345d1b1298adfd7ceff857154476cca61797bbd5",
@@ -112,8 +112,8 @@
     "src/pages/advanced/VpnStatusPage.vue": "4fed8bc05460d64b3d7e11bbec7a472e7eaf055f5f0b3bec5d27b8b638e97bdf",
     "src/pages/advanced/VpnUsersPage.spec.ts": "2546bf394eb5de0c1549cafe79436e03d777d96928c5551617bfce61c1c60cf7",
     "src/pages/advanced/VpnUsersPage.vue": "3dcf01b73c7bd24e344f027904cbc44c319f026548dbcf38d13ea0fdf9d51cf9",
-    "src/pages/advanced/WireGuardClientPage.vue": "d346b5a57bfe3541b4d3909c907215024f6118ee60f4ae6a8bd6e1a01561bd77",
-    "src/pages/advanced/WireGuardPages.spec.ts": "f670d75473b18b28f85aaaf0c5026812fe98de13b549a7d79c71fbeabed78f82",
+    "src/pages/advanced/WireGuardClientPage.vue": "4bc08a19f0f54e19bb8066a12a6c1b384772da53d2de1a02d615ef7a68453d68",
+    "src/pages/advanced/WireGuardPages.spec.ts": "d989c4258cdf980abaeb176d6f68d85aafbb0aeea18ca9a39653abe3af32613c",
     "src/pages/advanced/wireguard.spec.ts": "12f2ed6b7f9b6fb89476bb0003fbcd7aab6b5c93179e4095309d1eda46b5bc53",
     "src/pages/advanced/wireguard.ts": "0f48a535228865b0b78fdfa9d4ce07e1d92ebbdba1efd719c3659cbc47f77cbb",
     "src/pages/devices/AccessControlPage.vue": "146c773bd5547e8e30b0300b640a8e9d9becb72f45a7e1e1f6f8009cf1e1628a",
@@ -185,8 +185,8 @@
     "vite.config.ts": "393a4ce70b0bd62c13969ee39c50fac67bec1ab93c103832cb81c574c84182f9"
   },
   "generated": true,
-  "source_commit": "0cf2ef69b4d0d8f88a81645d9e523ca842f29235",
+  "source_commit": "f647575b07885fab7ee913823401b21169a0a20a",
   "source_dirty": false,
   "source_project": "openwrt_system",
-  "source_tree_sha256": "7dbc698f81440d855ea2cd5ac0d61beb28d452c266632e155c5dafbdb2ab326b"
+  "source_tree_sha256": "64bbf34f7d767076413edd37883091d05b88dfbb9785ac4737a8f6e59cbd68b0"
 }

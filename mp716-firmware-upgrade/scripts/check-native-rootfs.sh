@@ -5,8 +5,9 @@
 native_entries=(usr/sbin/uhttpd sbin/rpcd usr/bin/ucode usr/bin/jsonfilter
 	usr/lib/ucode/fs.so usr/lib/ucode/ubus.so usr/lib/ucode/uci.so
 	www/index.html www/mp716/index.html www/cgi-bin/mp716
-	etc/init.d/mp716-admin etc/init.d/mp716-vpn etc/init.d/mp716-timefix
+	etc/init.d/mp716-admin etc/init.d/mp716-vpn etc/init.d/mp716-timefix etc/init.d/mp716-cloud-report
 	etc/rc.d/S18mp716-admin etc/rc.d/S59mp716-vpn etc/rc.d/S99mp716-timefix
+	etc/config/mp716_cloud etc/uci-defaults/99-mp716-cloud-report
 	etc/config/dropbear etc/init.d/dropbear etc/rc.d/S19dropbear usr/sbin/dropbear
 	etc/uci-defaults/95-mp716-ssh-lan
 	etc/uci-defaults/98-mp716-014-migration usr/share/mp716/stock-014-migration.uc usr/share/mp716/stock-014-web.uc
@@ -18,6 +19,8 @@ native_entries=(usr/sbin/uhttpd sbin/rpcd usr/bin/ucode usr/bin/jsonfilter
 	lib/preinit/79_mp716_upgrade_config usr/share/rpcd/acl.d/mp716.json
 	usr/sbin/mp716-package-verify usr/sbin/mp716-upgraded usr/sbin/mp716-dhcp-discover
 	usr/sbin/mp716-sysupgrade etc/init.d/mp716-sysupgrade etc/rc.d/S95mp716-sysupgrade
+	usr/sbin/mp716-cloud-agent usr/bin/resolveip etc/init.d/sqm
+	etc/rc.button/reset
 	etc/board.d/03_mp716_ram_web
 	usr/sbin/pppd usr/sbin/pptpd usr/sbin/pptpctrl usr/sbin/xl2tpd usr/sbin/xl2tpd-control
 	usr/sbin/openvpn usr/lib/ipsec/starter usr/lib/ipsec/charon usr/lib/ipsec/stroke
@@ -26,11 +29,14 @@ native_entries=(usr/sbin/uhttpd sbin/rpcd usr/bin/ucode usr/bin/jsonfilter
 for module in httpd admin admin-state admin-tick apply-task network-values system-values dispatch capabilities \
 	system-admin system-apply diagnostics firewall-admin network-services network-routes network-qos \
 	physical-ports vpn vpn-config vpn-runtime vpn-render vpn-hook vpn-services vpn-health wireguard wg-health \
-	firmware-job firmware-verify-task firmware-boot-confirm upgrade-policy auth-bootstrap; do
+	wg-reconnect firmware-job firmware-verify-task firmware-boot-confirm upgrade-policy auth-bootstrap \
+	cloud-report-lib cloud-report; do
 	native_entries+=("usr/share/mp716/$module.uc")
 done
-native_entries+=(usr/share/mp716/native-routes.json)
-for hook in diagnostic-worker vpn-ppp-up vpn-ppp-down vpn-openvpn-up vpn-openvpn-down timefix; do
+native_entries+=(usr/share/mp716/native-routes.json
+	etc/hotplug.d/net/40-mp716-uplink etc/uci-defaults/99-mp716-uplink-defaults)
+for hook in diagnostic-worker vpn-ppp-up vpn-ppp-down vpn-openvpn-up vpn-openvpn-down timefix \
+	cloud-report-io cloud-report-loop cloud-factory-reset mp716-uplink; do
 	native_entries+=("usr/share/mp716/$hook.sh")
 done
 native_patterns=()

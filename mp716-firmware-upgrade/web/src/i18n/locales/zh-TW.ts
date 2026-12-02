@@ -864,6 +864,7 @@ export default {
       '金鑰路徑為 "/path/to/"，請將設定檔中的認證路徑與金鑰路徑保持一致。',
   },
   wg: {
+    cloudManagedHint: '此頁面顯示 VPN 的啟用狀態與連線狀態。',
     statusTitle: '執行狀態',
     clientTitle: '智能加速設定',
     serverTitle: 'WireGuard伺服器設定',

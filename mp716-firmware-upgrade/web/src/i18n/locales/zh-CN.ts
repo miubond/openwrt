@@ -867,6 +867,7 @@ export default {
       '密钥路径为 "/path/to/"，请将配置文件中的认证路径与密钥路径保持一致。',
   },
   wg: {
+    cloudManagedHint: '此页面显示 VPN 的启用状态与连接状态。',
     statusTitle: '运行状态',
     clientTitle: '智能加速设置',
     serverTitle: 'WireGuard服务器设置',

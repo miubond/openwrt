@@ -13,7 +13,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 TARGET = "ramips/mt76x8/yunxm_mp716"
 MANIFEST = "imagebuilder-manifest.json"
 COMPILED_INPUTS = (
-    "device", "shared", "openwrt-overlay", "integration/openwrt-package",
+    "device", "agent", "shared", "openwrt-overlay", "integration/openwrt-package",
     "integration/ram-web/dhcp-discover.c", "scripts/prepare-native-services.py",
     "scripts/build-openwrt-test.sh", "config/openwrt.commit", "config/openwrt.version",
 )

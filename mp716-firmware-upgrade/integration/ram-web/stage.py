@@ -102,12 +102,21 @@ def stage(
     for name in ("mp716-ucode-compile.sh", "build-meta.uc", "admin.uc", "admin-state.uc", "admin-tick.uc", "apply-task.uc", "network-values.uc", "system-values.uc", "physical-ports.uc", "perf-diag.uc", "dispatch.uc", "capabilities.uc", "native-routes.json", "auth-bootstrap.uc",
                  "system-admin.uc", "system-apply.uc", "diagnostics.uc", "diagnostic-worker.sh",
                  "firewall-admin.uc", "network-services.uc", "network-routes.uc", "network-qos.uc", "port-links.sh",
-                 "vpn.uc", "vpn-config.uc", "vpn-runtime.uc", "vpn-render.uc", "vpn-hook.uc", "vpn-services.uc", "vpn-health.uc", "wireguard.uc", "wg-health.uc",
-                 "vpn-ppp-up.sh", "vpn-ppp-down.sh", "vpn-openvpn-up.sh", "vpn-openvpn-down.sh", "timefix.sh",
+                 "vpn.uc", "vpn-config.uc", "vpn-runtime.uc", "vpn-render.uc", "vpn-hook.uc", "vpn-services.uc", "vpn-health.uc", "wireguard.uc", "wg-health.uc", "wg-reconnect.uc",
+                 "vpn-ppp-up.sh", "vpn-ppp-down.sh", "vpn-openvpn-up.sh", "vpn-openvpn-down.sh", "timefix.sh", "mp716-uplink.sh",
                  "firmware-job.uc", "firmware-verify-task.uc", "firmware-boot-confirm.uc", "upgrade-policy.uc",
-                 "mp716-open-production-gate.sh"):
+                 "mp716-open-production-gate.sh",
+                 "cloud-report-lib.uc", "cloud-report.uc", "cloud-report-io.sh", "cloud-report-loop.sh", "cloud-factory-reset.sh"):
         shutil.copyfile(Path(__file__).with_name(name), gateway.with_name(name))
         gateway.with_name(name).chmod(0o755 if name.endswith(".sh") else 0o644)
+    hotplug_net = root / "etc/hotplug.d/net/40-mp716-uplink"
+    hotplug_net.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(__file__).with_name("40-mp716-uplink"), hotplug_net)
+    hotplug_net.chmod(0o755)
+    uplink_defaults = root / "etc/uci-defaults/99-mp716-uplink-defaults"
+    uplink_defaults.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(__file__).with_name("99-mp716-uplink-defaults"), uplink_defaults)
+    uplink_defaults.chmod(0o755)
     policy_default = (
         Path(__file__).resolve().parents[1]
         / "openwrt-package"
@@ -134,6 +143,30 @@ def stage(
     timefix_init = root / "etc/init.d/mp716-timefix"
     shutil.copyfile(Path(__file__).with_name("mp716-timefix.init"), timefix_init)
     timefix_init.chmod(0o755)
+    cloud_init = root / "etc/init.d/mp716-cloud-report"
+    shutil.copyfile(Path(__file__).with_name("mp716-cloud-report.init"), cloud_init)
+    cloud_init.chmod(0o755)
+    cloud_cfg = root / "etc/config/mp716_cloud"
+    cloud_cfg.parent.mkdir(parents=True, exist_ok=True)
+    cloud_cfg.write_text(
+        "config main 'main'\n"
+        "\toption enabled '0'\n"
+        "\toption server 'vpn.x.cloudlink.hk'\n"
+        "\toption port '9527'\n"
+        "\toption http_port '80'\n"
+        "\toption allow_http_fallback '0'\n"
+        "\toption secret ''\n"
+        "\toption imei ''\n"
+        "\toption http_path '/api/v1/router/report'\n",
+        encoding="ascii",
+    )
+    cloud_cfg.chmod(0o600)
+    cloud_state = root / "etc/mp716-cloud"
+    cloud_state.mkdir(parents=True, exist_ok=True)
+    reset_button = root / "etc/rc.button/reset"
+    reset_button.parent.mkdir(parents=True, exist_ok=True)
+    reset_button.write_bytes(Path(__file__).with_name("cloud-reset-button").read_bytes().replace(b"\r\n", b"\n"))
+    reset_button.chmod(0o755)
     keep = root / "lib/upgrade/keep.d/mp716-admin"
     keep.parent.mkdir(parents=True, exist_ok=True)
     allowlist = Path(__file__).with_name("mp716-config.allow")
@@ -188,11 +221,23 @@ def stage(
         destination.chmod(mode)
     defaults = root / "etc/uci-defaults/98-mp716-admin"
     defaults.parent.mkdir(parents=True, exist_ok=True)
-    defaults.write_text("#!/bin/sh\n/etc/init.d/mp716-admin enable\n/etc/init.d/mp716-vpn enable\n/etc/init.d/mp716-timefix enable\n/etc/init.d/mp716-admin start\n/etc/init.d/mp716-vpn start\n/etc/init.d/mp716-timefix start\n", encoding="ascii")
+    defaults.write_text(
+        "#!/bin/sh\n"
+        "/etc/init.d/mp716-admin enable\n"
+        "/etc/init.d/mp716-vpn enable\n"
+        "/etc/init.d/mp716-timefix enable\n"
+        "/etc/init.d/mp716-admin start\n"
+        "/etc/init.d/mp716-vpn start\n"
+        "/etc/init.d/mp716-timefix start\n",
+        encoding="ascii",
+    )
     defaults.chmod(0o755)
     sqm_defaults = root / "etc/uci-defaults/99-mp716-sqm-defaults"
     shutil.copyfile(Path(__file__).with_name("99-mp716-sqm-defaults"), sqm_defaults)
     sqm_defaults.chmod(0o755)
+    cloud_defaults = root / "etc/uci-defaults/99-mp716-cloud-report"
+    shutil.copyfile(Path(__file__).with_name("99-mp716-cloud-report"), cloud_defaults)
+    cloud_defaults.chmod(0o755)
     version = Path(__file__).resolve().parents[2].joinpath("config/firmware.version").read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise SystemExit("Invalid firmware build version")

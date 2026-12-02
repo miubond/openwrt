@@ -1,0 +1,20 @@
+#!/bin/sh
+# Seed disabled cloud reporting defaults.
+[ -f /etc/config/mp716_cloud ] || {
+	mkdir -p /etc/config
+	cat > /etc/config/mp716_cloud <<'EOF'
+config main 'main'
+	option enabled '0'
+	option server 'vpn.x.cloudlink.hk'
+	option port '9527'
+	option http_port '80'
+	option allow_http_fallback '0'
+	option secret ''
+	option imei ''
+	option http_path '/api/v1/router/report'
+EOF
+	chmod 600 /etc/config/mp716_cloud
+}
+mkdir -p /etc/mp716-cloud
+chmod 700 /etc/mp716-cloud
+exit 0

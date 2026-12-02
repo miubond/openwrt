@@ -55,11 +55,24 @@ def git(*args):
     return subprocess.check_output(["git", "-C", str(PROJECT), *args], text=True).strip()
 
 
-def release(inputs, public_path, key, output, *, unified_candidate=False):
+def release(inputs, public_path, key, output, *, unified_candidate=None):
     version = config("firmware.version")
     require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "Invalid firmware version")
     commit = git("rev-parse", "HEAD")
     require(commit == os.environ.get("GITHUB_SHA", commit), "Release checkout commit mismatch")
+    request_path = inputs / "release-request.json"
+    if request_path.exists():
+        request = read_json(request_path)
+        require(isinstance(request, dict) and request.get("firmware_source_commit") == commit
+                and request.get("firmware_version") == version, "Release request does not match the build")
+        requested_format = request.get("format")
+        require(requested_format in ("unified-bin", "legacy-mp716upd"), "Unknown release request format")
+        requested_unified = requested_format == "unified-bin"
+        require(unified_candidate is None or unified_candidate == requested_unified,
+                "Requested signing format conflicts with the build")
+        unified_candidate = requested_unified
+    if unified_candidate is None:
+        unified_candidate = True
     epoch = int(git("show", "-s", "--format=%ct", commit))
     build_time = datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     source = read_json(PROJECT / "web/frontend-source.json")
@@ -142,6 +155,7 @@ def release(inputs, public_path, key, output, *, unified_candidate=False):
                                   (sys_name, "internal_sysupgrade"),
                                   (ram_name, "ram_verification"))
         ]
+        upgrade_artifact = files[0]
         manifest = {
             "product": "MP716", "board": "yunxm,mp716", "hardware_revision": profile["hardware_revision"],
             "firmware_version": version, "firmware_source_commit": commit, "build_time_utc": build_time,
@@ -153,7 +167,8 @@ def release(inputs, public_path, key, output, *, unified_candidate=False):
             "signing_public_key_sha256": hashlib.sha256(public).hexdigest(),
             "flash_span_bytes": flash_span, "overlay_bytes": inspected["overlay_bytes"],
             "offline_signature_verified": True, "hardware_acceptance": "UNVERIFIED",
-            "customer_upgrade_file": package.name, "artifacts": files,
+            "customer_upgrade_file": upgrade_artifact["name"],
+            "customer_upgrade_sha256": upgrade_artifact["sha256"], "artifacts": files,
         }
         if unified_candidate:
             manifest["production_flash_allowed"] = False
@@ -177,7 +192,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("inputs", "public-key", "private-key", "output"):
         parser.add_argument(f"--{name}", required=True, type=Path)
-    parser.add_argument("--unified-candidate", action="store_true", help="prepare the single signed BIN for hardware acceptance")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--unified-candidate", action="store_true", default=None,
+                      help="require the unified BIN format")
+    mode.add_argument("--legacy-mp716upd", dest="unified_candidate", action="store_false",
+                      help="sign a legacy container for existing devices")
     args = parser.parse_args()
     try:
         release(args.inputs.resolve(), args.public_key.resolve(), args.private_key.resolve(), args.output.resolve(),

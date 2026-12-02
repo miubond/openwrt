@@ -5,7 +5,10 @@ etc/config/firewall
 etc/config/ipsec
 etc/config/luci
 etc/config/mp716_system
+etc/config/mp716_cloud
 etc/config/mp716_vpn
+etc/mp716-cloud/state.json
+etc/mp716-cloud/wgclient.conf
 etc/config/network
 etc/config/openvpn
 etc/config/pptpd

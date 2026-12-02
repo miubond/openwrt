@@ -1,0 +1,21 @@
+#!/bin/sh
+# MP716 product reset: retain the cloud policy, tunnel conf and traffic counter.
+case "$ACTION" in
+	pressed)
+		[ -d /overlay/upper ] || return 0
+		return 5
+		;;
+	timeout)
+		[ ! -f /etc/diag.sh ] || { . /etc/diag.sh; set_state failsafe; }
+		;;
+	released)
+		case "$SEEN" in ''|*[!0-9]*) return 0;; esac
+		if [ "$SEEN" -lt 1 ]; then
+			sync
+			/sbin/reboot
+		elif [ "$SEEN" -ge 5 ] && [ -d /overlay/upper ]; then
+			/sbin/start-stop-daemon -S -b -x /bin/sh -- /usr/share/mp716/cloud-factory-reset.sh --reboot
+		fi
+		;;
+esac
+return 0

@@ -11,15 +11,15 @@ on:
   workflow_dispatch:
     inputs:
       production:
-        description: Build both images and sign a production release
+        description: Build images with the production key for one signed dual-entry BIN candidate
         type: boolean
         default: false
       offline_signing:
         description: Build production inputs for signing outside GitHub
         type: boolean
         default: false
-      unified_candidate:
-        description: Prepare one signed BIN for dual-entry hardware acceptance (UNVERIFIED)
+      legacy_mp716upd:
+        description: Build the legacy signed upgrade format for deployed custom firmware
         type: boolean
         default: false
       release_public_key_hex:
@@ -95,13 +95,13 @@ jobs:
         env:
           PRODUCTION: ${{ inputs.production }}
           OFFLINE_SIGNING: ${{ inputs.offline_signing }}
-          UNIFIED_CANDIDATE: ${{ inputs.unified_candidate }}
+          LEGACY_MP716UPD: ${{ inputs.legacy_mp716upd }}
           PUBLIC_KEY_HEX: ${{ vars.MP716_RELEASE_PUBLIC_KEY_HEX }}
           OFFLINE_PUBLIC_KEY_HEX: ${{ inputs.release_public_key_hex }}
         run: |
           set -euo pipefail
-          if [ "$UNIFIED_CANDIDATE" = true ] && [ "$PRODUCTION" != true ]; then
-            echo 'Unified candidates require the production trust profile'
+          if [ "$LEGACY_MP716UPD" = true ] && [ "$PRODUCTION" != true ]; then
+            echo 'The legacy signed release format requires production mode'
             exit 1
           fi
           if [ "$OFFLINE_SIGNING" = true ]; then
@@ -118,6 +118,18 @@ jobs:
             mkdir -p build/production
             python3 -c 'import os, re, pathlib; raw = os.environ["PUBLIC_KEY_HEX"]; assert re.fullmatch(r"[0-9a-fA-F]{64}", raw), "Set MP716_RELEASE_PUBLIC_KEY_HEX"; pathlib.Path("build/production/upgrade.pub").write_bytes(bytes.fromhex(raw))'
             printf 'MP716_PRODUCTION_PUBLIC_KEY=%s/build/production/upgrade.pub\n' "$PWD" >> "$GITHUB_ENV"
+            python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          request = {
+              "format": "legacy-mp716upd" if os.environ["LEGACY_MP716UPD"] == "true" else "unified-bin",
+              "firmware_source_commit": os.environ["GITHUB_SHA"],
+              "firmware_version": Path("config/firmware.version").read_text(encoding="ascii").strip(),
+          }
+          Path("build/release-request.json").write_text(json.dumps(request) + "\n", encoding="utf-8")
+          PY
           fi
 
       - name: Restore shared OpenWrt build cache
@@ -206,6 +218,7 @@ jobs:
           key: ${{ steps.toolchain-cache.outputs.cache-primary-key }}
 
       - name: Stage and verify stock 014 first-install candidate
+        if: ${{ !inputs.production || inputs.legacy_mp716upd }}
         run: |
           set -euo pipefail
           python3 scripts/stage-factory-install.py build/payload.bin \
@@ -215,7 +228,7 @@ jobs:
           (cd build/factory-install-014 && sha256sum -c SHA256SUMS)
 
       - name: Upload stock 014 first-install candidate for internal testing
-        if: ${{ !inputs.unified_candidate }}
+        if: ${{ !inputs.production || inputs.legacy_mp716upd }}
         uses: actions/upload-artifact@v4
         with:
           name: mp716-factory-install-014-UNVERIFIED-${{ github.sha }}
@@ -289,6 +302,7 @@ jobs:
         with:
           name: mp716-production-inputs-${{ github.sha }}
           path: |
+            mp716-firmware-upgrade/build/release-request.json
             mp716-firmware-upgrade/build/target-device.profile
             mp716-firmware-upgrade/build/target-images/*.bin
             mp716-firmware-upgrade/build/target-images/*.json
@@ -352,9 +366,10 @@ jobs:
         env:
           PUBLIC_KEY_HEX: ${{ vars.MP716_RELEASE_PUBLIC_KEY_HEX }}
           SIGNING_KEY_B64: ${{ secrets.MP716_RELEASE_PRIVATE_KEY_B64 }}
-          UNIFIED_CANDIDATE: ${{ inputs.unified_candidate }}
+          LEGACY_MP716UPD: ${{ inputs.legacy_mp716upd }}
         run: |
           set -euo pipefail
+          test -s build/sign-inputs/release-request.json
           umask 077
           keys=$(mktemp -d "$RUNNER_TEMP/mp716-release.XXXXXX")
           trap 'rm -rf -- "$keys"' EXIT
@@ -363,23 +378,41 @@ jobs:
           unset SIGNING_KEY_B64
           python3 -c 'import os, re, pathlib, sys; raw = os.environ["PUBLIC_KEY_HEX"]; assert re.fullmatch(r"[0-9a-fA-F]{64}", raw), "Invalid release public key"; pathlib.Path(sys.argv[1]).write_bytes(bytes.fromhex(raw))' "$keys/upgrade.pub"
           mkdir -p build/ci-logs
-          mode=()
-          suffix=mp716upd
-          if [ "$UNIFIED_CANDIDATE" = true ]; then
-            mode+=(--unified-candidate)
-            suffix=bin
+          mode=--unified-candidate
+          if [ "$LEGACY_MP716UPD" = true ]; then
+            mode=--legacy-mp716upd
           fi
           python3 scripts/stage-production-release.py --inputs build/sign-inputs \
             --public-key "$keys/upgrade.pub" --private-key "$keys/signing.key" \
-            --output build/production-release "${mode[@]}" 2>&1 | tee build/ci-logs/production-sign.log
+            --output build/production-release "$mode" 2>&1 | tee build/ci-logs/production-sign.log
           (cd build/production-release && sha256sum -c SHA256SUMS)
-          version=$(cat config/firmware.version)
-          printf 'version=%s\npackage_name=MP716-%s.%s\n' "$version" "$version" "$suffix" >> "$GITHUB_OUTPUT"
+          python3 - "$LEGACY_MP716UPD" <<'PY' >> "$GITHUB_OUTPUT"
+          import hashlib
+          import json
+          import re
+          import sys
+          from pathlib import Path
+
+          release = Path("build/production-release")
+          manifest = json.loads((release / "build-manifest.json").read_text(encoding="utf-8"))
+          version = manifest["firmware_version"]
+          package_name = manifest["customer_upgrade_file"]
+          suffix = "mp716upd" if sys.argv[1] == "true" else "bin"
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or package_name != f"MP716-{version}.{suffix}":
+              raise SystemExit("Unexpected signed upgrade filename in the build manifest")
+          package = release / package_name
+          if manifest["offline_signature_verified"] is not True or not package.is_file():
+              raise SystemExit("Verified signed upgrade file is missing")
+          digest = hashlib.sha256(package.read_bytes()).hexdigest()
+          if digest != manifest["customer_upgrade_sha256"]:
+              raise SystemExit("Signed upgrade file SHA-256 does not match the build manifest")
+          print(f"version={version}\npackage_name={package_name}\npackage_sha256={digest}")
+          PY
       - name: Upload signed upgrade file
         id: customer
         uses: actions/upload-artifact@v4
         with:
-          name: MP716-${{ steps.sign.outputs.version }}-${{ inputs.unified_candidate && 'dual-entry-candidate-UNVERIFIED' || 'production-upgrade' }}
+          name: MP716-${{ steps.sign.outputs.version }}-${{ inputs.legacy_mp716upd && 'legacy-upgrade' || 'dual-entry-candidate' }}-UNVERIFIED
           path: mp716-firmware-upgrade/build/production-release/${{ steps.sign.outputs.package_name }}
           if-no-files-found: error
           compression-level: 0
@@ -388,15 +421,18 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: MP716-${{ steps.sign.outputs.version }}-internal-images-and-manifest
-          path: mp716-firmware-upgrade/build/production-release/
+          path: |
+            mp716-firmware-upgrade/build/production-release/
+            !mp716-firmware-upgrade/build/production-release/${{ steps.sign.outputs.package_name }}
           if-no-files-found: error
           compression-level: 0
       - name: Report release verification
         env:
           CUSTOMER_URL: ${{ steps.customer.outputs.artifact-url }}
           INTERNAL_URL: ${{ steps.internal.outputs.artifact-url }}
+          PACKAGE_SHA256: ${{ steps.sign.outputs.package_sha256 }}
         run: |
-          printf '### MP716 signed build\n\nOffline signature verified. Hardware acceptance UNVERIFIED.\n\n- [Signed upgrade file](%s)\n- [Internal images and manifest](%s)\n' "$CUSTOMER_URL" "$INTERNAL_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf '### MP716 signed build\n\nOffline signature verified. Hardware acceptance UNVERIFIED. Extract both archives into the same directory to verify SHA256SUMS.\n\n- [Signed upgrade file](%s)\n- SHA-256 `%s`\n- [Internal images and manifest](%s)\n' "$CUSTOMER_URL" "$PACKAGE_SHA256" "$INTERNAL_URL" >> "$GITHUB_STEP_SUMMARY"
       - name: Keep signing failure logs
         if: failure()
         uses: actions/upload-artifact@v4
@@ -424,12 +460,12 @@ jobs:
           PRODUCTION: ${{ inputs.production }}
           EXPORT: ${{ inputs.export_imagebuilder }}
           OFFLINE_SIGNING: ${{ inputs.offline_signing }}
-          UNIFIED_CANDIDATE: ${{ inputs.unified_candidate }}
+          LEGACY_MP716UPD: ${{ inputs.legacy_mp716upd }}
           PUBLIC_KEY: ${{ inputs.release_public_key_hex }}
           SOURCE_RUN: ${{ inputs.imagebuilder_run }}
           EXPECTED_SHA: ${{ inputs.imagebuilder_sha256 }}
         run: |
-          if [[ "$PRODUCTION" = true || "$OFFLINE_SIGNING" = true || "$UNIFIED_CANDIDATE" = true || -n "$PUBLIC_KEY" || "$EXPORT" = true || ! "$SOURCE_RUN" =~ ^[0-9]+$ || ! "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+          if [[ "$PRODUCTION" = true || "$OFFLINE_SIGNING" = true || "$LEGACY_MP716UPD" = true || -n "$PUBLIC_KEY" || "$EXPORT" = true || ! "$SOURCE_RUN" =~ ^[0-9]+$ || ! "$EXPECTED_SHA" =~ ^[0-9a-f]{64}$ ]]; then
             echo "Quick mode requires a numeric run ID and manifest digest, and cannot sign a production release or export a new builder." >&2
             exit 1
           fi

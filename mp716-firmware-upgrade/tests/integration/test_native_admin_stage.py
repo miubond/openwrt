@@ -29,7 +29,8 @@ class NativeAdminStageTests(unittest.TestCase):
         for file in files:
             if file.suffix not in ('.uc', '.sh') and file.parent.name != 'init.d':
                 continue
-            for absolute in re.findall(r'/usr/share/mp716/[A-Za-z0-9_.-]+\.(?:uc|sh|json)', file.read_text()):
+            source = file.read_text(encoding='utf-8')
+            for absolute in re.findall(r'/usr/share/mp716/[A-Za-z0-9_.-]+\.(?:uc|sh|json)', source):
                 if not (self.root / absolute.lstrip('/')).is_file():
                     missing.add(f'{file.name}: {absolute}')
         self.assertEqual(missing, set())
@@ -65,7 +66,7 @@ class NativeAdminStageTests(unittest.TestCase):
         )
 
     def test_lan_candidate_includes_release_upgrade_overlay_paths(self):
-        uci96 = (self.root / 'etc/uci-defaults/96-mp716-upgrade-policy').read_text()
+        uci96 = (self.root / 'etc/uci-defaults/96-mp716-upgrade-policy').read_text(encoding='utf-8')
         self.assertIn('closed', uci96)
         self.assertIn('unconfirmed', uci96)
         self.assertNotIn('serial-recovery-verified', uci96)
@@ -79,7 +80,7 @@ class NativeAdminStageTests(unittest.TestCase):
     def test_factory_wireless_defaults_enable_radio(self):
         script = self.root / 'etc/uci-defaults/97-mp716-wireless-defaults'
         self.assertTrue(script.is_file())
-        body = script.read_text()
+        body = script.read_text(encoding='utf-8')
         self.assertIn('default_radio0', body)
         self.assertIn('delete "wireless.$sec.disabled"', body)
         self.assertIn('/sbin/wifi up', body)
@@ -108,7 +109,11 @@ class NativeAdminStageTests(unittest.TestCase):
             self.assertIn(f'/etc/init.d/{service} enable', defaults)
             self.assertIn(f'/etc/init.d/{service} start', defaults)
             self.assertTrue((self.root / 'etc/init.d' / service).is_file())
-        tick = (self.root / 'usr/share/mp716/admin-tick.uc').read_text()
+        self.assertNotIn('mp716-cloud-report', defaults)
+        cloud_config = (self.root / 'etc/config/mp716_cloud').read_text(encoding='ascii')
+        self.assertIn("option enabled '0'", cloud_config)
+        self.assertIn("option allow_http_fallback '0'", cloud_config)
+        tick = (self.root / 'usr/share/mp716/admin-tick.uc').read_text(encoding='utf-8')
         self.assertIn('tick_system()', tick)
         self.assertIn('warm_api_cache', tick)
         keep = (self.root / 'lib/upgrade/keep.d/mp716-admin').read_text()

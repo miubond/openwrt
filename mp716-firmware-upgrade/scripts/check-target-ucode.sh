@@ -40,7 +40,8 @@ install -d -m 755 "$root/mp716-ci/output"
 runner_user="$(id -u):$(id -g)"
 entrypoints=(
 	httpd admin-tick firmware-boot-confirm firmware-verify-task apply-task system-apply
-	vpn-render vpn-hook vpn-health wg-health stock-014-migration
+	vpn-render vpn-hook vpn-health wg-health wg-reconnect stock-014-migration
+	cloud-report-lib cloud-report
 )
 for entry in "${entrypoints[@]}"; do
 	echo "Compile $image_type /usr/share/mp716/$entry.uc"
@@ -49,7 +50,7 @@ for entry in "${entrypoints[@]}"; do
 	test -s "$root/mp716-ci/output/$entry.ucb"
 done
 install -d -m 1777 "$root/tmp"
-for test in auth-bootstrap firmware-job stock-014-web; do
+for test in auth-bootstrap firmware-job stock-014-web cloud-report; do
 	install -m 644 "$project/integration/ram-web/tests/$test.uc" "$root/mp716-ci/$test-test.uc"
 	sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
 		"/mp716-ci/$test-test.uc"

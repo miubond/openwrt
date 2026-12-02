@@ -5,8 +5,8 @@ import { VPN_KINDS, defaults, validate_vpn, validate_openvpn, ip, mask_bits, num
 import { vpn_plan } from '/usr/share/mp716/vpn-runtime.uc';
 import { check_vpn_services } from '/usr/share/mp716/vpn-services.uc';
 import { command, acquire, release, expire, pending, blocking_pending, dismiss_failed_pending, begin, applied, rollback, store, load } from '/usr/share/mp716/admin-state.uc';
-import { WG_CLIENT_IF, WG_SERVER_IF, wg_models, wg_context, wg_require, wg_service_info, wg_sync, wg_status, cidr4,
-	validate_client, client_view, parse_client_conf, wg_reserved_list } from '/usr/share/mp716/wireguard.uc';
+import { WG_CLIENT_IF, WG_SERVER_IF, wg_models, wg_sync, wg_status, client_view, wg_service_info,
+	wg_context, wg_reserved_list } from '/usr/share/mp716/wireguard.uc';
 const WG_CLIENT_ONLY_MSG='当前版本仅支持智能加速';
 function reject_wireguard_server(sub) {
 	if(sub=='server' || index(sub,'server/')==0)die(WG_CLIENT_ONLY_MSG);
@@ -210,38 +210,47 @@ function upload_files(body,owner) {
 	} catch(e) {unlink(dir+'/input.gz');unlink(dir+'/archive.tar');die(e);}
 	unlink(dir+'/input.gz');unlink(dir+'/archive.tar');return files;
 }
-function wireguard_ctx(c,bus,m,editing) {
-	let ctx=wg_context(c,bus,m), cl=m.wg.wgclient, sv=m.wg.wgserver;
-	if(editing!='wgclient' && cl.enabled)for(let a in cl.addresses){let n=cidr4(a);if(n)push(ctx.reserved,{label:'智能加速',net:n});}
-	if(editing!='wgserver' && sv.enabled){let n=cidr4(sv.address);if(n)push(ctx.reserved,{label:'WireGuard 服务器',net:n});}
-	return ctx;
+function wg_web_status(bus,m) {
+	let st=wg_status(bus,m.wg), enabled=m.wg.wgclient?.enabled==true;
+	let connected=st?.client?.up==true && st.client.latestHandshake>0 &&
+		st.client.handshakeAgeSec>=0 && st.client.handshakeAgeSec<=180;
+	st.client={...st.client,enabled:enabled};
+	return {
+		...st,
+		enabled:enabled,
+		cloudManaged:false,
+		webCanToggle:false,
+		webEditable:false,
+		controlSource:'local',
+		display:{
+			enabled:enabled,
+			connected:connected,
+			ifaceState:st?.client?.ifaceState || (enabled?'down':'disabled'),
+			handshakeState:st?.client?.handshakeState || 'unknown',
+			endpoint:st?.client?.endpoint || '',
+			address:st?.client?.address || '',
+			rxBytes:st?.client?.rxBytes || 0,
+			txBytes:st?.client?.txBytes || 0,
+		},
+	};
 }
 function wireguard_get(bus,sub,m) {
 	reject_wireguard_server(sub);
+	if(sub=='status')return {data:wg_web_status(bus,m)};
+	// Retain the existing read-only API shape and mask stored credentials.
 	if(sub=='client') {
 		let view=wg_service_info(client_view(m.wg.wgclient));
-		view.reservedNets=wg_reserved_list(wireguard_ctx(cursor(),bus,m,'wgclient'));
+		view.reservedNets=wg_reserved_list(wg_context(cursor(),bus,m));
 		return {data:view};
 	}
-	if(sub=='status')return {data:wg_status(bus,m.wg)};
 	return null;
 }
 function wireguard_post(bus,c,owner,sub,body,m) {
-	let kind, cfg, warnings=[];
-	if((body?.config || body)?.enabled===true)wg_require();
-	if(sub=='client' || sub=='client/import') {
-		let input=body?.config || body;
-		if(sub=='client/import') {let parsed=parse_client_conf(body?.text);input=parsed.config;warnings=parsed.warnings;}
-		kind='wgclient';cfg=validate_client(input,m.wg.wgclient,wireguard_ctx(c,bus,m,kind));
-	} else {
-		reject_wireguard_server(sub);
-		return {error:'NOT_IMPLEMENTED',message:'未知 WireGuard 接口'};
-	}
-	if(cfg.enabled)wg_require();
-	m.wg[kind]=cfg;
-	let result=transaction(c,owner,()=>{save(c,kind,cfg);sync_network(c,m,bus);},null,'wireguard');
-	if(length(warnings))result.data.warnings=warnings;
-	return result;
+	// Product rule: VPN enable/disable and config must not be changed from Web.
+	reject_wireguard_server(sub);
+	if(sub=='client' || sub=='client/import' || sub=='status')
+		return {error:'FORBIDDEN',message:'当前 Web 后台仅可查看 VPN 状态'};
+	return {error:'NOT_IMPLEMENTED',message:'未知 WireGuard 接口'};
 }
 export function route_vpn(bus,method,path,body,owner) {
 	if(index(path,'vpn/')!=0)return null;

@@ -78,7 +78,7 @@ grep -Fxq "src-git packages https://git.openwrt.org/feed/packages.git^$packages_
 }
 ./scripts/feeds install miniupnpd-nftables
 if [ -n "$web_input" ]; then
-	./scripts/feeds install pptpd xl2tpd openvpn-mbedtls strongswan-isakmp
+	./scripts/feeds install pptpd xl2tpd openvpn-mbedtls strongswan-isakmp sqm-scripts
 	python3 "$project/scripts/prepare-native-services.py" "$tree"
 	export MP716_DISABLED_SERVICES='pptpd xl2tpd openvpn ipsec'
 fi
@@ -170,6 +170,8 @@ CONFIG_BUSYBOX_CONFIG_PING=y
 CONFIG_BUSYBOX_CONFIG_FEATURE_FANCY_PING=y
 CONFIG_BUSYBOX_CONFIG_TRACEROUTE=y
 CONFIG_BUSYBOX_CONFIG_NSLOOKUP=y
+CONFIG_BUSYBOX_CONFIG_NC=y
+CONFIG_BUSYBOX_CONFIG_BASE64=y
 CONFIG_PACKAGE_ppp=y
 CONFIG_PACKAGE_ppp-mod-pptp=y
 CONFIG_PACKAGE_ppp-mod-pppoe=y
@@ -183,7 +185,17 @@ CONFIG_PACKAGE_strongswan-mod-sha2=y
 CONFIG_PACKAGE_kmod-nft-xfrm=y
 CONFIG_PACKAGE_kmod-wireguard=y
 CONFIG_PACKAGE_wireguard-tools=y
+CONFIG_PACKAGE_ca-bundle=y
+CONFIG_PACKAGE_resolveip=y
+CONFIG_PACKAGE_sqm-scripts=y
+CONFIG_PACKAGE_kmod-sched-cake=y
+CONFIG_PACKAGE_kmod-usb-net=y
+CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
+CONFIG_PACKAGE_kmod-usb-net-rndis=y
+CONFIG_PACKAGE_kmod-usb-net-asix=y
+CONFIG_PACKAGE_kmod-usb-net-rtl8152=y
 CONFIG
+
 fi
 make defconfig 2>&1 | tee "$output/defconfig.log"
 # Preserve the resolved configuration even if a required dependency was dropped.
@@ -215,6 +227,7 @@ if [ -n "$web_input" ]; then
 		CONFIG_PACKAGE_ucode-mod-fs CONFIG_PACKAGE_ucode-mod-ubus CONFIG_PACKAGE_ucode-mod-uci
 		CONFIG_BUSYBOX_CONFIG_SETSID CONFIG_BUSYBOX_CONFIG_TIMEOUT CONFIG_BUSYBOX_CONFIG_TRACEROUTE
 		CONFIG_BUSYBOX_CONFIG_PING CONFIG_BUSYBOX_CONFIG_FEATURE_FANCY_PING CONFIG_BUSYBOX_CONFIG_NSLOOKUP
+		CONFIG_BUSYBOX_CONFIG_NC CONFIG_BUSYBOX_CONFIG_BASE64
 		CONFIG_PACKAGE_ppp CONFIG_PACKAGE_ppp-mod-pptp CONFIG_PACKAGE_ppp-mod-pppoe CONFIG_PACKAGE_ppp-mod-pppol2tp
 		CONFIG_PACKAGE_pptpd CONFIG_PACKAGE_xl2tpd CONFIG_PACKAGE_openvpn-mbedtls
 		CONFIG_PACKAGE_strongswan CONFIG_PACKAGE_strongswan-isakmp CONFIG_PACKAGE_strongswan-mod-kdf CONFIG_PACKAGE_strongswan-mod-sha2
@@ -222,7 +235,11 @@ if [ -n "$web_input" ]; then
 		CONFIG_PACKAGE_kmod-ppp CONFIG_PACKAGE_kmod-pptp CONFIG_PACKAGE_kmod-pppoe
 		CONFIG_PACKAGE_kmod-pppol2tp CONFIG_PACKAGE_kmod-mppe CONFIG_PACKAGE_kmod-tun
 		CONFIG_PACKAGE_kmod-ipsec CONFIG_PACKAGE_kmod-ipsec4 CONFIG_PACKAGE_kmod-nft-xfrm
-		CONFIG_PACKAGE_kmod-wireguard CONFIG_PACKAGE_wireguard-tools)
+		CONFIG_PACKAGE_kmod-wireguard CONFIG_PACKAGE_wireguard-tools
+		CONFIG_PACKAGE_ca-bundle CONFIG_PACKAGE_resolveip CONFIG_PACKAGE_sqm-scripts CONFIG_PACKAGE_kmod-sched-cake
+		CONFIG_PACKAGE_kmod-usb-net CONFIG_PACKAGE_kmod-usb-net-cdc-ether
+		CONFIG_PACKAGE_kmod-usb-net-rndis CONFIG_PACKAGE_kmod-usb-net-asix
+		CONFIG_PACKAGE_kmod-usb-net-rtl8152)
 fi
 for required in "${required_config[@]}"; do
 	grep -Fxq "$required=y" .config || { echo "Missing build configuration: $required" >&2; exit 2; }

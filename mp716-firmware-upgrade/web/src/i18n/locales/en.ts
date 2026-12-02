@@ -870,6 +870,7 @@ export default {
       'Key path is "/path/to/". Keep credential paths in the config file consistent with the key path.',
   },
   wg: {
+    cloudManagedHint: 'This page shows whether the VPN is enabled and connected.',
     statusTitle: 'Status',
     clientTitle: 'Smart Acceleration Settings',
     serverTitle: 'WireGuard Server Settings',

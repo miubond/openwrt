@@ -1,165 +1,74 @@
 import { mount, flushPromises } from '@vue/test-utils'
-import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import WireGuardClientPage from './WireGuardClientPage.vue'
 
-const MASK = '********'
-const SECRET = 'YAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk='
-const SERVER_PUB = 'xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg='
-const PEER_PUB = 'HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw='
-
-const api = vi.hoisted(() => ({
-  getWireGuardClient: vi.fn(),
-  updateWireGuardClient: vi.fn(),
-  importWireGuardClient: vi.fn(),
-  getWireGuardStatus: vi.fn(),
-  getConfigTaskStatus: vi.fn(),
-  confirmConfigTask: vi.fn(),
-  cancelConfigTask: vi.fn(),
-}))
+const api = vi.hoisted(() => ({ getWireGuardStatus: vi.fn(), updateWireGuardClient: vi.fn(), importWireGuardClient: vi.fn() }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (s: string) => s }) }))
 vi.mock('@/api', () => ({
-  WG_SECRET_MASK: '********',
   getRouterApi: () => api,
-  unwrap: (r: { ok: boolean; data: unknown; message?: string }) => {
-    if (!r.ok) throw new Error(r.message)
-    return r.data
-  },
-  asApplyHandle: (r: { taskId: string; rollbackSec: number }) => ({ applyId: r.taskId, timeoutSec: r.rollbackSec }),
+  unwrap: (r: { data: unknown }) => r.data,
   formatApiError: (e: Error) => e.message,
 }))
-
-const client = {
-  enabled: true,
-  privateKey: MASK,
-  hasPrivateKey: true,
-  publicKey: SERVER_PUB,
-  addresses: ['10.73.0.2/32'],
-  dns: [],
-  useDns: false,
-  mtu: 1420,
-  routeMode: 'split',
-  allowGlobalRoute: false,
-  peer: { publicKey: PEER_PUB, presharedKey: MASK, endpointHost: 'vpn.example.org', endpointPort: 51820, allowedIPs: ['10.73.0.0/24'], keepalive: 25 },
-  serviceAvailable: true,
-  serviceMessage: '',
-}
 const status = {
-  available: true,
-  missing: [],
-  client: {
-    enabled: true, up: true, error: false, address: '10.73.0.2', endpoint: '203.0.113.5:51820',
-    ifaceState: 'up', handshakeState: 'recent', latestHandshake: 1, handshakeAgeSec: 30,
-    rxBytes: 2048, txBytes: 1024, errors: [],
-    probe: { state: 'ok', target: '10.73.0.1', reason: 'ok', ageSec: 0 },
-  },
+  available: true, missing: [],
+  client: { enabled: true, up: true, error: false, address: '10.73.0.2', endpoint: '203.0.113.5:51820',
+    ifaceState: 'up', handshakeState: 'recent', latestHandshake: 100, handshakeAgeSec: 30,
+    rxBytes: 2048, txBytes: 1024, errors: [], probe: { state: 'ok', target: '', reason: 'ok', ageSec: 0 } },
 }
-const applied = { ok: true, data: { accepted: true, taskId: 'wg-task', rollbackSec: 90 } }
-
-let wrapper: ReturnType<typeof mount>
-let storageWrites: ReturnType<typeof vi.spyOn>
+let wrapper: ReturnType<typeof mount> | undefined
 beforeEach(() => {
   vi.useFakeTimers()
-  api.getWireGuardClient.mockResolvedValue({ ok: true, data: structuredClone(client) })
-  api.getWireGuardStatus.mockResolvedValue({ ok: true, data: structuredClone(status) })
-  api.updateWireGuardClient.mockResolvedValue(applied)
-  api.importWireGuardClient.mockResolvedValue({ ok: true, data: { ...applied.data, warnings: ['已忽略 IPv6 地址 fd00::2/64'] } })
-  api.confirmConfigTask.mockResolvedValue({ ok: true, data: { state: 'confirmed' } })
-  api.cancelConfigTask.mockResolvedValue({ ok: true, data: { state: 'rolled_back' } })
-  storageWrites = vi.spyOn(Storage.prototype, 'setItem')
+  api.getWireGuardStatus.mockResolvedValue({ data: structuredClone(status) })
 })
 afterEach(() => {
   wrapper?.unmount()
+  wrapper = undefined
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.resetAllMocks()
-  storageWrites.mockRestore()
 })
-
 async function open() {
-  wrapper = mount(WireGuardClientPage, { global: { plugins: [createPinia()], stubs: { teleport: true } } })
+  wrapper = mount(WireGuardClientPage)
   await flushPromises()
-}
-function button(label: string) {
-  return wrapper.findAll('button').find((b) => b.text() === label)!
-}
-function secretsNeverPersisted() {
-  for (const [, value] of storageWrites.mock.calls) expect(String(value)).not.toContain(SECRET)
+  return wrapper
 }
 
-describe('WireGuard client page', () => {
-  it('keeps masked secrets unchanged and shows handshake statistics', async () => {
-    await open()
-    expect(wrapper.text()).toContain('wg.stateHandshakeRecent')
-    const secrets = wrapper.findAll<HTMLInputElement>('input.secret')
-    expect(secrets.map((i) => i.element.value)).toEqual(['', ''])
-    expect(secrets[0]!.attributes('type')).toBe('password')
-    await button('wg.saveConfig').trigger('click')
-    await flushPromises()
-    expect(api.updateWireGuardClient).toHaveBeenCalledWith(expect.objectContaining({
-      privateKey: MASK,
-      addresses: ['10.73.0.2/32'],
-      peer: expect.objectContaining({ presharedKey: MASK, allowedIPs: ['10.73.0.0/24'] }),
-    }))
-    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
-  })
-
-  it('submits a typed private key once and clears the field after saving', async () => {
-    await open()
-    await wrapper.findAll('input.secret')[0]!.setValue(SECRET)
-    await button('wg.saveConfig').trigger('click')
-    await flushPromises()
-    expect(api.updateWireGuardClient).toHaveBeenCalledWith(expect.objectContaining({ privateKey: SECRET }))
-    expect(wrapper.findAll<HTMLInputElement>('input.secret')[0]!.element.value).toBe('')
-    expect(wrapper.html()).not.toContain(SECRET)
-    secretsNeverPersisted()
-  })
-
-  it('refuses global routing until the user explicitly allows it', async () => {
-    await open()
-    await wrapper.get('input[type="radio"][value="global"]').setValue(true)
-    await button('wg.saveConfig').trigger('click')
-    await flushPromises()
+describe('cloud managed WireGuard status', () => {
+  it('shows desired enable and handshake status without configuration controls', async () => {
+    const page = await open()
+    expect(page.text()).toContain('common.on')
+    expect(page.text()).toContain('wg.stateHandshakeRecent')
+    expect(page.text()).toContain('203.0.113.5:51820')
+    expect(page.text()).toContain('wg.cloudManagedHint')
+    expect(page.findAll('input, textarea, select, button')).toHaveLength(0)
     expect(api.updateWireGuardClient).not.toHaveBeenCalled()
-    await wrapper.get('.alert-warning input[type="checkbox"]').setValue(true)
-    await button('wg.saveConfig').trigger('click')
-    await flushPromises()
-    expect(api.updateWireGuardClient).not.toHaveBeenCalled()
-    await button('wg.allowGlobalRoute').trigger('click')
-    await flushPromises()
-    expect(api.updateWireGuardClient).toHaveBeenCalledWith(expect.objectContaining({
-      routeMode: 'global',
-      allowGlobalRoute: true,
-      peer: expect.objectContaining({ allowedIPs: [] }),
-    }))
+    expect(api.importWireGuardClient).not.toHaveBeenCalled()
   })
-
-  it('asks before generating a new private key and does not overwrite until confirmed', async () => {
-    await open()
-    await button('wg.generate').trigger('click')
-    await flushPromises()
-    expect(wrapper.text()).toContain('wg.generateWarningStored')
-    expect(api.updateWireGuardClient).not.toHaveBeenCalled()
-    const generateButtons = wrapper.findAll('button').filter((b) => b.text() === 'wg.generate')
-    await generateButtons[generateButtons.length - 1]!.trigger('click')
-    await button('wg.saveConfig').trigger('click')
-    await flushPromises()
-    expect(api.updateWireGuardClient).toHaveBeenCalledWith(expect.objectContaining({ privateKey: 'generate' }))
+  it('does not call an up interface connected without a recent handshake', async () => {
+    api.getWireGuardStatus.mockResolvedValue({ data: { ...status, client: { ...status.client, latestHandshake: 0, handshakeAgeSec: -1 } } })
+    const page = await open()
+    expect(page.text()).toContain('common.on')
+    expect(page.text()).toContain('wg.stateWaiting')
+    expect(page.text()).toContain('wg.ifaceUp')
+    expect(page.text()).not.toContain('wg.stateIfaceDown')
+    expect(page.text()).not.toContain('wg.stateHandshakeRecent')
   })
-
-  it('imports a pasted config through the confirm task and discards the text', async () => {
-    await open()
-    await button('wg.importConfig').trigger('click')
-    const conf = `[Interface]\nPrivateKey = ${SECRET}\n[Peer]\nPublicKey = ${PEER_PUB}\nEndpoint = vpn.example.org:51820\n`
-    await wrapper.get('textarea.conf').setValue(conf)
-    await button('wg.import').trigger('click')
-    await flushPromises()
-    expect(api.importWireGuardClient).toHaveBeenCalledWith(conf)
-    expect(wrapper.find('textarea.conf').exists()).toBe(false)
-    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
-    await button('apply.rollback').trigger('click')
-    await flushPromises()
-    expect(api.cancelConfigTask).toHaveBeenCalledWith('wg-task')
-    secretsNeverPersisted()
+  it('refreshes status and stops polling after unmount', async () => {
+    const page = await open()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(api.getWireGuardStatus).toHaveBeenCalledTimes(2)
+    page.unmount()
+    wrapper = undefined
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(api.getWireGuardStatus).toHaveBeenCalledTimes(2)
+  })
+  it('retains the last status after a transient read failure', async () => {
+    const page = await open()
+    api.getWireGuardStatus.mockRejectedValueOnce(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(page.get('[role="alert"]').text()).toBe('offline')
+    expect(page.text()).toContain('203.0.113.5:51820')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(page.find('[role="alert"]').exists()).toBe(false)
   })
 })

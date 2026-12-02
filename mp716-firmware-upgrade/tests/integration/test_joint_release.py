@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import unittest
 import zlib
@@ -177,18 +178,31 @@ class JointReleaseTests(unittest.TestCase):
                 "".join(f"{key}={value}\n" for key, value in profile.items()), encoding="ascii")
             output = root / "release"
             candidate = root / "candidate"
+            sign = [sys.executable, "scripts/stage-production-release.py", "--inputs", str(inputs),
+                    "--public-key", str(pub), "--private-key", str(priv)]
             # The fixture lives outside the source checkout, like the signing runner.
             with patch.dict(os.environ, {"GITHUB_SHA": stage.git("rev-parse", "HEAD")}):
-                (ram / "ram-upgrade.pub").write_bytes(bytes(32))
-                with self.assertRaisesRegex(ValueError, "Embedded release key differs"):
-                    stage.release(inputs, pub, priv, output)
-                (ram / "ram-upgrade.pub").write_bytes(pub.read_bytes())
-                stage.release(inputs, pub, priv, output)
                 with self.assertRaisesRegex(ValueError, "lacks the unified BIN"):
+                    stage.release(inputs, pub, priv, candidate)
+                request_path = inputs / "release-request.json"
+                request = {"format": "legacy-mp716upd", "firmware_source_commit": os.environ["GITHUB_SHA"],
+                           "firmware_version": version}
+                request_path.write_text(json.dumps(request), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "signing format conflicts"):
                     stage.release(inputs, pub, priv, candidate, unified_candidate=True)
+                stage.invoke([*sign, "--output", str(output)], root / "legacy-sign-result.json")
+                request["format"] = "unified-bin"
+                request_path.write_text(json.dumps({**request, "firmware_source_commit": "0" * 40}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "Release request does not match the build"):
+                    stage.release(inputs, pub, priv, candidate)
+                request_path.write_text(json.dumps(request), encoding="utf-8")
                 inspected["unified_bin_supported"] = True
                 (lan / "joint-image.json").write_text(json.dumps(inspected), encoding="utf-8")
-                stage.release(inputs, pub, priv, candidate, unified_candidate=True)
+                (ram / "ram-upgrade.pub").write_bytes(bytes(32))
+                with self.assertRaisesRegex(ValueError, "Embedded release key differs"):
+                    stage.release(inputs, pub, priv, candidate)
+                (ram / "ram-upgrade.pub").write_bytes(pub.read_bytes())
+                stage.invoke([*sign, "--output", str(candidate)], root / "sign-result.json")
             manifest = stage.read_json(output / "build-manifest.json")
             self.assertEqual(manifest["hardware_acceptance"], "UNVERIFIED")
             self.assertEqual(manifest["customer_upgrade_file"], f"MP716-{version}.mp716upd")
@@ -196,10 +210,17 @@ class JointReleaseTests(unittest.TestCase):
                 path = output / item["name"]
                 self.assertEqual(item["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
             candidate_manifest = stage.read_json(candidate / "build-manifest.json")
-            self.assertEqual(candidate_manifest["customer_upgrade_file"], f"MP716-{version}.bin")
+            signed_path = candidate / f"MP716-{version}.bin"
+            self.assertEqual(candidate_manifest["customer_upgrade_file"], signed_path.name)
+            self.assertEqual(candidate_manifest["customer_upgrade_sha256"], stage.digest(signed_path))
             self.assertFalse(candidate_manifest["production_flash_allowed"])
             self.assertEqual(set(candidate_manifest["upload_entrypoints"].values()), {"UNVERIFIED"})
             self.assertFalse(list(candidate.glob("*.mp716upd")))
-            signed_body, _, signed_meta = split_sysupgrade_metadata((candidate / f"MP716-{version}.bin").read_bytes())
+            self.assertEqual({p.name for p in candidate.glob("*.bin")}, {
+                signed_path.name, f"MP716-{version}-sysupgrade.bin", f"MP716-{version}-initramfs.bin",
+            })
+            signed_body, _, signed_meta = split_sysupgrade_metadata(signed_path.read_bytes())
+            self.assertEqual(signed_body[:4], b"\x27\x05\x19\x56")
+            self.assertEqual(signed_body[32:64], b"ZC-AP".ljust(32, b"\0"))
             self.assertEqual(signed_body[64:], body[64:])
             self.assertIn("mp716_auth", signed_meta)
