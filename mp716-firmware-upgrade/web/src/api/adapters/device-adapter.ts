@@ -458,9 +458,9 @@ export class DeviceRouterAdapter implements RouterAPI {
     const flash = options?.flash === true
     const keep = options?.keepSettings !== false
     const token = this.getToken()
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 180_000)
     try {
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), 180_000)
       const params = new URLSearchParams()
       if (flash) params.set('mode', 'flash')
       if (!keep) params.set('keep', '0')
@@ -477,9 +477,9 @@ export class DeviceRouterAdapter implements RouterAPI {
         credentials: 'same-origin',
         signal: controller.signal,
       })
-      clearTimeout(timer)
-      const result = (await response.json()) as {
+      const result = (await response.json().catch(() => ({}))) as {
         ok?: boolean
+        code?: string
         message?: string
         details?: unknown
         data?: unknown
@@ -491,13 +491,24 @@ export class DeviceRouterAdapter implements RouterAPI {
             ? 'UNAUTHORIZED'
             : response.status === 403
               ? 'FORBIDDEN'
-              : 'VALIDATION'
+              : response.status === 409
+                ? 'DEVICE_BUSY'
+                : response.status === 408 || response.status === 504
+                  ? 'TIMEOUT'
+                  : 'VALIDATION'
+        const problemKeys: Record<string, string> = {
+          UNAUTHORIZED: 'errors.unauthorized',
+          DEVICE_BUSY: 'upgrade.busyRejected',
+          TIMEOUT: 'errors.timeout',
+          LOW_MEMORY: 'upgrade.memoryRejected',
+          LOW_TMP: 'upgrade.noSpace',
+        }
         if (code === 'UNAUTHORIZED') notifySessionInvalid()
         return failure(
           code,
           result.message || (flash ? '固件刷写失败' : '固件校验失败'),
           reportPayload,
-          code === 'UNAUTHORIZED' ? 'errors.unauthorized' : undefined,
+          problemKeys[result.code || code] || problemKeys[code],
         )
       }
       const report = readVerificationReport(result.data)
@@ -554,7 +565,11 @@ export class DeviceRouterAdapter implements RouterAPI {
           ts: Date.now(),
         }
       }
-      return failure('NETWORK', '无法连接固件校验接口')
+      return controller.signal.aborted
+        ? failure('TIMEOUT', '固件校验请求超时', undefined, 'errors.timeout')
+        : failure('NETWORK', '无法连接固件校验接口', undefined, 'errors.network')
+    } finally {
+      clearTimeout(timer)
     }
   }
   getFirmwareV2Info() {

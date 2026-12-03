@@ -95,6 +95,9 @@ if [ -n "$web_input" ]; then
 	xz_patch=tools/squashfs4/patches/910-mp716-xz-contexts.patch
 	install -D -m 0644 "$project/openwrt-overlay/$xz_patch" "$tree/$xz_patch"
 
+	dropbear_patch=package/network/services/dropbear/patches/990-mp716-lan-auth.patch
+	install -D -m 0644 "$project/openwrt-overlay/$dropbear_patch" "$tree/$dropbear_patch"
+
 	ustream=package/libs/ustream-ssl
 	ustream_patch=900-mbedtls-require-peer-verification.patch
 	grep -Fxq 'PKG_SOURCE_VERSION:=99f1c0db5a729f615bc5114b3b52fd8ac8083f34' "$ustream/Makefile"

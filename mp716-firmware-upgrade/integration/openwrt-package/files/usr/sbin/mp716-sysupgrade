@@ -16,7 +16,17 @@ else
 fi
 APPLY_SERVICES="wpad mp716-vpn sysntpd odhcpd log urngd uhttpd mp716-admin dnsmasq cron miniupnpd"
 
+# The web request will already have returned "submitted" in the detached child.
+record_failure() {
+	mkdir -p "$(dirname "$RESULT_FILE")" 2>/dev/null || true
+	printf '%s\n' "$1" > "$RESULT_FILE" 2>/dev/null || true
+	printf '%s\n' "$1"
+}
+
 usage() {
+	if [ "${MP716_APPLY_CHILD:-}" = 1 ]; then
+		record_failure '{"ok":false,"error":"apply_arguments","flash_write":false,"detail":"invalid detached upgrade arguments or upload metadata"}'
+	fi
 	echo "usage: mp716-sysupgrade identify|verify|plan|apply FILE [--keep-config]" >&2
 	exit 1
 }
@@ -54,7 +64,13 @@ upload_at=${MP716_UPLOAD_COMPLETED_AT:-}
 upload_job=${MP716_UPLOAD_JOB_ID:-}
 if [ -n "$upload_at$upload_job" ]; then
 	[ "$cmd" = apply ] && [ "${#upload_job}" -eq 16 ] &&
-		[ "${file##*/}" = "$upload_job.mp716upd" ] && [ "${#upload_at}" -le 10 ] || usage
+		[ "${#upload_at}" -le 10 ] || usage
+	if [ "${MP716_APPLY_CHILD:-}" = 1 ]; then
+		# The parent has already checked the job filename and moved it here.
+		[ "$file" = "$APPLY_STAGING_PATH" ] || usage
+	else
+		[ "${file##*/}" = "$upload_job.mp716upd" ] || usage
+	fi
 	case "$upload_job" in *[!0-9a-f]*) usage ;; esac
 	case "$upload_at" in ''|0*|*[!0-9]*) usage ;; esac
 fi
@@ -158,13 +174,6 @@ restore_services() {
 		done
 		wifi up >/dev/null 2>&1 || true
 	) >/dev/null 2>&1 &
-}
-
-# The web request has already returned "submitted"; the job status API reads this file.
-record_failure() {
-	mkdir -p "$(dirname "$RESULT_FILE")" 2>/dev/null || true
-	printf '%s\n' "$1" > "$RESULT_FILE" 2>/dev/null || true
-	printf '%s\n' "$1"
 }
 
 apply_failed() {
