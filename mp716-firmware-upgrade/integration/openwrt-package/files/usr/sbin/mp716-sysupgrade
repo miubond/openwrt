@@ -121,6 +121,17 @@ managed_image() {
 	esac
 }
 
+private_ram_image() {
+	managed_image "$1" && [ "$(readlink -f "$1")" = "$1" ] || return 1
+	ucode -e '
+		import { lstat, stat } from "fs";
+		let image = lstat(ARGV[0]), ram = stat("/tmp");
+		exit(image?.type == "file" && image.uid == 0 && image.mode == 0600 &&
+		     image.dev && ram?.type == "directory" && ram.dev &&
+		     image.dev.major == ram.dev.major && image.dev.minor == ram.dev.minor ? 0 : 1);
+	' "$1"
+}
+
 remove_managed_image() {
 	if managed_image "$file"; then
 		rm -f -- "$file" || true
@@ -191,9 +202,7 @@ case "$cmd" in
 		if [ "$kind" = vendor ] && [ -z "${MP716_TEST_ROOT:-}" ]; then
 			# Keep a single copy under /tmp. Upstream sysupgrade copies images
 			# outside /tmp, and the CGI owns the managed upload throughout apply.
-			if ! managed_image "$file" || [ "$(readlink -f "$file")" != "$file" ] ||
-			   [ "$(stat -c '%u:%a' "$file")" != '0:600' ] ||
-			   [ "$(stat -c '%d' "$file")" != "$(stat -c '%d' /tmp)" ]; then
+			if ! private_ram_image "$file"; then
 				printf '%s\n' '{"ok":false,"error":"stage_path","flash_write":false,"detail":"use a managed private upload under tmpfs for a unified BIN"}'
 				exit 23
 			fi
@@ -307,9 +316,22 @@ case "$cmd" in
 set -eu
 payload=\$1
 step=prepare_config
+init_before=
 finish() {
 	rc=\$?
 	[ "\$rc" -ne 0 ] || return 0
+	# procd replaces PID 1 with upgraded before replying to the UBus call.
+	# A disconnect here is ambiguous. Only clean up if the original init is
+	# still serving requests after sysupgrade returned.
+	if [ "\$step" = sysupgrade ] && {
+		[ -z "\$init_before" ] ||
+		[ "\$(readlink /proc/1/exe)" != "\$init_before" ] ||
+		! ubus -t 2 call system board >/dev/null 2>&1 ||
+		[ "\$(readlink /proc/1/exe)" != "\$init_before" ]
+	}; then
+		printf 'sysupgrade returned %s during handoff; retaining staged firmware and configuration\n' "\$rc" >&2
+		return 0
+	fi
 	mkdir -p '$(dirname "$RESULT_FILE")' 2>/dev/null || true
 	printf '{"ok":false,"error":"%s","detail":"%s exit %s"}\n' "\$step" "\$step" "\$rc" > '$RESULT_FILE' || true
 	if [ '$cleanup_payload' -eq 1 ]; then rm -f -- "\$payload" || true; fi
@@ -359,6 +381,7 @@ if [ '$keep' -eq 1 ]; then
 else
 	tar -czf '$archive' -C '$root' ./etc/mp716-upgrade/sysupgrade.pending || exit 1
 fi
+init_before=\$(readlink /proc/1/exe || true)
 step=sysupgrade
 sysupgrade -f '$archive' $([ "$keep" -eq 0 ] && printf '%s' '-n ') "\$payload"
 EOF

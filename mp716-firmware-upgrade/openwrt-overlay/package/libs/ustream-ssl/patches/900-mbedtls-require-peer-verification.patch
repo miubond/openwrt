@@ -1,0 +1,23 @@
+Require successful peer verification before any buffered HTTP request is sent.
+The mbedTLS backend's optional verification completes the handshake even on
+host name mismatch. The uclient error callback may then run too late to stop
+pending headers from being written.
+
+Target: ustream-ssl 99f1c0db5a729f615bc5114b3b52fd8ac8083f34.
+
+--- a/ustream-mbedtls.c
++++ b/ustream-mbedtls.c
+@@ -366,9 +366,12 @@
+ 	return 0;
+ }
+ 
++__attribute__((used)) static const char mp716_strict_tls[] =
++	"MP716_USTREAM_MBEDTLS_STRICT_X509_V1";
++
+ __hidden int __ustream_ssl_set_require_validation(struct ustream_ssl_ctx *ctx, bool require)
+ {
+-	int mode = MBEDTLS_SSL_VERIFY_OPTIONAL;
++	int mode = MBEDTLS_SSL_VERIFY_REQUIRED;
+ 
+ 	if (!require)
+ 		mode = MBEDTLS_SSL_VERIFY_NONE;

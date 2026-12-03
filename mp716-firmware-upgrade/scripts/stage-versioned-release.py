@@ -86,12 +86,19 @@ def copy_image(target, kind, source, profile, openwrt_version, openwrt_commit):
     require(digest == image["sha256"] == expected_sha(source / "SHA256SUMS", source_name)
             and size == image["bytes"], f"Build report or SHA-256 mismatch: {native}")
     abi_path = source / "vpn-plugin-abi-report.json"
-    native_vpn = "CONFIG_PACKAGE_strongswan-mod-gmpdh=y" in (source / "openwrt.config").read_text().splitlines()
+    flags = (source / "openwrt.config").read_text().splitlines()
+    modern_vpn = "CONFIG_PACKAGE_openvpn-mbedtls=y" in flags and "CONFIG_PACKAGE_strongswan-mod-gmpdh=y" not in flags
+    native_vpn = modern_vpn or "CONFIG_PACKAGE_strongswan-mod-gmpdh=y" in flags
     require(not native_vpn or abi_path.is_file(), "Missing native VPN plugin ABI report")
     if abi_path.exists():
         require(not abi_path.is_symlink(), "VPN plugin ABI report must be a regular file")
         abi = read_json(abi_path)
         delivery = abi.get("delivery", {})
+        if modern_vpn:
+            require(abi.get("vpn_profile") == "openvpn-wireguard" and
+                    all(re.fullmatch(r"[0-9a-f]{64}", abi.get(field, "")) for field in
+                        ("openvpn_sha256", "wireguard_tools_sha256")),
+                    "Missing delivered OpenVPN/WireGuard executable evidence")
         require(abi.get("ok") is True and abi.get("openwrt_commit") == openwrt_commit
                 and abi.get("test_status") == STATUS and abi.get("hardware_validated") is False
                 and abi.get("flash_write") is False, "VPN plugin ABI report failed or has an unexpected source pin")

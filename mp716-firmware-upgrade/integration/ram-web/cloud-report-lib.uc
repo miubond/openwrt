@@ -5,15 +5,49 @@ export function mac_ok(value) {
 	return type(value) == 'string' && !!match(lc(value), /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/);
 };
 
-export function derive_imei(mac, override) {
-	if (type(override) == 'string') {
-		let v = trim(override);
-		if (length(v) >= 8 && length(v) <= 32 && match(v, /^[0-9A-Za-z]+$/))
-			return v;
+export function report_device_id(value) {
+	let id = type(value) == 'string' ? uc(value) : '';
+	if (!match(id, /^[0-9A-F][02468ACE][0-9A-F]{10}$/) || id == '000000000000') return '';
+	return id;
+};
+
+export function report_imei(value, factory_fallback) {
+	let imei = type(value) == 'string' ? trim(value) : '';
+	if (imei && imei == report_device_id(factory_fallback)) return imei;
+	if (!match(imei, /^[0-9]{15}$/) || imei == '000000000000000') return '';
+	let total = 0;
+	for (let i = 0; i < length(imei); i++) {
+		let digit = int(substr(imei, i, 1));
+		if (i % 2) digit *= 2;
+		total += digit > 9 ? digit - 9 : digit;
 	}
-	if (!mac_ok(mac))
-		return '';
-	return replace(uc(mac), ':', '');
+	return total % 10 == 0 ? imei : '';
+};
+
+export function report_endpoint(url, allow_trusted_tcp) {
+	if (type(url) != 'string' || length(url) > 512) return null;
+	if (index(url, 'tcp://') == 0) {
+		if (allow_trusted_tcp !== true) return null;
+		let tcp = match(url, /^tcp:\/\/([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})(:([1-9][0-9]{0,4}))?$/);
+		if (!tcp) return null;
+		let octets = split(tcp[1], '.');
+		for (let octet in octets)
+			if (int(octet) > 255 || (length(octet) > 1 && substr(octet, 0, 1) == '0')) return null;
+		let a = int(octets[0]), b = int(octets[1]);
+		if (a != 10 && a != 127 && !(a == 172 && b >= 16 && b <= 31) && !(a == 192 && b == 168))
+			return null;
+		let port = tcp[3] ? int(tcp[3]) : 9527;
+		if (port > 65535) return null;
+		return { url: sprintf('tcp://%s:%d', tcp[1], port), server: tcp[1], port, authenticated: false, transport: 'tcp' };
+	}
+	let parts = match(url, /^(https?):\/\/(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.\-]+)(:([0-9]{1,5}))?\/api\/v1\/router\/(report|telemetry)$/);
+	if (!parts) return null;
+	let authenticated = parts[1] == 'https';
+	if (parts[5] != (authenticated ? 'report' : 'telemetry')) return null;
+	let port = parts[4] ? int(parts[4]) : (authenticated ? 443 : 80);
+	if (port < 1 || port > 65535) return null;
+	let server = lc(replace(replace(parts[2], /^\[/, ''), /\]$/, ''));
+	return { url, server, port, authenticated, transport: parts[1] };
 };
 
 export function default_state() {
@@ -21,10 +55,16 @@ export function default_state() {
 		amound_end: 0,
 		amound_start: 0,
 		last_wan_bytes: 0,
+		last_wan_device: '',
+		last_wan_ifindex: 0,
 		traffic_remainder: 0,
 		counter_boot: '',
+		device_id: '',
 		device_imei: '',
+		identity_cleanup: null,
 		pending_command: {},
+		command_ack: 0,
+		command_ack_endpoint: '',
 		vpn_status: 0,
 		vpn_account: '',
 		vpn_key: '',
@@ -43,23 +83,84 @@ export function normalize_state(doc) {
 			base[k] = doc[k];
 	base.amound_end = int(base.amound_end || 0);
 	base.amound_start = int(base.amound_start || 0);
-	base.last_wan_bytes = int(base.last_wan_bytes || 0);
+	base.last_wan_bytes = max(0, int(base.last_wan_bytes || 0));
+	if (type(base.last_wan_device) != 'string') base.last_wan_device = '';
+	if (type(base.last_wan_ifindex) != 'int' || base.last_wan_ifindex < 1) base.last_wan_ifindex = 0;
+	if (type(base.counter_boot) != 'string') base.counter_boot = '';
+	base.device_id = report_device_id(base.device_id);
+	base.device_imei = report_imei(base.device_imei, base.device_id);
+	if (type(base.traffic_remainder) != 'int' || base.traffic_remainder < 0 || base.traffic_remainder > 1023)
+		base.traffic_remainder = 0;
 	base.vpn_status = int(base.vpn_status || 0) ? 1 : 0;
 	base.limitspeed = int(base.limitspeed || 0);
 	base.client_max = int(base.client_max || 0);
 	base.serial_num = int(base.serial_num || 0);
+	if (type(base.pending_command) != 'object') base.pending_command = {};
+	if (type(base.command_ack) != 'int' || base.command_ack < 0) base.command_ack = 0;
+	if (type(base.command_ack_endpoint) != 'string' || length(base.command_ack_endpoint) > 512)
+		base.command_ack_endpoint = '';
 	if (type(base.vpn_account) != 'string') base.vpn_account = '';
 	if (type(base.vpn_key) != 'string') base.vpn_key = '';
 	return base;
 };
 
-export function parse_response(raw) {
+export function vpn_fields_present(cmd) {
+	return type(cmd) == 'object' &&
+		(cmd.vpn_status != null || cmd.vpn_file != null || cmd.vpn_account != null || cmd.vpn_key != null);
+};
+
+/** Only state already bound to the same verified identity can be inherited. */
+function reset_identity(previous) {
+	let state = default_state();
+	// Persist this barrier before touching old configuration. It survives failures
+	// and holds the cleanup ownership flags even if the IMEI changes again.
+	state.identity_cleanup = {
+		vpn: !!previous.identity_cleanup?.vpn || previous.vpn_status > 0 ||
+			!!previous.vpn_account || !!previous.vpn_key || vpn_fields_present(previous.pending_command),
+		qos: !!previous.identity_cleanup?.qos || previous.limitspeed > 0 || previous.pending_command.limitspeed != null,
+		client_max: !!previous.identity_cleanup?.client_max || previous.client_max > 0 || previous.pending_command.client_max != null,
+	};
+	return state;
+};
+
+export function bind_cloud_identity(doc, candidate) {
+	let imei = report_imei(candidate);
+	if (!imei) return null;
+	let previous = normalize_state(doc);
+	if (previous.device_imei == imei) return previous;
+	let state = reset_identity(previous);
+	state.device_imei = imei;
+	return state;
+};
+
+export function bind_device_identity(doc, candidate, modem_imei) {
+	let id = report_device_id(candidate), imei = report_imei(modem_imei, id);
+	if (!id) return null;
+	let previous = normalize_state(doc);
+	let same = previous.device_id == id ||
+		(!previous.device_id && imei && previous.device_imei == imei);
+	let state = same ? previous : reset_identity(previous);
+	state.device_id = id;
+	state.device_imei = imei;
+	return state;
+};
+
+/** A new endpoint has a separate delivery sequence and command queue. */
+export function bind_command_endpoint(state, endpoint) {
+	if (state.command_ack_endpoint == endpoint) return false;
+	state.pending_command = {};
+	state.command_ack = 0;
+	state.command_ack_endpoint = endpoint;
+	return true;
+};
+
+export function parse_response(raw, accept_commands) {
 	if (type(raw) != 'string')
 		die('应答无效');
-	let line = trim(split(raw, '\n')[0] || '');
-	if (!length(line))
+	let body = trim(raw);
+	if (!length(body))
 		die('应答为空');
-	let doc = json(line);
+	let doc = json(body);
 	if (type(doc) != 'object')
 		die('应答不是对象');
 	let status = int(doc.status);
@@ -70,19 +171,26 @@ export function parse_response(raw) {
 	if (nexttime < 0) nexttime = 60;
 	if (nexttime > 86400) nexttime = 86400;
 	let command_obj = null;
-	if (doc.command != null) {
+	let command_id = null;
+	if (accept_commands !== false && doc.command != null) {
 		if (type(doc.command) != 'object')
 			die('command 无效');
 		command_obj = doc.command;
+		if (doc.command_id != null) {
+			if (type(doc.command_id) != 'int' || doc.command_id <= 0 || doc.command_id > 9007199254740991)
+				die('command_id 无效');
+			command_id = doc.command_id;
+		}
 	}
-	return { status, nexttime, command: command_obj };
+	return { status, nexttime, command: command_obj, command_id };
 };
 
 export function build_report(fields) {
-	if (type(fields) != 'object' || !length(fields.IMEI || ''))
-		die('缺少 IMEI');
-	return {
-		IMEI: fields.IMEI,
+	let id = report_device_id(fields?.DeviceID);
+	let imei = report_imei(fields?.IMEI, fields?.allow_factory_id === true ? id : null);
+	if (!imei) die('缺少有效 IMEI');
+	let body = {
+		IMEI: imei,
 		MAC: fields.MAC || '',
 		amound_start: int(fields.amound_start || 0),
 		amound_end: int(fields.amound_end || 0),
@@ -97,40 +205,49 @@ export function build_report(fields) {
 		vpn_key: fields.vpn_key || '',
 		vpn_status: int(fields.vpn_status || 0) ? 1 : 0,
 	};
+	if (id) body.DeviceID = id;
+	if (fields.command_ack != null) body.command_ack = fields.command_ack;
+	return body;
 };
 
 export function report_json(fields) {
 	return sprintf('%J', build_report(fields));
 };
 
-export function traffic_after_delta(state, wan_bytes) {
+export function traffic_after_delta(state, sample, boot) {
 	let s = normalize_state(state);
-	let total = int(wan_bytes);
-	if (total < 0)
+	if (type(boot) != 'string' || !length(boot) || type(sample?.device) != 'string' || !length(sample.device) ||
+		type(sample.ifindex) != 'int' || sample.ifindex < 1 || type(sample.bytes) != 'int' || sample.bytes < 0)
 		return s;
-	if (s.last_wan_bytes >= 0) {
-		let bytes = (total >= s.last_wan_bytes ? total - s.last_wan_bytes : total) + int(s.traffic_remainder || 0);
-		let delta_kb = int(bytes / 1024);
-		s.amound_end = int(s.amound_end || 0) + delta_kb;
-		s.traffic_remainder = bytes % 1024;
-	}
-	s.last_wan_bytes = total;
+	let delta = 0;
+	if (s.counter_boot && s.counter_boot != boot)
+		delta = sample.bytes; // A proven kernel reboot starts counters at zero.
+	else if (s.counter_boot == boot && s.last_wan_device == sample.device && s.last_wan_ifindex == sample.ifindex)
+		delta = sample.bytes >= s.last_wan_bytes ? sample.bytes - s.last_wan_bytes : sample.bytes;
+	// A new uplink (or legacy state with no device provenance) is rebased. Bytes
+	// sent along that uplink before its first observation cannot be attributed.
+	let bytes = delta + int(s.traffic_remainder || 0);
+	s.amound_end += int(bytes / 1024);
+	s.traffic_remainder = bytes % 1024;
+	s.counter_boot = boot;
+	s.last_wan_device = sample.device;
+	s.last_wan_ifindex = sample.ifindex;
+	s.last_wan_bytes = sample.bytes;
 	if (s.amound_end < s.amound_start)
 		s.amound_end = s.amound_start;
 	return s;
 };
 
-export function vpn_fields_present(cmd) {
-	return type(cmd) == 'object' &&
-		(cmd.vpn_status != null || cmd.vpn_file != null || cmd.vpn_account != null || cmd.vpn_key != null);
+export function limitspeed_scope(state, server, port, uplink) {
+	let value = state.limitspeed;
+	if (value <= 0 || (value > 1 && !uplink)) return '';
+	return sprintf('%J', [state.device_id || state.device_imei, value, server, port, uplink]);
 };
 
 /** Reboot clears serial_num only; traffic and cloud policy fields persist. */
 export function boot_reset_serial(state) {
 	let s = normalize_state(state);
 	s.serial_num = 0;
-	// Kernel counters belong to this boot; never subtract a previous boot's value.
-	s.last_wan_bytes = 0;
 	return s;
 };
 

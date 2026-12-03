@@ -1,8 +1,8 @@
 'use strict';
 import { cursor } from 'uci';
-import { readfile, writefile, mkdir, chmod, rename, stat, glob, unlink } from 'fs';
-import { VPN_KINDS, defaults, validate_vpn, validate_openvpn, ip, mask_bits, number_ip } from '/usr/share/mp716/vpn-config.uc';
-import { vpn_plan } from '/usr/share/mp716/vpn-runtime.uc';
+import { readfile, writefile, mkdir, chmod, rename, stat, unlink } from 'fs';
+import { VPN_KINDS, defaults, validate_vpn, validate_openvpn, mask_bits } from '/usr/share/mp716/vpn-config.uc';
+import { openvpn_plan, read_models } from '/usr/share/mp716/vpn-runtime.uc';
 import { check_vpn_services } from '/usr/share/mp716/vpn-services.uc';
 import { command, acquire, release, expire, pending, blocking_pending, dismiss_failed_pending, begin, applied, rollback, store, load } from '/usr/share/mp716/admin-state.uc';
 import { WG_CLIENT_IF, WG_SERVER_IF, wg_models, wg_sync, wg_status, client_view, wg_service_info,
@@ -20,12 +20,7 @@ function ensure(c) {
 	if(!stat('/etc/config/'+CONFIG)){writefile('/etc/config/'+CONFIG,'');chmod('/etc/config/'+CONFIG,0600);c.load(CONFIG);}
 }
 export function models(c) {
-	let result={};
-	for(let name in VPN_KINDS) {
-		let raw=c.get(CONFIG,name,'data');
-		try {result[name]=raw?{...defaults(name),...json(raw)}:defaults(name);}catch(e){die('VPN 配置损坏: '+name);}
-	}
-	return result;
+	return read_models(c);
 };
 function save(c,name,cfg) {
 	if(!c.get(CONFIG,name))c.set(CONFIG,name,'vpn');
@@ -77,8 +72,8 @@ export function sync_network(c,m,bus) {
 	if(enabled) {
 		// fw4 combines positive devices with negative device predicates. PPPoE
 		// WAN names start with pppoe- and must never enter the trusted VPN zone.
-		let devices=['ppp+','tun-mp716','!pppoe+'];
-		let wan=bus?bus.call('network.interface.wan','status',{})?.l3_device:null;
+		let devices=m.pptpd.enabled || m.xl2tpd.enabled || length(clients)>0 ? ['ppp+','tun-mp716','!pppoe+'] : ['tun-mp716'];
+		let wan=length(devices)>1 && bus?bus.call('network.interface.wan','status',{})?.l3_device:null;
 		if(type(wan)=='string'&&match(wan,/^[A-Za-z0-9_.-]{1,15}$/))push(devices,'!'+wan);
 		configure(c,'firewall','mp716_vpn_zone','zone',{name:'mp716_vpn',input:'ACCEPT',output:'ACCEPT',forward:'ACCEPT',masq:'1',mtu_fix:'1',network:clients,device:devices});
 		for(let pair in [['lan','mp716_vpn'],['mp716_vpn','lan'],['mp716_vpn','wan']])configure(c,'firewall','mp716_vpn_fwd_'+pair[0]+'_'+pair[1],'forwarding',{src:pair[0],dest:pair[1]});
@@ -107,58 +102,15 @@ function session_alive(row) {
 	let process=readfile('/proc/'+row.pid+'/stat') || '', fields=split(substr(process,index(process,') ')+2),' ');
 	return length(fields)>19 && fields[19]==row.started && fields[0]!='Z';
 }
-function disconnect_session(pid) {
-	if (!match(pid || '', /^[1-9][0-9]{0,7}$/)) die('VPN 会话无效');
-	let row = load(RUNTIME+'/sessions/'+pid+'.json');
-	if (row?.pid != pid || !session_alive(row) || index(readfile('/proc/'+pid+'/cmdline') || '', 'pppd') < 0)
-		die('VPN 会话已失效');
-	if (command('/bin/busybox kill -TERM '+pid).code != 0 && session_alive(row))
-		die('无法断开会话');
-	for (let attempt = 0; attempt < 3 && session_alive(row); attempt++)
-		command('/bin/busybox sleep 1');
-	if (session_alive(row))
-		return {error:'TIMEOUT',message:'已请求断开，但尚未确认该 VPN 会话退出'};
-	return {data:{disconnected:true}};
-}
-
-function online() {
-	let rows=[];
-	for(let path in glob(RUNTIME+'/sessions/*.json') || []) {
-		let row=load(path);if(!session_alive(row))continue;
-		push(rows,{pid:row.pid,username:row.username,type:row.type,dialIp:row.dialIp||'',assignIp:row.assignIp||'',joinedAt:row.joinedAt||''});
-	}
-	return rows;
-}
-function public_config(bus,c,kind,m) {
-	let cfg={...m[kind]};
-	try {check_services(kind,{...m[kind],enabled:true});cfg.serviceAvailable=true;cfg.serviceMessage='';}
+function public_openvpn(m) {
+	let cfg={...m.openvpn};
+	try {check_services('openvpn',{...cfg,enabled:true});cfg.serviceAvailable=true;cfg.serviceMessage='';}
 	catch(e) {cfg.serviceAvailable=false;cfg.serviceMessage=e.message || sprintf('%s', e);}
-	if(kind=='users') {
-		cfg.users=map(cfg.users,(u)=>({...u,password:'********'}));cfg.pptpStart=m.pptpd.startIp;cfg.pptpEnd=m.pptpd.endIp;cfg.l2tpStart=m.xl2tpd.startIp;cfg.l2tpEnd=m.xl2tpd.endIp;
-	}else {
-		if(length(cfg.password||''))cfg.password='********';if(length(cfg.ipsecKey||''))cfg.ipsecKey='********';
-		if(kind=='pptp'||kind=='xl2tp') {
-			let status=bus.call('network.interface.'+client_interface(kind),'status',{}) || {};
-			cfg.status=cfg.enabled?(status.up?1:0):2;cfg.address=(status['ipv4-address'] || [])[0]?.address || '';
-			if(kind=='xl2tp')cfg.serverEnabled=m.xl2tpd.enabled;
-		}
-		if(kind=='openvpn') {let status=load(RUNTIME+'/openvpn-up.json');cfg.status=cfg.enabled?(session_alive(status)?1:0):2;cfg.configUploaded=!!stat('/etc/mp716-vpn/client.ovpn');}
-		if((kind=='pptpd'||kind=='xl2tpd')&&!c.get(CONFIG,kind,'data')) {
-			let value=c.get('network','lan','ipaddr'), address=type(value)=='array'?value[0]:value;
-			if(address)cfg.primaryDns=split(address,'/')[0];
-		}
-	}
+	if(length(cfg.password||''))cfg.password='********';
+	let status=load(RUNTIME+'/openvpn-up.json');
+	cfg.status=cfg.enabled?(session_alive(status)?1:0):2;
+	cfg.configUploaded=!!stat('/etc/mp716-vpn/client.ovpn');
 	return cfg;
-}
-function check_pool(bus,cfg) {
-	for(let iface in bus.call('network.interface','dump',{})?.interface || []) {
-		if(match(iface.interface || '',/^mp716_vpn_/))continue;
-		for(let address in iface['ipv4-address'] || []) {
-			let width=1;for(let i=0;i<32-address.mask;i++)width*=2;
-			let start=int(number_ip(address.address)/width)*width, end=start+width-1;
-			if(number_ip(cfg.startIp)<=end && number_ip(cfg.endIp)>=start)die('VPN 地址池与当前网络重叠');
-		}
-	}
 }
 function transaction(c,owner,fn,extra,kind) {
 	let t=begin(owner,[CONFIG,'network','firewall'],kind || 'vpn',150,extra);
@@ -255,13 +207,15 @@ function wireguard_post(bus,c,owner,sub,body,m) {
 export function route_vpn(bus,method,path,body,owner) {
 	if(index(path,'vpn/')!=0)return null;
 	if(!match(owner || '',/^[a-f0-9]{32}$/))return {error:'VALIDATION',message:'无效会话'};
-	let kind=substr(path,4), c=cursor();
+	let kind=substr(path,4);
+	if(kind!='openvpn' && kind!='openvpn/upload' && index(kind,'wireguard/')!=0)
+		return {error:'NOT_IMPLEMENTED',message:'当前固件仅提供 OpenVPN 客户端和 WireGuard 智能加速'};
+	let c=cursor();
 	try {
 		let m=models(c);
 		m.wg=wg_models(c);
 		if(method=='GET') {
-			if(kind=='online')return {data:online()};
-			if(index(VPN_KINDS,kind)>=0)return {data:public_config(bus,c,kind,m)};
+			if(kind=='openvpn')return {data:public_openvpn(m)};
 			if(index(kind,'wireguard/')==0)return wireguard_get(bus,substr(kind,10),m);
 			return null;
 		}
@@ -272,10 +226,9 @@ export function route_vpn(bus,method,path,body,owner) {
 		try {result=(function(){
 			expire();if(blocking_pending())return {error:'DEVICE_BUSY',message:'请先确认或撤销当前配置'};dismiss_failed_pending();
 			if(index(kind,'wireguard/')==0)return wireguard_post(bus,c,owner,substr(kind,10),body,m);
-			if(kind=='online/disconnect') return disconnect_session(body.pid);
 			if(kind=='openvpn/upload') {
 				let files=upload_files(body,owner), extras=map(keys(files),(n)=>'/etc/mp716-vpn/'+n);
-				vpn_plan(m,(path)=>files[pop(split(path,'/'))] ?? readfile(path),'');
+				openvpn_plan(m,(path)=>files[pop(split(path,'/'))] ?? readfile(path));
 				return transaction(c,owner,()=>{
 					mkdir('/etc/mp716-vpn',0700);chmod('/etc/mp716-vpn',0700);
 					for(let name,raw in files) {
@@ -286,13 +239,12 @@ export function route_vpn(bus,method,path,body,owner) {
 					m.openvpn.configUploaded=!!stat('/etc/mp716-vpn/client.ovpn');save(c,'openvpn',m.openvpn);
 				},extras);
 			}
-			if(index(VPN_KINDS,kind)<0)return {error:'NOT_IMPLEMENTED',message:'未知 VPN 接口'};
+			if(kind!='openvpn')return {error:'NOT_IMPLEMENTED',message:'未知 VPN 接口'};
 			let cfg=validate_vpn(kind,body.config || body,m[kind],m);check_services(kind,cfg);
-			if((kind=='pptpd'||kind=='xl2tpd')&&cfg.enabled)check_pool(bus,cfg);
 			if(kind=='openvpn'&&cfg.enabled&&cfg.mode==1&&!stat('/etc/mp716-vpn/client.ovpn'))die('请先上传 OpenVPN 配置文件');
 			m[kind]=cfg;
 			for(let name in VPN_KINDS)m[name]=validate_vpn(name,m[name],null,m);
-			vpn_plan(m,readfile,'');
+			openvpn_plan(m,readfile);
 			return transaction(c,owner,()=>{save(c,kind,cfg);sync_network(c,m,bus);});
 		})();}catch(e){result={error:'VALIDATION',message:e.message || sprintf('%s', e)};}
 		release();return result;

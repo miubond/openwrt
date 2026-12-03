@@ -3,19 +3,29 @@ START=99
 STOP=10
 USE_PROCD=1
 
+extra_command "report_now" "Queue a report for the running cloud agent"
+
+report_now() {
+	if [ "$(uci -q get mp716_cloud.main.enabled)" != '1' ] || ! service_running; then
+		echo "MP716 cloud reporting is disabled or stopped." >&2
+		return 1
+	fi
+	/usr/sbin/mp716-cloud-agent --trigger
+}
+
 start_service() {
 	[ -f /etc/config/mp716_cloud ] || {
 		mkdir -p /etc/config
 		cat > /etc/config/mp716_cloud <<'EOF'
 config main 'main'
 	option enabled '0'
-	option server 'vpn.x.cloudlink.hk'
-	option port '9527'
-	option http_port '80'
-	option allow_http_fallback '0'
+	option report_url ''
+	option allow_trusted_tcp '0'
+	option wg_download_host ''
 	option secret ''
 	option imei ''
-	option http_path '/api/v1/router/report'
+	option imei_at_port ''
+	option imei_qmi_device ''
 EOF
 		chmod 600 /etc/config/mp716_cloud
 	}

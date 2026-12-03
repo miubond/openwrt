@@ -23,6 +23,9 @@ def digest(path):
 
 
 def verify(image, unsquashfs, web_report, staged_root):
+    web_profile_hash = digest(PROJECT / "config/native-web-vpn.patch")
+    if web_report.get("firmware_web_profile_sha256") != web_profile_hash:
+        raise ValueError("Vue build report does not match the firmware VPN profile")
     budget = check_sysupgrade_image(image)
     if not budget.ok:
         raise ValueError(budget.reason)
@@ -69,6 +72,7 @@ def verify(image, unsquashfs, web_report, staged_root):
             "flash_span_bytes": budget.flash_image_bytes,
             "overlay_bytes": free,
             "api_contract": web_report["api_contract"],
+            "firmware_web_profile_sha256": web_profile_hash,
             "unified_bin_supported": (root / verifier).is_file()
             and b'"unified_bin"' in (root / verifier).read_bytes()
             and b"apply_in_place" in (root / "usr/share/mp716/httpd.uc").read_bytes(),

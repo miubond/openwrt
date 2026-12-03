@@ -1,29 +1,35 @@
 'use strict';
 /**
- * Cloud router report client (TCP preferred, HTTP fallback via helper).
- * IMEI: LAN MAC without colons (uppercase); optional UCI mp716_cloud.main.imei.
+ * Report via HTTPS, HTTP telemetry, or TCP on a trusted local network.
+ * IMEI: read the modem, or use the hardware IMEI configured by the operator.
  */
-import { readfile, writefile, mkdir, chmod, stat, unlink } from 'fs';
+import { readfile, writefile, mkdir, chmod, stat, rename, unlink } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
 import { command, acquire, release, expire, blocking_pending } from '/usr/share/mp716/admin-state.uc';
+import { active_wan_device } from '/usr/share/mp716/network-values.uc';
+import { request as https_request, telemetry_request } from '/usr/share/mp716/cloud-https.uc';
+import { read_modem_imei } from '/usr/share/mp716/modem-imei.uc';
 import { models, sync_network } from '/usr/share/mp716/vpn.uc';
 import {
-	parse_client_conf, validate_client, wg_models, wg_context, wg_require, wg_status, WG_CLIENT_IF,
+	parse_client_conf, validate_client, cidr4, wg_defaults, wg_models, wg_context, wg_require, wg_status, WG_CLIENT_IF
 } from '/usr/share/mp716/wireguard.uc';
 import {
-	mac_ok, derive_imei, default_state, normalize_state, parse_response, report_json,
-	traffic_after_delta, vpn_fields_present, boot_reset_serial,
-	filter_command, vpn_url_allowed, vpn_connected,
+	mac_ok, default_state, normalize_state, bind_device_identity, bind_command_endpoint, parse_response, report_json,
+	traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
+	filter_command, report_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
 const STATE_DIR = '/etc/mp716-cloud';
 const STATE_FILE = STATE_DIR + '/state.json';
 const WG_CONF = STATE_DIR + '/wgclient.conf';
-const IO_HELPER = '/usr/share/mp716/cloud-report-io.sh';
-const DEFAULT_SERVER = 'vpn.x.cloudlink.hk';
-const DEFAULT_PORT = 9527;
-const DEFAULT_NEXT = 60;
+const REPORT_FILE = '/tmp/mp716-cloud/report.json';
+const REPORT_ENDPOINT_FILE = '/tmp/mp716-cloud/report.endpoint';
+const RESPONSE_FILE = '/tmp/mp716-cloud/response.json';
+const QOS_STAMP = '/tmp/mp716-cloud/limitspeed.scope';
+const CLIENT_MAX_RELOAD = '/tmp/mp716-cloud/client-max.reload';
+const HEALTH_UPLINK = '/tmp/mp716-cloud/health.uplink';
+const FRAME_MAX = 65536;
 
 function quote(s) {
 	return "'" + replace(sprintf('%s', s), "'", "'\\''") + "'";
@@ -33,7 +39,7 @@ function logmsg(msg) {
 	command('logger -t mp716-cloud-report ' + quote(substr(sprintf('%s', msg), 0, 200)));
 }
 
-export function b64_encode(text) {
+function b64_encode(text) {
 	mkdir('/tmp/mp716-cloud', 0700);
 	writefile('/tmp/mp716-cloud/b64.in', type(text) == 'string' ? text : '');
 	let r = command('base64 /tmp/mp716-cloud/b64.in 2>/dev/null || busybox base64 /tmp/mp716-cloud/b64.in 2>/dev/null || openssl base64 -A -in /tmp/mp716-cloud/b64.in 2>/dev/null');
@@ -41,7 +47,7 @@ export function b64_encode(text) {
 	return replace(trim(r.output || ''), /\s+/g, '');
 };
 
-export function b64_decode(text) {
+function b64_decode(text) {
 	if (type(text) != 'string' || !length(text))
 		return '';
 	mkdir('/tmp/mp716-cloud', 0700);
@@ -53,7 +59,7 @@ export function b64_decode(text) {
 	return r.output || '';
 };
 
-export function load_state() {
+function load_state() {
 	let raw = readfile(STATE_FILE, 65537);
 	if (!stat(STATE_FILE))
 		return default_state();
@@ -67,7 +73,7 @@ export function load_state() {
 	catch (e) { die('云端状态文件损坏，保留原文件等待恢复'); }
 };
 
-export function save_state(state) {
+function save_state(state) {
 	mkdir(STATE_DIR, 0700);
 	chmod(STATE_DIR, 0700);
 	let body = sprintf('%J\n', normalize_state(state));
@@ -82,31 +88,48 @@ export function save_state(state) {
 	chmod(STATE_FILE, 0600);
 };
 
-function ensure_cloud_uci(c) {
-	if (!stat('/etc/config/mp716_cloud')) {
-		writefile('/etc/config/mp716_cloud',
-			"config main 'main'\n\toption enabled '0'\n\toption server '" + DEFAULT_SERVER +
-			"'\n\toption port '" + DEFAULT_PORT + "'\n\toption http_port '80'\n\toption allow_http_fallback '0'\n\toption secret ''\n\toption imei ''\n\toption http_path '/api/v1/router/report'\n");
-		chmod('/etc/config/mp716_cloud', 0600);
-		c.load('mp716_cloud');
-	}
-	if (!c.get('mp716_cloud', 'main'))
-		c.set('mp716_cloud', 'main', 'main');
+function cloud_cfg(c) {
+	let endpoint = report_endpoint(trim(c.get('mp716_cloud', 'main', 'report_url') || ''),
+		c.get('mp716_cloud', 'main', 'allow_trusted_tcp') == '1');
+	let imei = report_imei(c.get('mp716_cloud', 'main', 'imei'));
+	let authenticated = endpoint?.authenticated == true;
+	return {
+		enabled: !!endpoint && c.get('mp716_cloud', 'main', 'enabled') == '1' &&
+			(!authenticated || !!stat('/usr/share/mp716/strict-uclient-tls')),
+		authenticated,
+		commands: authenticated || endpoint?.transport == 'tcp',
+		transport: endpoint?.transport,
+		report_url: endpoint?.url,
+		server: endpoint?.server,
+		port: endpoint?.port,
+		wg_download_host: trim(c.get('mp716_cloud', 'main', 'wg_download_host') || '') || endpoint?.server,
+		secret: authenticated ? trim(c.get('mp716_cloud', 'main', 'secret') || '') : '',
+		factory_imei_fallback: authenticated && c.get('mp716_cloud', 'main', 'factory_imei_fallback') == '1',
+		vpn_only: authenticated && c.get('mp716_cloud', 'main', 'vpn_only') == '1',
+		wg_split_host: trim(c.get('mp716_cloud', 'main', 'wg_split_host') || ''),
+		imei,
+		imei_at_port: trim(c.get('mp716_cloud', 'main', 'imei_at_port') || ''),
+		imei_qmi_device: trim(c.get('mp716_cloud', 'main', 'imei_qmi_device') || ''),
+	};
 }
 
-function cloud_cfg(c) {
-	return {
-		// Neither installed reporting transport authenticates the server. Keep
-		// reports and cloud commands disabled even for restored configurations.
-		enabled: false,
-		server: trim(c.get('mp716_cloud', 'main', 'server') || DEFAULT_SERVER),
-		port: int(c.get('mp716_cloud', 'main', 'port') || DEFAULT_PORT),
-		http_port: int(c.get('mp716_cloud', 'main', 'http_port') || 80),
-		secret: trim(c.get('mp716_cloud', 'main', 'secret') || ''),
-		imei: trim(c.get('mp716_cloud', 'main', 'imei') || ''),
-		http_path: trim(c.get('mp716_cloud', 'main', 'http_path') || '/api/v1/router/report'),
-		allow_http: false,
-	};
+function current_imei(cfg, id) {
+	return read_modem_imei(cfg.imei_at_port, cfg.imei_qmi_device) || cfg.imei || (cfg.factory_imei_fallback ? id : '');
+}
+
+function factory_device_id() {
+	if (trim(readfile('/tmp/sysinfo/board_name') || '') != 'yunxm,mp716') return '';
+	let found = [];
+	for (let line in split(readfile('/proc/mtd', 4096) || '', '\n')) {
+		let row = match(line, /^(mtd[0-9]+): 00010000 00010000 "[Ff]actory"$/);
+		if (row) push(found, row[1]);
+	}
+	if (length(found) != 1) return '';
+	let bytes = readfile('/dev/' + found[0] + 'ro', 10);
+	if (length(bytes || '') != 10) return '';
+	let id = '';
+	for (let i = 4; i < 10; i++) id += sprintf('%02X', ord(bytes, i));
+	return report_device_id(id);
 }
 
 function lan_mac(c, bus) {
@@ -129,7 +152,7 @@ function lan_ip(c) {
 	return split(ip, '/')[0] || '192.168.199.1';
 }
 
-function wifi_fields(c) {
+function wifi_fields(c, include_key) {
 	let ssid = '', key = '', hidden = 0, conn = 0, ap = null;
 	c.foreach('wireless', 'wifi-iface', (row) => {
 		if (ap || (row.disabled ?? '0') == '1') return;
@@ -138,7 +161,7 @@ function wifi_fields(c) {
 	});
 	if (ap) {
 		ssid = ap.ssid || '';
-		key = ap.key || '';
+		key = include_key ? (ap.key || '') : '';
 		hidden = (ap.hidden || '0') == '1' ? 1 : 0;
 	}
 	let st = command("iw dev 2>/dev/null | awk '/Interface/{iface=$2} /type AP/{print iface}' | head -1");
@@ -150,75 +173,54 @@ function wifi_fields(c) {
 	return { ssid, key: b64_encode(key), hidden, conn_cnt: conn };
 }
 
-function active_wan(bus) {
-	let selected = null;
-	for (let name in ['wan', 'wan_usb']) {
-		let st = bus?.call('network.interface.' + name, 'status', {});
-		if (st?.up && (!selected || int(st.metric || 0) < int(selected.metric || 0))) selected = st;
-	}
-	return selected;
+function selected_wan_device(bus) {
+	try {
+		let dev = active_wan_device(bus);
+		if (dev) return dev;
+	} catch (e) {}
+	try {
+		let status = bus?.call('network.interface.wan6', 'status', {});
+		let dev = status?.l3_device || status?.device;
+		if (status?.up && type(dev) == 'string' && match(dev, /^[A-Za-z0-9_.-]+$/)) return dev;
+	} catch (e) {}
+	return null;
 }
 
-function wan_byte_total(bus) {
-	try {
-		let st = active_wan(bus);
-		let dev = st?.l3_device || st?.device;
-		if (type(dev) == 'string' && length(dev) && match(dev, /^[A-Za-z0-9_.-]+$/)) {
-			let rx = int(trim(readfile('/sys/class/net/' + dev + '/statistics/rx_bytes', 64) || '0'));
-			let tx = int(trim(readfile('/sys/class/net/' + dev + '/statistics/tx_bytes', 64) || '0'));
-			if (rx >= 0 && tx >= 0) return rx + tx;
-		}
-	} catch (e) {}
-	return -1;
+function wan_uplink(bus) {
+	let device = selected_wan_device(bus);
+	if (!device) return null;
+	let ifindex = int(trim(readfile('/sys/class/net/' + device + '/ifindex', 32) || '0'));
+	return ifindex > 0 ? { device, ifindex } : null;
+}
+
+function wan_sample(uplink) {
+	if (!uplink) return null;
+	let path = '/sys/class/net/' + uplink.device;
+	let rx = trim(readfile(path + '/statistics/rx_bytes', 64) || '');
+	let tx = trim(readfile(path + '/statistics/tx_bytes', 64) || '');
+	if (!match(rx, /^[0-9]+$/) || !match(tx, /^[0-9]+$/) ||
+		int(trim(readfile(path + '/ifindex', 32) || '0')) != uplink.ifindex) return null;
+	return { ...uplink, bytes: int(rx) + int(tx) };
 }
 
 function network_ready(bus) {
-	try {
-		if (bus?.call('network.interface.wan', 'status', {})?.up)
-			return true;
-	} catch (e) {}
-	return length(trim(command('ip -4 route show default 2>/dev/null | head -1').output || '')) > 0;
-}
-
-function io_exchange(cfg, body) {
-	mkdir('/tmp/mp716-cloud', 0700);
-	let body_path = '/tmp/mp716-cloud/report.json';
-	let secret_path = '/tmp/mp716-cloud/secret';
-	writefile(body_path, body);
-	writefile(secret_path, cfg.secret || '');
-	chmod(body_path, 0600);
-	chmod(secret_path, 0600);
-	let cmd = IO_HELPER + ' auto ' + quote(cfg.server) + ' ' + cfg.port + ' ' + cfg.http_port + ' ' +
-		quote(secret_path) + ' ' + quote(body_path) + ' ' + quote(cfg.http_path);
-	let r = command(cmd);
-	unlink(secret_path);
-	if (r.code != 0)
-		die('上报通信失败: ' + trim(r.output || ('exit ' + r.code)));
-	return r.output || '';
+	for (let name in ['wan', 'wan_usb', 'wan6']) {
+		try {
+			if (bus?.call('network.interface.' + name, 'status', {})?.up) return true;
+		} catch (e) {}
+	}
+	return length(trim(command('ip -4 route show default 2>/dev/null; ip -6 route show default 2>/dev/null').output || '')) > 0;
 }
 
 function download_text(url) {
-	if (!vpn_url_allowed(url, cloud_cfg(cursor()).server))
+	if (index(url, 'https://') != 0 || !vpn_url_allowed(url, cloud_cfg(cursor()).wg_download_host))
 		die('vpn_file URL 无效');
-	mkdir('/tmp/mp716-cloud', 0700);
-	let out = '/tmp/mp716-cloud/wg.conf';
-	// curl does not follow redirects without -L. Limit time and bytes, verify TLS.
-	let r = command('timeout 30 curl --fail --silent --show-error --proto =http,https --max-time 25 --max-filesize 8192 -o ' +
-		quote(out) + ' -- ' + quote(url) + ' 2>/tmp/mp716-cloud/wget.err');
-	if (r.code != 0 || !stat(out)) {
-		unlink(out);
-		die('下载 WireGuard 配置失败');
-	}
-	let raw = readfile(out, 8193);
-	unlink(out);
-	if (!raw || length(raw) > 8192)
-		die('WireGuard 配置过大或为空');
-	parse_client_conf(raw); // Validate before touching the last usable configuration.
+	let raw = https_request(url, { max_bytes: 8192, timeout_ms: 15000 });
+	if (!raw || length(raw) > 8192) die('下载 WireGuard 配置失败');
 	return raw;
 }
 
-function wifi_apply(cmd) {
-	let c = cursor();
+function cloud_ap(c) {
 	let ap = 'default_radio0';
 	if (!c.get('wireless', ap)) {
 		c.foreach('wireless', 'wifi-iface', (row) => {
@@ -226,6 +228,12 @@ function wifi_apply(cmd) {
 				ap = row['.name'];
 		});
 	}
+	return ap;
+}
+
+function wifi_apply(cmd) {
+	let c = cursor();
+	let ap = cloud_ap(c);
 	if (!c.get('wireless', ap) && !c.set('wireless', ap, 'wifi-iface'))
 		die('无法准备无线接口');
 	if (cmd.ssid != null) {
@@ -269,7 +277,7 @@ function enforce_client_max(max) {
 	}
 }
 
-function apply_limitspeed(value, server, port) {
+function apply_limitspeed(value, server, port, device) {
 	value = int(value);
 	let c = cursor();
 	if (value <= 1) {
@@ -307,10 +315,8 @@ function apply_limitspeed(value, server, port) {
 	}
 	if (!c.get('sqm', 'mp716_wan') && !c.set('sqm', 'mp716_wan', 'queue'))
 		die('无法创建 QoS 队列');
-	let bus = connect();
-	let wan = active_wan(bus);
-	let device = wan?.l3_device || wan?.device;
-	if (!device || !match(device, /^[A-Za-z0-9_.-]+$/)) die('WAN 设备不可用');
+	device = device || selected_wan_device(connect());
+	if (!device) die('WAN 设备不可用');
 	c.set('sqm', 'mp716_wan', 'interface', device);
 	c.set('sqm', 'mp716_wan', 'enabled', '1');
 	// Wire protocol KB/s -> SQM kbit/s (1 KB = 1024 bytes).
@@ -338,35 +344,28 @@ function save_wg_client(c, cfg) {
 		die('无法提交云控 WireGuard');
 }
 
-function wg_disconnect(bus) {
+function wg_disconnect(bus, erase_profile) {
+	if (erase_profile && !bus) die('暂时无法清理旧身份的 WireGuard 网络');
 	let c = cursor();
 	let m = models(c);
 	m.wg = wg_models(c);
-	let cfg = { ...m.wg.wgclient, enabled: false };
+	let cfg = erase_profile ? wg_defaults('wgclient') : { ...m.wg.wgclient, enabled: false };
 	save_wg_client(c, cfg);
 	m.wg.wgclient = cfg;
 	sync_network(c, m, bus);
 	if (!c.commit('network') || !c.commit('firewall')) die('无法提交 WireGuard 网络配置');
 	chmod('/etc/config/network', 0600);
-	command('/bin/ubus call network reload >/dev/null 2>&1 || true');
-	command('/etc/init.d/firewall reload >/dev/null 2>&1 || true');
+	let network = command('/bin/ubus call network reload >/dev/null 2>&1');
+	let firewall = command('/etc/init.d/firewall reload >/dev/null 2>&1');
 	command('/bin/ubus call network.interface.' + WG_CLIENT_IF + ' down >/dev/null 2>&1 || true');
+	if (erase_profile) {
+		if (stat('/sys/class/net/' + WG_CLIENT_IF) && command('ip link set dev ' + WG_CLIENT_IF + ' down').code != 0)
+			die('无法停用旧 WireGuard 接口');
+		if (network.code != 0 || firewall.code != 0) die('无法重载旧 WireGuard 网络');
+	}
 }
 
-function wg_connect_from_conf(bus, raw, enable) {
-	wg_require();
-	let parsed = parse_client_conf(raw);
-	let input = parsed.config;
-	input.enabled = true; // Validate required fields even when saving a stopped tunnel.
-	if (input.routeMode == 'global')
-		input.allowGlobalRoute = true;
-	let c = cursor();
-	let m = models(c);
-	m.wg = wg_models(c);
-	let cfg = validate_client(input, m.wg.wgclient, wg_context(c, bus, m));
-	cfg.enabled = !!enable;
-	if (cfg.routeMode == 'global')
-		cfg.allowGlobalRoute = true;
+function wg_apply_client(c, m, bus, cfg) {
 	save_wg_client(c, cfg);
 	m.wg.wgclient = cfg;
 	sync_network(c, m, bus);
@@ -374,7 +373,7 @@ function wg_connect_from_conf(bus, raw, enable) {
 	chmod('/etc/config/network', 0600);
 	if (command('/bin/ubus call network reload >/dev/null 2>&1').code != 0) die('WireGuard 网络重载失败');
 	if (command('/etc/init.d/firewall reload >/dev/null 2>&1').code != 0) die('WireGuard 防火墙重载失败');
-	if (enable) {
+	if (cfg.enabled) {
 		if (command('/bin/ubus call network.interface.' + WG_CLIENT_IF + ' up >/dev/null 2>&1').code != 0) die('WireGuard 启动失败');
 		writefile('/tmp/mp716-cloud/last-vpn-attempt', split(readfile('/proc/uptime') || '0', ' ')[0]);
 	} else {
@@ -382,40 +381,91 @@ function wg_connect_from_conf(bus, raw, enable) {
 	}
 }
 
+function wg_connect_from_conf(bus, raw, enable, save_profile) {
+	wg_require();
+	let input = parse_client_conf(raw).config;
+	let c = cursor();
+	let host = cloud_cfg(c).wg_split_host;
+	if (host) {
+		let target = cidr4(host + '/32');
+		if (!target) die('WireGuard 分流目标无效');
+		let networks = map(input.peer.allowedIPs, cidr4);
+		if (input.routeMode != 'global' && !length(filter(networks,
+			(net) => net && target.value >= net.network && target.value < net.network + net.size)))
+			die('WireGuard 配置未授权分流目标');
+		input.routeMode = 'split';
+		input.useDns = false;
+		input.dns = [];
+		input.peer.allowedIPs = [host + '/32'];
+	}
+	input.enabled = true; // Validate even when saving a stopped tunnel.
+	if (input.routeMode == 'global') input.allowGlobalRoute = true;
+	let m = models(c);
+	m.wg = wg_models(c);
+	let previous = m.wg.wgclient;
+	let cfg = validate_client(input, previous, wg_context(c, bus, m));
+	cfg.enabled = !!enable;
+	if (cfg.routeMode == 'global') cfg.allowGlobalRoute = true;
+	let staged = WG_CONF + '.new';
+	let failure = null;
+	try {
+		if (save_profile && (writefile(staged, raw) != length(raw) || !chmod(staged, 0600)))
+			die('无法暂存 WireGuard 配置');
+		try {
+			wg_apply_client(c, m, bus, cfg);
+			if (save_profile && command('/usr/sbin/mp716-cloud-agent --store ' + quote(staged) + ' ' + quote(WG_CONF)).code != 0)
+				die('无法保存 WireGuard 配置');
+		} catch (e) {
+			try {
+				let rollback = cursor();
+				let old = models(rollback);
+				old.wg = wg_models(rollback);
+				wg_apply_client(rollback, old, bus, previous);
+			} catch (_) { logmsg('WireGuard rollback failed'); }
+			die(e);
+		}
+	} catch (e) { failure = e; }
+	if (save_profile) unlink(staged);
+	if (failure != null) die(failure);
+}
+
 function apply_vpn(cmd, state, bus) {
 	let desired = cmd.vpn_status ?? state.vpn_status;
 	// Explicit stop survives a failed download and must never auto-reconnect.
-	if (cmd.vpn_status == 0) { state.vpn_status = 0; save_state(state); }
-	wg_disconnect(bus);
+	if (cmd.vpn_status == 0) {
+		state.vpn_status = 0;
+		save_state(state);
+		wg_disconnect(bus);
+	}
 	let raw = cmd.vpn_file != null ? download_text(cmd.vpn_file) : readfile(WG_CONF, 8193);
 	if (!raw && desired == 1) die('缺少 WireGuard 配置');
-	if (raw) {
-		// Full semantic validation precedes promotion of the last usable conf.
-		wg_connect_from_conf(bus, raw, false);
-		if (cmd.vpn_file != null) {
-			if (writefile(WG_CONF + '.new', raw) != length(raw)) die('无法暂存 WireGuard 配置');
-			chmod(WG_CONF + '.new', 0600);
-			if (command('/usr/sbin/mp716-cloud-agent --store ' + quote(WG_CONF + '.new') + ' ' + quote(WG_CONF)).code != 0)
-				die('无法保存 WireGuard 配置');
-		}
-	}
+	if (raw) wg_connect_from_conf(bus, raw, desired == 1, cmd.vpn_file != null);
 	state.vpn_status = desired;
 	if (cmd.vpn_account != null) state.vpn_account = cmd.vpn_account;
 	if (cmd.vpn_key != null) state.vpn_key = cmd.vpn_key;
 	save_state(state);
-	if (desired == 1) wg_connect_from_conf(bus, raw, true);
 }
 
-export function apply_command(cmd, state, cfg, bus) {
+function apply_command(cmd, state, cfg, bus, command_id) {
 	cmd = filter_command(cmd, (k) => logmsg('ignored unknown command field: ' + k));
 	if (cmd.key != null) {
 		let plain = b64_decode(cmd.key);
 		if (length(plain) < 8 || length(plain) > 63 || index(plain, '\x00') >= 0 || match(plain, /[\r\n]/)) die('WiFi 密码无效');
 	}
+	bind_command_endpoint(state, cfg.report_url);
 	cmd = { ...state.pending_command, ...cmd };
+	if (cfg.vpn_only)
+		for (let k in keys(cmd))
+			if (index(['vpn_status', 'vpn_file', 'vpn_account', 'vpn_key'], k) < 0) delete cmd[k];
+	if (cmd.server != null || cmd.port != null) {
+		logmsg('report endpoint changes require local configuration');
+		delete cmd.server;
+		delete cmd.port;
+	}
 	state.pending_command = cmd;
+	if (command_id != null) state.command_ack = command_id;
 	save_state(state);
-	let queue = [], reconnect = false;
+	let queue = [];
 	if (cmd.ssid != null || cmd.key != null || cmd.hidden != null || cmd.client_max != null)
 		push(queue, { name: 'wifi', run: () => {
 			wifi_apply(cmd);
@@ -425,15 +475,7 @@ export function apply_command(cmd, state, cfg, bus) {
 		state.amound_end = cmd.amound_end; state.amound_start = cmd.amound_end;
 		state.traffic_remainder = 0;
 	} });
-	if (cmd.server != null || cmd.port != null) push(queue, { name: 'endpoint', run: () => {
-		let c = cursor(); ensure_cloud_uci(c);
-		if (cmd.server != null) c.set('mp716_cloud', 'main', 'server', cmd.server);
-		if (cmd.port != null) c.set('mp716_cloud', 'main', 'port', sprintf('%d', cmd.port));
-		if (!c.commit('mp716_cloud')) die('服务器配置提交失败');
-		cfg.server = cmd.server ?? cfg.server; cfg.port = cmd.port ?? cfg.port;
-		reconnect = true;
-	} });
-	if (cmd.limitspeed != null || ((cmd.server != null || cmd.port != null) && state.limitspeed == 1))
+	if (cmd.limitspeed != null)
 		push(queue, { name: 'qos', run: () => {
 			let value = cmd.limitspeed ?? state.limitspeed;
 			apply_limitspeed(value, cfg.server, cfg.port); state.limitspeed = value;
@@ -444,14 +486,14 @@ export function apply_command(cmd, state, cfg, bus) {
 		try {
 			task.run();
 			let fields = task.name == 'wifi' ? ['ssid','key','hidden','client_max'] :
-				task.name == 'traffic' ? ['amound_end'] : task.name == 'endpoint' ? ['server','port'] :
+				task.name == 'traffic' ? ['amound_end'] :
 				task.name == 'qos' ? ['limitspeed'] : ['vpn_file','vpn_status','vpn_account','vpn_key'];
 			for (let k in fields) delete state.pending_command[k];
 			save_state(state);
 		}
 		catch (e) { logmsg('task failed: ' + task.name); }
 	}
-	return { state, reconnect };
+	return state;
 };
 
 function actual_vpn_status(bus) {
@@ -459,25 +501,90 @@ function actual_vpn_status(bus) {
 	catch (e) { return 0; }
 }
 
-export function cmd_health() {
-	if (!cloud_cfg(cursor()).enabled) return 0;
-	let now = int(split(readfile('/proc/uptime') || '0', ' ')[0]);
-	let last = int(readfile('/tmp/mp716-cloud/last-health') || '-30');
-	if (now >= last && now - last < 30) return 0;
-	if (!acquire()) return 0;
+function apply_client_max(value) {
+	let c = cursor();
+	let configured = c.get('wireless', cloud_ap(c), 'max_num_sta') || null;
+	if (configured != (value > 0 ? sprintf('%d', value) : null) || stat(CLIENT_MAX_RELOAD)) {
+		if (writefile(CLIENT_MAX_RELOAD, '1') != 1) die('无法暂存接入数恢复任务');
+		wifi_apply({ client_max: value });
+		unlink(CLIENT_MAX_RELOAD);
+	}
+	enforce_client_max(value);
+}
+
+function stale_vpn_policy() {
+	let old_vpn = wg_models(cursor()).wgclient;
+	return !!(stat(WG_CONF) || old_vpn.enabled || old_vpn.privateKey || stat('/sys/class/net/' + WG_CLIENT_IF));
+}
+
+function clear_identity_policy(state, cfg, bus) {
+	if (state.identity_cleanup.vpn || stale_vpn_policy()) wg_disconnect(bus, true);
+	for (let path in [WG_CONF, WG_CONF + '.new']) {
+		if (stat(path) && !unlink(path)) die('无法清理旧 WireGuard 配置');
+	}
+	if (state.identity_cleanup.qos) {
+		apply_limitspeed(0, cfg.server, cfg.port);
+		if (command('nft list table inet mp716_cloud_limit >/dev/null 2>&1').code == 0)
+			die('无法清理旧身份的限速规则');
+	}
+	if (state.identity_cleanup.client_max || stat(CLIENT_MAX_RELOAD)) apply_client_max(0);
+	for (let path in [QOS_STAMP, HEALTH_UPLINK, '/tmp/mp716-cloud/last-health', '/tmp/mp716-cloud/last-vpn-attempt'])
+		unlink(path);
+}
+
+function ensure_report_identity(cfg, id, imei, bus) {
+	let previous = load_state();
+	if (previous.device_id == id && previous.device_imei == imei &&
+		(!cfg.commands || !previous.identity_cleanup)) return previous;
+	if (!acquire()) die('设备身份切换等待配置锁');
+	let state;
 	try {
 		expire();
-		if (!blocking_pending()) {
-			writefile('/tmp/mp716-cloud/last-health', sprintf('%d', now));
-			let state = load_state();
-			if (length(keys(state.pending_command || {}))) apply_command(state.pending_command, state, cloud_cfg(cursor()), connect());
-			vpn_reconnect_if_needed(state, connect());
-			enforce_client_max(state.client_max);
+		if (blocking_pending()) die('Web 配置等待确认');
+		previous = load_state();
+		state = bind_device_identity(previous, id, imei);
+		if (!state) die('出厂设备标识无效');
+		if (cfg.commands && state.identity_cleanup) {
+			if (state.device_id != previous.device_id) {
+				if (!state.identity_cleanup.vpn) state.identity_cleanup.vpn = stale_vpn_policy();
+				save_state(state);
+			}
+			clear_identity_policy(state, cfg, bus);
+			state.identity_cleanup = null;
 		}
+		save_state(state);
 	} catch (e) { release(); die(e); }
 	release();
-	return 0;
-};
+	return state;
+}
+
+function bound_report_state(id, commands) {
+	let state = load_state();
+	if (!id || state.device_id != id || (commands && state.identity_cleanup)) die('上报身份未完成绑定或已变更');
+	return state;
+}
+
+function reconcile_limitspeed(state, cfg, uplink) {
+	let value = state.limitspeed;
+	let stamp = limitspeed_scope(state, cfg.server, cfg.port, uplink);
+	if (!stamp) {
+		unlink(QOS_STAMP);
+		return;
+	}
+	if (readfile(QOS_STAMP, 1024) == stamp) {
+		if (value == 1 && command('nft list table inet mp716_cloud_limit >/dev/null 2>&1').code == 0) return;
+		if (value > 1) {
+			let c = cursor();
+			let rate = sprintf('%d', int(value * 8192 / 1000));
+			if (c.get('sqm', 'mp716_wan', 'enabled') == '1' && c.get('sqm', 'mp716_wan', 'interface') == uplink.device &&
+				c.get('sqm', 'mp716_wan', 'download') == rate && c.get('sqm', 'mp716_wan', 'upload') == rate &&
+				command('tc qdisc show dev ' + quote(uplink.device) + " 2>/dev/null | grep -q '^qdisc cake '").code == 0) return;
+		}
+	}
+	unlink(QOS_STAMP);
+	apply_limitspeed(value, cfg.server, cfg.port, uplink?.device);
+	writefile(QOS_STAMP, stamp);
+}
 
 function vpn_reconnect_if_needed(state, bus) {
 	if (state.vpn_status != 1) {
@@ -500,37 +607,66 @@ function vpn_reconnect_if_needed(state, bus) {
 	catch (e) { logmsg('vpn reconnect: ' + (e.message || e)); }
 }
 
+function cmd_health(cfg, id, imei, bus, uplink, force) {
+	cfg = cfg ?? cloud_cfg(cursor());
+	if (!cfg.enabled || !cfg.commands) return 0;
+	let now = int(split(readfile('/proc/uptime') || '0', ' ')[0]);
+	let last = int(readfile('/tmp/mp716-cloud/last-health') || '-30');
+	bus = bus ?? connect();
+	uplink = uplink ?? wan_uplink(bus);
+	let scope = sprintf('%J', uplink);
+	if (!force && now >= last && now - last < 30 && readfile(HEALTH_UPLINK, 1024) == scope) return 0;
+	id = id ?? factory_device_id();
+	if (!id) return 0;
+	imei = imei ?? current_imei(cfg, id);
+	ensure_report_identity(cfg, id, imei, bus);
+	if (!acquire()) return 0;
+	try {
+		expire();
+		if (!blocking_pending()) {
+			writefile('/tmp/mp716-cloud/last-health', sprintf('%d', now));
+			writefile(HEALTH_UPLINK, scope);
+			let state = load_state();
+			if (id == state.device_id && !state.identity_cleanup) {
+				if (bind_command_endpoint(state, cfg.report_url)) save_state(state);
+				if (length(keys(state.pending_command))) state = apply_command(state.pending_command, state, cfg, bus);
+				if (!cfg.vpn_only) {
+					try { reconcile_limitspeed(state, cfg, uplink); }
+					catch (e) { logmsg('health limitspeed reconciliation failed'); }
+					try { if (state.client_max > 0) apply_client_max(state.client_max); }
+					catch (e) { logmsg('health client_max reconciliation failed'); }
+				}
+				vpn_reconnect_if_needed(state, bus);
+			}
+		}
+	} catch (e) { release(); die(e); }
+	release();
+	return 0;
+};
+
 /** Boot: restore traffic/VPN/limitspeed; serial_num restarts at 0. */
-export function boot_restore() {
+function boot_restore() {
 	let c = cursor();
 	let cfg = cloud_cfg(c);
 	if (!cfg.enabled) return 0;
 	mkdir(STATE_DIR, 0700);
 	chmod(STATE_DIR, 0700);
 	mkdir('/tmp/mp716-cloud', 0700);
-	let previous = load_state();
-	let state = boot_reset_serial(previous);
-	let boot = trim(readfile('/proc/sys/kernel/random/boot_id') || '');
-	if (boot && previous.counter_boot == boot) state.last_wan_bytes = previous.last_wan_bytes;
-	state.counter_boot = boot;
-	save_state(state);
+	save_state(boot_reset_serial(load_state()));
+	let id = factory_device_id();
+	if (!id) return 0;
+	let imei = current_imei(cfg, id);
 	let bus = connect();
-	try {
-		if (state.limitspeed)
-			apply_limitspeed(state.limitspeed, cfg.server, cfg.port);
-	} catch (e) { logmsg('boot limitspeed: ' + (e.message || e)); }
-	try {
-		if (state.client_max > 0)
-			wifi_apply({client_max: state.client_max});
-	} catch (e) { logmsg('boot client_max: ' + (e.message || e)); }
-	try {
-		vpn_reconnect_if_needed(state, bus);
-	} catch (e) { logmsg('boot vpn: ' + (e.message || e)); }
+	ensure_report_identity(cfg, id, imei, bus);
+	if (cfg.commands) {
+		unlink(QOS_STAMP);
+		cmd_health(cfg, id, imei, bus, null, true);
+	}
 	print('OK\n');
 	return 0;
 };
 
-export function cmd_wan_ready() {
+function cmd_wan_ready() {
 	let bus = connect();
 	if (bus && network_ready(bus)) {
 		print('READY\n');
@@ -540,43 +676,63 @@ export function cmd_wan_ready() {
 	return 1;
 };
 
-export function cmd_endpoint() {
+function cmd_endpoint() {
 	let cfg = cloud_cfg(cursor());
 	if (!cfg.enabled) return 1;
-	print(sprintf("SERVER=%s\nPORT=%d\nHTTP_PORT=%d\nHTTP_PATH=%s\nSECRET=%s\nALLOW_HTTP=%s\n",
-		cfg.server, cfg.port, cfg.http_port, cfg.http_path, cfg.secret,
-		cfg.allow_http ? '1' : '0'));
+	if (cfg.transport == 'tcp')
+		print(sprintf('SERVER=%s\nPORT=%d\n', cfg.server, cfg.port));
+	else
+		print(sprintf('TRANSPORT=%s\n', cfg.transport));
 	return 0;
 };
 
+function cmd_modem_imei() {
+	let cfg = cloud_cfg(cursor());
+	let imei = read_modem_imei(cfg.imei_at_port, cfg.imei_qmi_device);
+	if (!imei) return 1;
+	print(imei + '\n');
+	return 0;
+}
+
 /** Build report JSON to /tmp/mp716-cloud/report.json; persist traffic update. */
-export function cmd_prepare() {
+function cmd_prepare(tcp_target) {
 	let c = cursor();
 	let cfg = cloud_cfg(c);
 	if (!cfg.enabled) {
 		print('DISABLED\n');
 		return 0;
 	}
+	if (cfg.transport == 'tcp' ? cfg.report_url != tcp_target : tcp_target != null) return 1;
+	let id = factory_device_id();
+	if (!id) {
+		logmsg('valid Factory device ID unavailable');
+		print('ERROR device-id\n');
+		return 1;
+	}
+	let imei = current_imei(cfg, id);
+	if (!imei) {
+		logmsg('valid modem IMEI unavailable; report skipped');
+		print('ERROR imei-required\n');
+		return 1;
+	}
 	let bus = connect();
 	if (!bus || !network_ready(bus)) {
 		print('NOT_READY\n');
 		return 1;
 	}
-	cmd_health();
-	let state = load_state();
-	state = traffic_after_delta(state, wan_byte_total(bus));
-	save_state(state);
+	ensure_report_identity(cfg, id, imei, bus);
+	let uplink = wan_uplink(bus);
+	if (cfg.commands) cmd_health(cfg, id, imei, bus, uplink);
+	let boot = trim(readfile('/proc/sys/kernel/random/boot_id') || '');
+	let state = traffic_after_delta(bound_report_state(id, cfg.commands), wan_sample(uplink), boot);
 	let mac = lan_mac(c, bus);
-	let imei = state.device_imei || derive_imei(mac, cfg.imei);
-	if (!length(imei)) {
-		logmsg('IMEI unavailable');
-		print('ERROR imei\n');
-		return 1;
-	}
-	if (!state.device_imei) { state.device_imei = imei; save_state(state); }
-	let wifi = wifi_fields(c);
+	save_state(state);
+	let include_credentials = cfg.authenticated && !cfg.vpn_only;
+	let wifi = wifi_fields(c, include_credentials);
 	let body = report_json({
+		DeviceID: id,
 		IMEI: imei,
+		allow_factory_id: cfg.factory_imei_fallback,
 		MAC: uc(mac),
 		amound_start: state.amound_start,
 		amound_end: state.amound_end,
@@ -587,52 +743,89 @@ export function cmd_prepare() {
 		gateway_ipaddr: lan_ip(c),
 		limitspeed: state.limitspeed,
 		serial_num: state.serial_num,
-		vpn_account: state.vpn_account,
-		vpn_key: state.vpn_key,
+		command_ack: cfg.authenticated ? (state.command_ack_endpoint == cfg.report_url ? state.command_ack : 0) : null,
+		vpn_account: include_credentials ? state.vpn_account : '',
+		vpn_key: include_credentials ? state.vpn_key : '',
 		vpn_status: actual_vpn_status(bus),
 	});
 	mkdir('/tmp/mp716-cloud', 0700);
-	if (writefile('/tmp/mp716-cloud/report.json', body) != length(body)) die('无法暂存上报');
-	chmod('/tmp/mp716-cloud/report.json', 0600);
+	unlink(REPORT_ENDPOINT_FILE);
+	if (writefile(REPORT_FILE, body) != length(body)) die('无法暂存上报');
+	chmod(REPORT_FILE, 0600);
+	if (writefile(REPORT_ENDPOINT_FILE, cfg.report_url) != length(cfg.report_url) || !chmod(REPORT_ENDPOINT_FILE, 0600))
+		die('无法绑定上报端点');
 	print('OK\n');
 	return 0;
 };
 
+function cmd_exchange() {
+	let cfg = cloud_cfg(cursor());
+	if (!cfg.enabled || cfg.transport == 'tcp' || readfile(REPORT_ENDPOINT_FILE, 513) != cfg.report_url)
+		return 1;
+	let temporary = RESPONSE_FILE + '.tmp';
+	unlink(temporary);
+	try {
+		let body = readfile(REPORT_FILE, FRAME_MAX + 1);
+		if (!body || length(body) > FRAME_MAX) die('待上报数据无效');
+		let sent = json(body), id = factory_device_id(), state = bound_report_state(id, cfg.commands);
+		if (!report_imei(sent?.IMEI, cfg.factory_imei_fallback ? id : null) || sent.DeviceID != id || sent.IMEI != state.device_imei)
+			die('待上报设备身份无效或已变更');
+		let response;
+		if (cfg.authenticated) {
+			let headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+			if (cfg.secret) headers['X-Router-Secret'] = cfg.secret;
+			response = https_request(cfg.report_url, { method: 'POST', headers, body, max_bytes: FRAME_MAX, timeout_ms: 30000 });
+		} else {
+			response = telemetry_request(cfg.report_url, body);
+		}
+		let accepted = sprintf('%J', parse_response(response, cfg.commands));
+		if (writefile(temporary, accepted) != length(accepted) || !chmod(temporary, 0600) || !rename(temporary, RESPONSE_FILE))
+			die('无法保存上报应答');
+	} catch (e) {
+		unlink(temporary);
+		logmsg('report exchange failed');
+		return 1;
+	}
+	return 0;
+}
+
 /** Validate response file, apply command, bump serial, print NEXT=. */
-export function cmd_handle(path) {
+function cmd_handle(path) {
 	let c = cursor();
 	let cfg = cloud_cfg(c);
-	if (!cfg.enabled) return 1;
-	let raw = readfile(path || '', 65537);
-	if (!raw) die('应答文件缺失');
-	let resp = parse_response(raw);
-	let bus = connect();
-	let state = load_state();
-	let reconnect = false;
-	if (resp.status != 0) { print('NEXT=0\n'); return 0; }
-	if (resp.command) {
+	if (!cfg.enabled || readfile(REPORT_ENDPOINT_FILE, 513) != cfg.report_url) return 1;
+	let raw = readfile(path || '', FRAME_MAX + 1);
+	if (!raw || length(raw) > FRAME_MAX) die('应答文件无效');
+	let resp = parse_response(raw, cfg.commands);
+	if (resp.status != 0) { print(sprintf('NEXT=%d\n', resp.nexttime)); return 0; }
+	let sent = readfile(REPORT_FILE, FRAME_MAX + 1);
+	if (!sent || length(sent) > FRAME_MAX) die('待上报数据无效');
+	let id = factory_device_id(), state = bound_report_state(id, cfg.commands);
+	let sent_report = json(sent);
+	if (!report_imei(sent_report?.IMEI, cfg.factory_imei_fallback ? id : null) || sent_report.DeviceID != id || sent_report.IMEI != state.device_imei)
+		die('应答对应的设备身份无效或已变更');
+	let duplicate = resp.command_id != null && state.command_ack_endpoint == cfg.report_url &&
+		resp.command_id <= state.command_ack;
+	if (cfg.commands && resp.command && !duplicate) {
 		if (!acquire()) die('配置忙，请重试');
 		try {
 			expire();
 			if (blocking_pending()) die('Web 配置等待确认');
-			let applied = apply_command(resp.command, state, cfg, bus);
-			state = applied.state;
-			reconnect = applied.reconnect;
+			state = apply_command(resp.command, state, cfg, connect(), resp.command_id);
 		} catch (e) { release(); die(e); }
 		release();
 	}
 	state.amound_start = state.amound_end;
 	state.serial_num = int(state.serial_num || 0) + 1;
 	save_state(state);
-	if (state.client_max > 0)
+	if (cfg.commands && !cfg.vpn_only && state.client_max > 0)
 		enforce_client_max(state.client_max);
-	if (reconnect) print('RECONNECT=1\n');
 	print(sprintf('NEXT=%d\n', resp.nexttime));
 	return 0;
 };
 
-/** One-shot tick (compat): prepare + auto IO + handle. */
-export function report_once() {
+/** One-shot compatibility entry point. The service uses the C Agent lock. */
+function report_once() {
 	let c = cursor();
 	let cfg = cloud_cfg(c);
 	if (!cfg.enabled) {
@@ -643,17 +836,12 @@ export function report_once() {
 		print('NEXT=15\n');
 		return 1;
 	}
-	let body = readfile('/tmp/mp716-cloud/report.json', 65537) || '';
-	let raw;
-	try { raw = io_exchange(cfg, body); }
-	catch (e) {
-		logmsg(e.message || e);
+	unlink(RESPONSE_FILE);
+	if (cmd_exchange() != 0) {
 		print('NEXT=30\n');
 		return 1;
 	}
-	mkdir('/tmp/mp716-cloud', 0700);
-	writefile('/tmp/mp716-cloud/response.json', raw);
-	try { return cmd_handle('/tmp/mp716-cloud/response.json'); }
+	try { return cmd_handle(RESPONSE_FILE); }
 	catch (e) {
 		logmsg(e.message || e);
 		print('NEXT=30\n');
@@ -670,11 +858,20 @@ else if (mode == 'wan-ready')
 	cmd_wan_ready();
 else if (mode == 'endpoint')
 	exit(cmd_endpoint());
+else if (mode == 'modem-imei')
+	exit(cmd_modem_imei());
+else if (mode == 'device-id') {
+	let id = factory_device_id();
+	if (id) print(id + '\n');
+	exit(id ? 0 : 1);
+}
 else if (mode == 'prepare')
-	exit(cmd_prepare());
+	exit(cmd_prepare(ARGV[1]));
+else if (mode == 'exchange')
+	exit(cmd_exchange());
 else if (mode == 'handle')
 	exit(cmd_handle(ARGV[1]));
 else if (mode == 'tick')
-	report_once();
+	exit(report_once());
 else
 	die('unknown mode: ' + mode);

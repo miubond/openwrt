@@ -267,6 +267,23 @@ class NativeVpnPluginTests(unittest.TestCase):
                     m.extract_plugin(root, root, 'sysupgrade')
                 run.assert_not_called()
 
+    def test_openvpn_wireguard_delivery_is_bound_to_both_actual_mips_executables(self):
+        program = elf()
+        struct.pack_into('<I', program, 24, 704)
+        wg = bytearray(program)
+        wg[-1] = 17
+        paths = (m.OPENVPN, m.WIREGUARD, m.PHYSICAL_PORTS)
+        entries = [(m.OPENVPN, 0o100755, program), (m.WIREGUARD, 0o100755, wg)]
+        files, source = m.embedded_ram_files(ram_image(entries), paths)
+        self.assertEqual(m.executable_hash(files[m.OPENVPN], m.OPENVPN), m.hashlib.sha256(program).hexdigest())
+        self.assertEqual(m.executable_hash(files[m.WIREGUARD], m.WIREGUARD), m.hashlib.sha256(wg).hexdigest())
+        self.assertTrue(source['kernel_crc_verified'])
+        with self.assertRaisesRegex(ValueError, 'one exact wg'):
+            m.embedded_ram_files(ram_image(entries[:1]), paths)
+        program[18] = 62
+        with self.assertRaisesRegex(ValueError, 'Invalid MIPS executable'):
+            m.executable_hash(program, m.OPENVPN)
+
     def test_lan_rejects_missing_or_stale_delivered_physical_port_module(self):
         from tests.support.images import uimage_payload
         with tempfile.TemporaryDirectory() as temporary:

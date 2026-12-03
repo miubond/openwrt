@@ -2,7 +2,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=mp716-sysupgrade
 PKG_VERSION:=0.5.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
+PKG_BUILD_FLAGS:=gc-sections lto
 MP716_SOURCE_DIR ?= $(abspath $(CURDIR)/../..)
 MP716_IMAGE_PROFILE ?=
 PKG_FILE_DEPENDS:=$(MP716_SOURCE_DIR)/device $(MP716_SOURCE_DIR)/agent $(MP716_SOURCE_DIR)/shared $(MP716_SOURCE_DIR)/integration/ram-web/dhcp-discover.c $(MP716_IMAGE_PROFILE)

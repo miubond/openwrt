@@ -3,6 +3,7 @@ import { cursor } from 'uci';
 import { connect } from 'ubus';
 import { readfile, writefile, mkdir, chmod, rename, unlink, rmdir, stat, popen } from 'fs';
 import { validate_openvpn } from '/usr/share/mp716/vpn-config.uc';
+import { prune_retired_vpn, saved_openvpn_enabled } from '/usr/share/mp716/vpn-retired.uc';
 import { command, store, load, acquire, release, expire, pending, blocking_pending, dismiss_failed_pending, begin, applied, rollback, uptime, ensure_dirs } from '/usr/share/mp716/admin-state.uc';
 
 const ADMIN_RUNTIME = '/tmp/mp716-admin';
@@ -252,6 +253,11 @@ function restore(c,owner,doc) {
 	for(let name,raw in decoded) { if(writefile(dir+'/'+name,raw)==null)die('无法准备配置');chmod(dir+'/'+name,0600); }
 	let check=cursor(dir,dir+'/uci');
 	for(let name in keys(decoded)) if(!check.load(name))die('UCI 配置格式无效');
+	let keep_openvpn=index(absent,'mp716_vpn')<0 && saved_openvpn_enabled(decoded.mp716_vpn!=null?check:c);
+	for(let name in ['network','firewall']) {
+		if(decoded[name]!=null && prune_retired_vpn(check,name,keep_openvpn))
+			decoded[name]=readfile(dir+'/'+name);
+	}
 	// A restored countdown begins now; old monotonic deadlines are never reused.
 	if(index(packages,'mp716_system')>=0 && check.get('mp716_system','schedule')) {
 		let s=check.get_all('mp716_system','schedule');

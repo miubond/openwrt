@@ -10,8 +10,13 @@ class NativeServiceBuildTests(unittest.TestCase):
   (root/'include').mkdir();(root/'package').mkdir()
   (root/'include/rootfs.mk').write_text('if ! echo " $(3) "; then $$script enable; else $$script disable; fi')
   for name,call in m.CALLS.items():(root/name).write_text(call+'\n')
+  with (root/'include/image.mk').open('a') as image:image.write(m.MKFS_CALL+'\n')
   strongswan=root/m.STRONGSWAN_MAKEFILE;strongswan.parent.mkdir(parents=True)
-  strongswan.write_text('PKG_VERSION:=6.0.7\nPKG_HASH:=e518e34e159514f4c6ba80d1f926cb151e0dd4e3a1d94213171234b8b9ae6f55\nPKG_BUILD_DEPENDS:=python3/host\n'+m.CRYPTO_DEPENDS_FROM)
+  strongswan.write_text('PKG_VERSION:=6.0.7\nPKG_RELEASE:=1\nPKG_HASH:=e518e34e159514f4c6ba80d1f926cb151e0dd4e3a1d94213171234b8b9ae6f55\nPKG_BUILD_DEPENDS:=python3/host\n'+m.CRYPTO_DEPENDS_FROM)
+  openvpn=root/'feeds/packages/net/openvpn/Makefile';openvpn.parent.mkdir(parents=True)
+  openvpn.write_text('PKG_VERSION:=2.7.7\nPKG_HASH:='+m.OPENVPN_HASH+'\nPKG_RELEASE:=1\nPKG_BUILD_FLAGS:=gc-sections\n')
+  jansson=root/'package/libs/jansson/Makefile';jansson.parent.mkdir(parents=True)
+  jansson.write_text('PKG_VERSION:=2.14.1\nPKG_HASH:='+m.JANSSON_HASH+'\nPKG_RELEASE:=1\n  ABI_VERSION:=4\n')
   patch=root/m.STRONGSWAN_GMPDH_PATCH;patch.parent.mkdir(parents=True);patch.write_text(GMPDH_PATCH_FIXTURE)
   return root
  def test_only_image_delivery_calls_change_and_operation_is_idempotent(self):
@@ -23,10 +28,38 @@ class NativeServiceBuildTests(unittest.TestCase):
   self.assertEqual(body.count('+kmod-crypto-sha256 +kmod-crypto-xcbc'),1)
   self.assertNotIn('CONFIG_PACKAGE_libgmp',body)
   self.assertEqual((root/m.STRONGSWAN_GMPDH_PATCH).read_text(),GMPDH_PATCH_FIXTURE.replace(m.GMPDH_CONSTRUCTOR_FROM,m.GMPDH_CONSTRUCTOR_TO))
+  self.assertEqual(body.count('PKG_BUILD_FLAGS:=gc-sections lto\n'),1)
+  self.assertEqual((root/'feeds/packages/net/openvpn/Makefile').read_text().count('PKG_BUILD_FLAGS:=gc-sections lto\n'),1)
+  self.assertEqual((root/'include/image.mk').read_text().count(m.MP716_MKFS_CALL),1)
  def test_unexpected_pinned_call_fails_before_any_file_is_changed(self):
   root=self.fixture();original=(root/'package/Makefile').read_bytes();(root/'include/image.mk').write_text('unexpected')
   with self.assertRaises(ValueError):m.prepare(root)
   self.assertEqual(original,(root/'package/Makefile').read_bytes())
+ def test_current_profile_needs_no_strongswan_sources(self):
+  root=self.fixture();(root/m.STRONGSWAN_MAKEFILE).unlink();(root/m.STRONGSWAN_GMPDH_PATCH).unlink()
+  m.prepare(root,without_ipsec=True)
+  self.assertIn('PKG_BUILD_FLAGS:=gc-sections lto',(root/'feeds/packages/net/openvpn/Makefile').read_text())
+ def test_jansson_update_keeps_public_exports_and_updates_cached_release(self):
+  root=self.fixture();m.prepare(root)
+  patch=root/m.JANSSON_PATCH
+  source=ROOT/'openwrt-overlay'/m.JANSSON_PATCH
+  self.assertEqual(patch.read_text(),source.read_text())
+  for token in ('JANSSON_${JANSSON_SOVERSION}', 'json_*;', 'jansson_*;', 'local:'):
+   self.assertIn(token,patch.read_text())
+  stamp=patch.stat().st_mtime_ns;m.prepare(root)
+  self.assertEqual(stamp,patch.stat().st_mtime_ns)
+  self.assertIn('PKG_RELEASE:=2\n',(root/'package/libs/jansson/Makefile').read_text())
+ def test_jansson_unknown_version_hash_abi_or_patch_fails_before_writes(self):
+  for token in ['2.14.1',m.JANSSON_HASH,'ABI_VERSION:=4','patch']:
+   with self.subTest(token=token):
+    root=self.fixture();recipe=root/'package/libs/jansson/Makefile'
+    if token=='patch':
+     target=root/m.JANSSON_PATCH;target.parent.mkdir();target.write_text('unexpected')
+    else:
+     recipe.write_text(recipe.read_text().replace(token,'unexpected'))
+    before={p:p.read_bytes() for p in root.rglob('*') if p.is_file()}
+    with self.assertRaisesRegex(ValueError,'jansson'):m.prepare(root)
+    self.assertEqual(before,{p:p.read_bytes() for p in root.rglob('*') if p.is_file()})
  def test_unexpected_strongswan_dependency_line_does_not_partially_patch_rootfs(self):
   root=self.fixture();original={name:(root/name).read_bytes() for name in m.CALLS}
   path=root/m.STRONGSWAN_MAKEFILE;path.write_text(path.read_text().replace('PKG_BUILD_DEPENDS:=python3/host','PKG_BUILD_DEPENDS:=unreviewed python3/host'))

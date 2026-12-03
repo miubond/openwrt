@@ -1,6 +1,22 @@
 'use strict';
 import { readfile, mkdir, chmod, rmdir, stat } from 'fs';
 import { load, store } from '/usr/share/mp716/admin-state.uc';
+
+export function active_wan_device(bus) {
+	let device = null, selected_metric = 0;
+	for (let name in ['wan', 'wan_usb']) {
+		let status = bus?.call('network.interface.' + name, 'status', {});
+		let candidate = status?.l3_device || status?.device;
+		if (!status?.up || type(candidate) != 'string' || !match(candidate, /^[A-Za-z0-9_.-]+$/)) continue;
+		let metric = int(status.metric || 0);
+		if (device == null || metric < selected_metric) {
+			device = candidate;
+			selected_metric = metric;
+		}
+	}
+	return device;
+};
+
 export function address(n) {
 	let parts=[];for(let shift in [24,16,8,0])push(parts,sprintf('%d',int(n/(1<<shift))%256));
 	return join('.',parts);

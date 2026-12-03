@@ -1,0 +1,15 @@
+Match the public export list used by the upstream autotools build
+(src/Makefile.am). Keep the JANSSON_4 version node used by OpenWrt.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -326,6 +326,9 @@
+       file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/jansson.sym" "JANSSON_${JANSSON_SOVERSION} {
+     global:
++          json_*;
++          jansson_*;
++    local:
+           *;
+ };
+ ")
+       list(APPEND CMAKE_REQUIRED_LIBRARIES "-Wl,--version-script,${CMAKE_CURRENT_BINARY_DIR}/jansson.sym")

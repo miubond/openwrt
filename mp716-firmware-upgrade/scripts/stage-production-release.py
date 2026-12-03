@@ -91,12 +91,19 @@ def release(inputs, public_path, key, output, *, unified_candidate=None):
             and inspected["overlay_bytes"] >= ROOTFS_DATA_BUDGET_BYTES, "Sysupgrade inspection mismatch")
     if unified_candidate:
         require(inspected.get("unified_bin_supported") is True, "Inspected image lacks the unified BIN upgrade runtime")
+    web_profile_hash = digest(PROJECT / "config/native-web-vpn.patch")
+    require(inspected.get("firmware_web_profile_sha256") == web_profile_hash,
+            "Inspected Vue build does not match the release VPN profile")
     for image, directory, kind in ((sysupgrade, lan, "sysupgrade"), (initramfs, ram, "initramfs")):
         abi = read_json(directory / "vpn-plugin-abi-report.json")
         delivery = abi["delivery"]
         require(abi["ok"] is True and abi["openwrt_commit"] == config("openwrt.commit")
                 and delivery["image"] == image.name and delivery["image_type"] == kind
                 and delivery["image_sha256"] == digest(image), "VPN ABI report does not match image")
+        require(abi.get("vpn_profile") == "openvpn-wireguard"
+                and all(re.fullmatch(r"[0-9a-f]{64}", abi.get(field) or "")
+                        for field in ("openvpn_sha256", "wireguard_tools_sha256")),
+                "Missing OpenVPN and WireGuard verification for " + image.name)
         require("ucode compile passed" in (directory / "ucode-compile.log").read_text(encoding="utf-8"),
                 f"Missing target ucode compile check for {image.name}")
     public = load_public_key(public_path)
@@ -160,9 +167,10 @@ def release(inputs, public_path, key, output, *, unified_candidate=None):
             "product": "MP716", "board": "yunxm,mp716", "hardware_revision": profile["hardware_revision"],
             "firmware_version": version, "firmware_source_commit": commit, "build_time_utc": build_time,
             "openwrt_version": config("openwrt.version"), "openwrt_commit": config("openwrt.commit"),
-            "kernel": inspected["kernel"], "web_version": web_version,
+            "kernel": inspected["kernel"], "web_version": web_version, "vpn_profile": "openvpn-wireguard",
             "frontend_source_commit": source["source_commit"],
             "frontend_source_tree_sha256": source["source_tree_sha256"],
+            "firmware_web_profile_sha256": web_profile_hash,
             "api_contract": api, "api_source_commit": commit, "upgrade_engine": profile["upgrade_engine"],
             "signing_public_key_sha256": hashlib.sha256(public).hexdigest(),
             "flash_span_bytes": flash_span, "overlay_bytes": inspected["overlay_bytes"],

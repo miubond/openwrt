@@ -5,13 +5,13 @@
 	cat > /etc/config/mp716_cloud <<'EOF'
 config main 'main'
 	option enabled '0'
-	option server 'vpn.x.cloudlink.hk'
-	option port '9527'
-	option http_port '80'
-	option allow_http_fallback '0'
+	option report_url ''
+	option allow_trusted_tcp '0'
+	option wg_download_host ''
 	option secret ''
 	option imei ''
-	option http_path '/api/v1/router/report'
+	option imei_at_port ''
+	option imei_qmi_device ''
 EOF
 	chmod 600 /etc/config/mp716_cloud
 }

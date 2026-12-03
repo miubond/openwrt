@@ -144,7 +144,7 @@ jobs:
             ~/.cache/mp716-firmware/*/openwrt/build_dir/toolchain-*
             ~/.cache/mp716-firmware/*/openwrt/staging_dir/host
             ~/.cache/mp716-firmware/*/openwrt/staging_dir/toolchain-*
-          key: ${{ runner.os }}-${{ runner.arch }}-mp716-toolchain-v2-${{ hashFiles('mp716-firmware-upgrade/config/openwrt.commit', 'mp716-firmware-upgrade/scripts/build-openwrt-test.sh', 'mp716-firmware-upgrade/scripts/build-openwrt-cached.sh') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-mp716-toolchain-v2-${{ hashFiles('mp716-firmware-upgrade/config/openwrt.commit', 'mp716-firmware-upgrade/scripts/build-openwrt-test.sh', 'mp716-firmware-upgrade/scripts/build-openwrt-cached.sh', 'mp716-firmware-upgrade/openwrt-overlay/tools/squashfs4/patches/*') }}
           # The wrapper recomputes the strict pin/host/toolchain-input inner key.
           # An incompatible restored directory is ignored, never relabelled.
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-mp716-toolchain-v2-

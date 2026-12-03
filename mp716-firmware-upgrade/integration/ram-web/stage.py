@@ -102,17 +102,23 @@ def stage(
     for name in ("mp716-ucode-compile.sh", "build-meta.uc", "admin.uc", "admin-state.uc", "admin-tick.uc", "apply-task.uc", "network-values.uc", "system-values.uc", "physical-ports.uc", "perf-diag.uc", "dispatch.uc", "capabilities.uc", "native-routes.json", "auth-bootstrap.uc",
                  "system-admin.uc", "system-apply.uc", "diagnostics.uc", "diagnostic-worker.sh",
                  "firewall-admin.uc", "network-services.uc", "network-routes.uc", "network-qos.uc", "port-links.sh",
-                 "vpn.uc", "vpn-config.uc", "vpn-runtime.uc", "vpn-render.uc", "vpn-hook.uc", "vpn-services.uc", "vpn-health.uc", "wireguard.uc", "wg-health.uc", "wg-reconnect.uc",
+                 "vpn.uc", "vpn-config.uc", "vpn-runtime.uc", "vpn-render.uc", "vpn-hook.uc", "vpn-services.uc", "vpn-health.uc", "vpn-retired.uc", "vpn-prune.uc", "wireguard.uc", "wg-health.uc", "wg-reconnect.uc",
                  "vpn-ppp-up.sh", "vpn-ppp-down.sh", "vpn-openvpn-up.sh", "vpn-openvpn-down.sh", "timefix.sh", "mp716-uplink.sh",
                  "firmware-job.uc", "firmware-verify-task.uc", "firmware-boot-confirm.uc", "upgrade-policy.uc",
                  "mp716-open-production-gate.sh",
-                 "cloud-report-lib.uc", "cloud-report.uc", "cloud-report-io.sh", "cloud-report-loop.sh", "cloud-factory-reset.sh"):
+                 "cloud-report-lib.uc", "cloud-https.uc", "modem-imei.uc", "cloud-report.uc", "cloud-report-io.sh", "cloud-report-loop.sh", "cloud-factory-reset.sh"):
         shutil.copyfile(Path(__file__).with_name(name), gateway.with_name(name))
         gateway.with_name(name).chmod(0o755 if name.endswith(".sh") else 0o644)
     hotplug_net = root / "etc/hotplug.d/net/40-mp716-uplink"
     hotplug_net.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(__file__).with_name("40-mp716-uplink"), hotplug_net)
     hotplug_net.chmod(0o755)
+    cloud_hook = Path(__file__).with_name("95-mp716-cloud-report").read_bytes().replace(b"\r\n", b"\n")
+    for event_class in ("iface", "tty", "usbmisc"):
+        hook = root / f"etc/hotplug.d/{event_class}/95-mp716-cloud-report"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_bytes(cloud_hook)
+        hook.chmod(0o755)
     uplink_defaults = root / "etc/uci-defaults/99-mp716-uplink-defaults"
     uplink_defaults.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(__file__).with_name("99-mp716-uplink-defaults"), uplink_defaults)
@@ -151,13 +157,13 @@ def stage(
     cloud_cfg.write_text(
         "config main 'main'\n"
         "\toption enabled '0'\n"
-        "\toption server 'vpn.x.cloudlink.hk'\n"
-        "\toption port '9527'\n"
-        "\toption http_port '80'\n"
-        "\toption allow_http_fallback '0'\n"
+        "\toption report_url ''\n"
+        "\toption allow_trusted_tcp '0'\n"
+        "\toption wg_download_host ''\n"
         "\toption secret ''\n"
         "\toption imei ''\n"
-        "\toption http_path '/api/v1/router/report'\n",
+        "\toption imei_at_port ''\n"
+        "\toption imei_qmi_device ''\n",
         encoding="ascii",
     )
     cloud_cfg.chmod(0o600)
@@ -223,6 +229,7 @@ def stage(
     defaults.parent.mkdir(parents=True, exist_ok=True)
     defaults.write_text(
         "#!/bin/sh\n"
+        "/usr/bin/ucode /usr/share/mp716/vpn-prune.uc || exit 1\n"
         "/etc/init.d/mp716-admin enable\n"
         "/etc/init.d/mp716-vpn enable\n"
         "/etc/init.d/mp716-timefix enable\n"

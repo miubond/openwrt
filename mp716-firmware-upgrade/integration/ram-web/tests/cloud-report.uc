@@ -1,8 +1,8 @@
 // Host/device harness for cloud-report-lib pure helpers.
 import {
-	mac_ok, derive_imei, default_state, normalize_state, parse_response,
-	build_report, report_json, traffic_after_delta, vpn_fields_present, boot_reset_serial,
-	filter_command, vpn_url_allowed, vpn_connected,
+	mac_ok, default_state, normalize_state, bind_cloud_identity, bind_device_identity, bind_command_endpoint, parse_response,
+	build_report, report_json, traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
+	filter_command, report_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
 let passed = [];
@@ -17,34 +17,116 @@ function rejects(fn, needle, name) {
 }
 
 assert(mac_ok('00:1c:a3:36:3c:f8') && !mac_ok('001ca3363cf8') && !mac_ok(''), 'mac_ok');
-assert(derive_imei('00:1c:a3:36:3c:f8', '') == '001CA3363CF8', 'imei_from_mac');
-assert(derive_imei('00:1c:a3:36:3c:f8', '860000000000001') == '860000000000001', 'imei_override');
-assert(derive_imei('bad', '') == '', 'imei_bad_mac');
+assert(report_device_id('001ca3363cf6') == '001CA3363CF6', 'valid_factory_mac');
+assert(!report_device_id('011CA3363CF6') && !report_device_id('000000000000'), 'reject_invalid_factory_mac');
+rejects(() => build_report({ DeviceID: '001CA3363CF6' }), 'IMEI', 'factory_only_report_rejected');
+rejects(() => build_report({ DeviceID: '001CA3363CF6', IMEI: '001CA3363CF6' }), 'IMEI', 'factory_mac_is_not_imei');
+let factory_fallback = build_report({ DeviceID: '001CA3363CF6', IMEI: '001CA3363CF6', allow_factory_id: true });
+assert(factory_fallback.IMEI == '001CA3363CF6' && !('allow_factory_id' in factory_fallback), 'explicit_matching_factory_fallback');
+rejects(() => build_report({ DeviceID: '001CA3363CF6', IMEI: '001CA3363CF8', allow_factory_id: true }), 'IMEI', 'factory_fallback_rejects_different_identifier');
+let factory_report = build_report({ DeviceID: '001CA3363CF6', IMEI: '490154203237518' });
+assert(factory_report.DeviceID == '001CA3363CF6' && factory_report.IMEI == '490154203237518', 'factory_report_with_imei');
+let report_fields = ['MAC', 'amound_start', 'amound_end', 'ssid', 'key', 'hidden', 'conn_cnt',
+	'gateway_ipaddr', 'limitspeed', 'serial_num', 'vpn_account', 'vpn_key', 'vpn_status'];
+for (let field in report_fields)
+	assert(field in factory_report, 'factory_report_includes_' + field);
+let existing = { ...default_state(), device_id: '001CA3363CF6', device_imei: '490154203237518', serial_num: 4 };
+let detached = bind_device_identity(existing, '001CA3363CF6', '');
+assert(detached.device_imei == '' && detached.serial_num == 4 && !detached.identity_cleanup, 'modem_detach_keeps_device_state');
+assert(report_imei('490154203237518') == '490154203237518', 'imei_valid_check_digit');
+assert(report_imei(' 490154203237518\n') == '490154203237518', 'imei_trimmed');
+assert(report_imei('490154203237519') == '', 'imei_invalid_check_digit');
+assert(report_imei('49015420323751') == '', 'imei_rejects_missing_digit');
+assert(report_imei('001CA3363CF8') == '', 'imei_rejects_mac');
+assert(report_imei('TEST-WIFI-567') == '', 'imei_rejects_custom_id');
+assert(report_imei('000000000000000') == '', 'imei_rejects_placeholder');
+assert(report_imei('49015420\n3237518') == '', 'imei_rejects_embedded_controls');
+
+let telemetry = report_endpoint('http://vpn.example.test/api/v1/router/telemetry');
+assert(telemetry?.port == 80 && telemetry?.authenticated == false, 'http_telemetry_endpoint');
+let secure = report_endpoint('https://VPN.example.test:8443/api/v1/router/report');
+assert(secure?.port == 8443 && secure?.authenticated && secure?.server == 'vpn.example.test', 'https_report_endpoint');
+assert(report_endpoint('http://vpn.example.test/api/v1/router/report') == null, 'reject_legacy_plaintext_command_path');
+assert(report_endpoint('http://user@vpn.example.test/api/v1/router/telemetry') == null, 'reject_endpoint_userinfo');
+assert(report_endpoint('http://vpn.example.test:65536/api/v1/router/telemetry') == null, 'reject_endpoint_bad_port');
+assert(report_endpoint('http://vpn.example.test/api/v1/router/telemetry?secret=x') == null, 'reject_endpoint_query');
+assert(report_endpoint('tcp://10.2.3.4') == null, 'tcp_requires_opt_in');
+let local_tcp = report_endpoint('tcp://10.2.3.4', true);
+assert(local_tcp?.transport == 'tcp' && local_tcp.port == 9527 && local_tcp.url == 'tcp://10.2.3.4:9527' && !local_tcp.authenticated,
+	'tcp_private_default_port');
+assert(report_endpoint('tcp://127.0.0.1:19527', true)?.port == 19527, 'tcp_loopback_custom_port');
+for (let invalid in ['tcp://198.51.100.1:9527', 'tcp://172.32.0.1', 'tcp://10.0.0.256', 'tcp://010.0.0.1',
+	'tcp://10.0.0.1:65536', 'tcp://router.example.test', 'tcp://10.0.0.1/extra'])
+	assert(report_endpoint(invalid, true) == null, 'tcp_rejects_' + invalid);
 
 let st = normalize_state({ amound_end: '10', vpn_status: 2, serial_num: '3' });
 assert(st.amound_end == 10 && st.vpn_status == 1 && st.serial_num == 3, 'normalize_state');
 
+const IMEI_A = '490154203237518', IMEI_B = '356938035643809';
+let first_bind = bind_cloud_identity(default_state(), IMEI_A);
+assert(first_bind.device_imei == IMEI_A && first_bind.identity_cleanup.vpn == false &&
+	first_bind.amound_end == 0 && first_bind.command_ack == 0, 'fresh_state_binds_before_any_vpn_state');
+let owned = { ...default_state(), device_imei: IMEI_A, amound_end: 25, amound_start: 20, serial_num: 3,
+	vpn_status: 1, vpn_account: 'old-account', vpn_key: 'old-key', limitspeed: 200, client_max: 8,
+	command_ack: 17, command_ack_endpoint: 'https://fixture.invalid/api/v1/router/report',
+	pending_command: { amound_end: 99 } };
+let same = bind_cloud_identity(owned, ' ' + IMEI_A + ' ');
+assert(same.device_imei == IMEI_A && same.amound_end == 25 && same.vpn_status == 1 && same.command_ack == 17 &&
+	!same.identity_cleanup, 'current_imei_preserves_bound_state');
+let replacement = bind_cloud_identity(owned, IMEI_B);
+assert(replacement.device_imei == IMEI_B && replacement.identity_cleanup.vpn && replacement.identity_cleanup.qos &&
+	replacement.identity_cleanup.client_max, 'new_imei_requires_prior_policy_cleanup');
+assert(replacement.amound_end == 0 && replacement.amound_start == 0 && replacement.serial_num == 0 &&
+	replacement.vpn_status == 0 && !replacement.vpn_account && !replacement.vpn_key &&
+	replacement.limitspeed == 0 && replacement.client_max == 0 && replacement.command_ack == 0 &&
+	!replacement.command_ack_endpoint && !length(keys(replacement.pending_command)), 'new_imei_never_inherits_old_fields');
+let after_reboot = bind_cloud_identity(boot_reset_serial(json(sprintf('%J', replacement))), IMEI_B);
+assert(after_reboot.identity_cleanup.vpn && after_reboot.identity_cleanup.qos, 'cleanup_barrier_survives_restart');
+let rebound = bind_cloud_identity(after_reboot, IMEI_A);
+assert(rebound.identity_cleanup.vpn && rebound.identity_cleanup.client_max && rebound.device_imei == IMEI_A,
+	'cleanup_survives_a_second_modem_change');
+assert(bind_cloud_identity({ ...owned, device_imei: '' }, IMEI_A).amound_end == 0 &&
+	bind_cloud_identity({ ...owned, device_imei: '001CA3363CF8' }, IMEI_A).vpn_key == '', 'unbound_and_legacy_mac_are_untrusted');
+assert(bind_cloud_identity(owned, '001CA3363CF8') == null, 'invalid_imei_cannot_bind_state');
+assert(normalize_state({ command_ack: -1, command_ack_endpoint: 95 }).command_ack == 0 &&
+	normalize_state({ command_ack_endpoint: 95 }).command_ack_endpoint == '', 'invalid_command_ack_scope_is_discarded');
+
 let body = build_report({
-	IMEI: '001CA3363CF8', MAC: '00:1C:A3:36:3C:F8', amound_start: 1, amound_end: 2,
+	IMEI: '490154203237518', MAC: '00:1C:A3:36:3C:F8', amound_start: 1, amound_end: 2,
 	ssid: 'MP716', key: 'cGFzcw==', hidden: 0, conn_cnt: 1, gateway_ipaddr: '192.168.199.1',
 	limitspeed: 0, serial_num: 0, vpn_account: '', vpn_key: '', vpn_status: 0,
 });
-assert(body.IMEI == '001CA3363CF8' && body.amound_end == 2 && body.hidden == 0, 'build_report');
+assert(body.IMEI == '490154203237518' && body.amound_end == 2 && body.hidden == 0, 'build_report');
+assert(!('command_ack' in body) && build_report({ ...body, command_ack: 0 }).command_ack == 0,
+	'ack_only_present_when_negotiated');
 let js = report_json(body);
-assert(index(js, '"IMEI":"001CA3363CF8"') >= 0 || index(js, '"IMEI": "001CA3363CF8"') >= 0, 'report_json');
+assert(index(js, '"IMEI":"490154203237518"') >= 0 || index(js, '"IMEI": "490154203237518"') >= 0, 'report_json');
 rejects(() => build_report({}), 'IMEI', 'build_requires_imei');
 
 let resp = parse_response('{"status":0,"nexttime":60}\n');
 assert(resp.status == 0 && resp.nexttime == 60 && resp.command == null, 'parse_ok');
 resp = parse_response('{"status":1,"nexttime":5,"command":{"ssid":"X","vpn_status":1}}');
 assert(resp.status == 1 && resp.command.ssid == 'X' && vpn_fields_present(resp.command), 'parse_command');
+resp = parse_response('{"status":0,"nexttime":5,"command":{"vpn_status":1,"amound_end":999}}', false);
+assert(resp.status == 0 && resp.nexttime == 5 && resp.command == null, 'plaintext_ack_ignores_configuration');
+resp = parse_response('{\n  "status": 0,\n  "nexttime": 12,\n  "command": { "client_max": 4 },\n  "command_id": 59\n}');
+assert(resp.command_id == 59 && resp.command.client_max == 4 && resp.nexttime == 12, 'formatted_delivery_ack_response');
+assert(parse_response('{"status":0,"command":{"client_max":4},"command_id":59}', false).command_id == null,
+	'telemetry_ignores_delivery_id');
+rejects(() => parse_response('{"status":0,"command":{},"command_id":-1}'), 'command_id', 'reject_bad_delivery_id');
+let scoped = { ...default_state(), command_ack: 59, command_ack_endpoint: secure.url,
+	pending_command: {client_max: 4}, amound_end: 24 };
+assert(!bind_command_endpoint(scoped, secure.url) && scoped.command_ack == 59 && scoped.pending_command.client_max == 4,
+	'same_endpoint_retains_ack_and_pending');
+assert(bind_command_endpoint(scoped, local_tcp.url) && scoped.command_ack == 0 &&
+	length(keys(scoped.pending_command)) == 0 && scoped.amound_end == 24, 'new_endpoint_discards_old_queued_commands');
 rejects(() => parse_response(''), '空', 'parse_empty');
 rejects(() => parse_response('{"nexttime":1}'), 'status', 'parse_missing_status');
 
-let t0 = default_state();
-t0.last_wan_bytes = 1024;
-t0.amound_end = 5;
-let t1 = traffic_after_delta(t0, 1024 + 2048);
+const BOOT_A = 'boot-a', BOOT_B = 'boot-b';
+const WIRED = { device: 'eth0.2', ifindex: 12 }, USB = { device: 'usb0', ifindex: 18 };
+let t0 = traffic_after_delta({ ...default_state(), amound_end: 5 }, { ...WIRED, bytes: 1024 }, BOOT_A);
+let t1 = traffic_after_delta(t0, { ...WIRED, bytes: 1024 + 2048 }, BOOT_A);
 assert(t1.amound_end == 7 && t1.last_wan_bytes == 3072, 'traffic_delta_kb');
 
 let booted = boot_reset_serial({ amound_end: 99, serial_num: 7, vpn_status: 1, limitspeed: 1 });
@@ -69,11 +151,30 @@ assert(!vpn_connected({up:true,latestHandshake:0,handshakeAgeSec:-1}), 'up_witho
 assert(vpn_connected({up:true,latestHandshake:100,handshakeAgeSec:180}), 'recent_handshake_is_online');
 assert(!vpn_connected({up:true,latestHandshake:100,handshakeAgeSec:181}), 'stale_handshake_is_offline');
 assert(!vpn_connected({up:false,latestHandshake:100,handshakeAgeSec:1}), 'down_with_handshake_is_offline');
-let small = default_state();
-for (let total in [256,512,768,1024]) small = traffic_after_delta(small,total);
+let small = traffic_after_delta(default_state(), { ...WIRED, bytes: 0 }, BOOT_A);
+for (let total in [256,512,768,1024]) small = traffic_after_delta(small, { ...WIRED, bytes: total }, BOOT_A);
 assert(small.amound_end == 1 && small.traffic_remainder == 0, 'fractional_kb_is_not_lost');
 small = boot_reset_serial({...small, amound_end:42, last_wan_bytes:999999});
-small = traffic_after_delta(small,2048);
+small = traffic_after_delta(small, { ...WIRED, bytes: 2048 }, BOOT_B);
 assert(small.amound_end == 44, 'reboot_keeps_counter_and_counts_new_boot_bytes');
+let switched = traffic_after_delta(t1, { ...USB, bytes: 512 * 1024 }, BOOT_A);
+assert(switched.amound_end == 7 && switched.last_wan_device == USB.device, 'uplink_change_rebases_old_counter');
+switched = traffic_after_delta(switched, { ...USB, bytes: 514 * 1024 }, BOOT_A);
+switched = traffic_after_delta(switched, { ...WIRED, bytes: 5120 }, BOOT_A);
+assert(switched.amound_end == 9 && switched.last_wan_device == WIRED.device, 'failback_does_not_count_old_traffic');
+let replacement_dev = traffic_after_delta(switched, { ...WIRED, ifindex: 22, bytes: 6144 }, BOOT_A);
+assert(replacement_dev.amound_end == 9 && replacement_dev.last_wan_ifindex == 22, 'recreated_name_rebases_by_ifindex');
+let resumed = traffic_after_delta(boot_reset_serial(t1), { ...WIRED, bytes: 4096 }, BOOT_A);
+assert(resumed.amound_end == 8, 'agent_restart_keeps_same_boot_baseline');
+let legacy = traffic_after_delta({ amound_end: 7, counter_boot: BOOT_A, last_wan_bytes: 1024 },
+	{ ...WIRED, bytes: 999999 }, BOOT_A);
+assert(legacy.amound_end == 7, 'legacy_unscoped_counter_rebases_without_charging');
+let unavailable = traffic_after_delta(t1, null, BOOT_A);
+assert(unavailable.amound_end == 7 && unavailable.last_wan_bytes == t1.last_wan_bytes, 'invalid_sample_keeps_baseline');
+let wired_policy = limitspeed_scope(owned, 'fixture.invalid', 443, WIRED);
+assert(wired_policy && wired_policy != limitspeed_scope(owned, 'fixture.invalid', 443, USB) &&
+	wired_policy != limitspeed_scope(owned, 'fixture.invalid', 443, { ...WIRED, ifindex: 22 }) &&
+	!limitspeed_scope(owned, 'fixture.invalid', 443, null), 'qos_scope_changes_on_failover_or_device_replacement');
+assert(limitspeed_scope({ ...owned, limitspeed: 1 }, 'fixture.invalid', 443, null), 'blocked_forwarding_can_restore_without_uplink');
 
 print(sprintf('cloud-report tests passed: %d\n', length(passed)));

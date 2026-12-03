@@ -5,9 +5,13 @@ import argparse
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT / "scripts"))
+from firmware_web_profile import PATCH, effective_contract
+
 ASSET = re.compile(r"assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css|svg|png|webp|woff2?)")
 PUBLIC = {"index.html", "favicon.svg"}
 FORBIDDEN = (
@@ -23,7 +27,7 @@ def require(condition, message):
 
 
 def check_contract():
-    frontend = json.loads((PROJECT / "web/native-web-contract.json").read_text(encoding="utf-8"))
+    frontend = effective_contract()
     backend = PROJECT / "integration/ram-web"
     api = (PROJECT / "config/native-api.version").read_text(encoding="ascii").strip()
     capability = (backend / "capabilities.uc").read_text(encoding="utf-8")
@@ -79,9 +83,15 @@ def main():
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     try:
-        report = {"api_contract": check_contract()}
+        report = {"api_contract": check_contract(), "firmware_web_profile_sha256": hashlib.sha256(PATCH.read_bytes()).hexdigest()}
         if args.dist:
             report["files"] = check_dist(args.dist)
+            chunks = {match.group(1) for name in report["files"]
+                      if (match := re.fullmatch(r"assets/(.+)-[A-Za-z0-9_-]{8}\.js", name))}
+            for page in ("OpenVpnPage", "WireGuardClientPage"):
+                require(page in chunks, f"Missing production VPN page: {page}")
+            for page in ("PptpClientPage", "L2tpClientPage", "VpnServerPage", "VpnUsersPage", "VpnStatusPage"):
+                require(page not in chunks, f"Unexpected legacy VPN page: {page}")
         data = json.dumps(report, indent=2, sort_keys=True) + "\n"
         if args.report:
             args.report.write_text(data, encoding="utf-8")

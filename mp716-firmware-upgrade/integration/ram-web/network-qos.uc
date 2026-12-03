@@ -2,6 +2,7 @@
 import { cursor } from 'uci';
 import { stat } from 'fs';
 import { acquire, release, expire, blocking_pending, dismiss_failed_pending, begin, applied, rollback } from '/usr/share/mp716/admin-state.uc';
+import { active_wan_device } from '/usr/share/mp716/network-values.uc';
 
 function reject(message, code) { return { error: code || 'VALIDATION', message: message }; }
 
@@ -41,7 +42,7 @@ function read_qos(c) {
 	return { enabled: enabled, downloadKbps: download, uploadKbps: upload };
 }
 
-function write_qos(c, cfg) {
+function write_qos(c, cfg, device) {
 	if (!sqm_runtime()) die('设备未安装 sqm');
 	if (type(cfg) != 'object' || type(cfg.enabled) != 'bool') die('QoS 配置无效');
 	let down = int(cfg.downloadKbps || 0);
@@ -51,7 +52,7 @@ function write_qos(c, cfg) {
 	if (!c.get('sqm', QUEUE)) {
 		if (!c.set('sqm', QUEUE, 'queue')) die('无法初始化 sqm 队列');
 	}
-	c.set('sqm', QUEUE, 'interface', 'wan');
+	if (device) c.set('sqm', QUEUE, 'interface', device);
 	c.set('sqm', QUEUE, 'enabled', cfg.enabled ? '1' : '0');
 	c.set('sqm', QUEUE, 'download', sprintf('%d', down));
 	c.set('sqm', QUEUE, 'upload', sprintf('%d', up));
@@ -80,16 +81,18 @@ export function route_network_qos(bus, method, path, body, owner) {
 			let seconds = body?.confirmTimeoutSec == null ? 60 : int(body.confirmTimeoutSec);
 			if (seconds < 30 || seconds > 180) return reject('确认时间必须在 30–180 秒内');
 			let cfg = body?.config;
-			if (type(cfg) != 'object') return reject('配置无效');
+			if (type(cfg) != 'object' || type(cfg.enabled) != 'bool') return reject('配置无效');
+			let device = cfg.enabled ? active_wan_device(bus) : null;
+			if (cfg.enabled && !device) return reject('WAN 设备不可用');
 			let current = read_qos(c);
-			if (sprintf('%J', current) == sprintf('%J', {
+			if ((!device || c.get('sqm', QUEUE, 'interface') == device) && sprintf('%J', current) == sprintf('%J', {
 				enabled: cfg.enabled == true,
 				downloadKbps: int(cfg.downloadKbps || 0),
 				uploadKbps: int(cfg.uploadKbps || 0),
 			})) return { accepted: true, rollbackSec: 0 };
 			let t = begin(owner, ['sqm'], 'sqm', seconds);
 			try {
-				write_qos(c, cfg);
+				write_qos(c, cfg, device);
 				return applied(t);
 			} catch (e) { rollback(t); die(e); }
 		})();
