@@ -26,7 +26,6 @@ const mutations: [keyof DeviceRouterAdapter, string, unknown[]][] = [
   ['updateVpnUsers', 'vpn/users', [{}]],
   ['updateL2tpClient', 'vpn/xl2tp', [{}]],
   ['disconnectVpnUser', 'vpn/online/disconnect', ['1234']],
-  ['updateOpenVpn', 'vpn/openvpn', [{}]],
   ['updateWirelessAcl', 'wireless/acl', [{}]],
   ['addDeviceAcl', 'hosts/device-acl', ['02:00:00:00:00:01']],
   ['removeDeviceAcl', 'hosts/device-acl', ['02:00:00:00:00:01']],
@@ -56,6 +55,22 @@ const mutations: [keyof DeviceRouterAdapter, string, unknown[]][] = [
   ['factoryReset', 'system/factory-reset', [{ confirmToken: 'fixture' }]],
 ]
 describe('native adapter actual HTTP mutation methods', () => {
+  it('refuses cloud-managed VPN writes without calling the agent', async () => {
+    const writes = [
+      () => adapter.updateOpenVpn({} as never),
+      () => adapter.uploadOpenVpn(new File(['[config]'], 'client.ovpn'), 'config'),
+      () => adapter.updateWireGuardClient({} as never),
+      () => adapter.importWireGuardClient('[Interface]\n[Peer]\n'),
+    ]
+    for (const run of writes) {
+      fetchMock.mockClear()
+      const res = await run()
+      expect(res.ok).toBe(false)
+      if (!res.ok) expect(res.code).toBe('FORBIDDEN')
+      expect(fetchMock).not.toHaveBeenCalled()
+    }
+  })
+
   it.each(mutations)('%s sends POST to %s through the real JSON transport', async (method, path, args) => {
     await Reflect.apply(adapter[method] as (...params: unknown[]) => unknown, adapter, args)
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/cgi-bin/mp716/' + path, expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ Authorization: 'Bearer fixture-session', 'Content-Type': 'application/json' }), body: expect.any(String) }))

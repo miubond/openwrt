@@ -364,6 +364,22 @@ export interface WireGuardStatus {
   available: boolean
   missing: string[]
   client: WireGuardClientStatus
+  /** 设备上报的总开关，缺省时以 client.enabled 为准 */
+  enabled?: boolean
+  cloudManaged?: boolean
+  webCanToggle?: boolean
+  webEditable?: boolean
+  controlSource?: 'local' | 'cloud' | string
+  display?: {
+    enabled?: boolean
+    connected?: boolean
+    ifaceState?: string
+    handshakeState?: string
+    endpoint?: string
+    address?: string
+    rxBytes?: number
+    txBytes?: number
+  }
 }
 
 export interface WireGuardImportResult extends ConfigApplyResult {

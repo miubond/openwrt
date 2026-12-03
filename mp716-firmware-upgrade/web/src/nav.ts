@@ -7,6 +7,8 @@ export interface NavChild {
   status?: 'ready' | 'dev' | 'limited'
   /** 原厂 menulist 之外的原生固件功能；原厂适配器下不显示，不计入 29 叶子对齐 */
   native?: boolean
+  /** 自研固件产品：仅保留智能加速，隐藏 PPTP/L2TP/OpenVPN 等原厂 VPN 菜单 */
+  factoryVpn?: boolean
 }
 
 export interface NavSection {
@@ -90,13 +92,13 @@ export const primaryNav: PrimaryNavItem[] = [
       {
         labelKey: 'nav.groupVpn',
         children: [
-          { to: '/advanced/vpn/pptpd', labelKey: 'nav.vpnPptpd', icon: 'vpn' },
-          { to: '/advanced/vpn/xl2tpd', labelKey: 'nav.vpnXl2tpd', icon: 'vpn' },
-          { to: '/advanced/vpn/pptp', labelKey: 'nav.vpnPptp', icon: 'vpn' },
-          { to: '/advanced/vpn/xl2tp', labelKey: 'nav.vpnXl2tp', icon: 'vpn' },
-          { to: '/advanced/vpn/users', labelKey: 'nav.vpnUsers', icon: 'user' },
-          { to: '/advanced/vpn/status', labelKey: 'nav.vpnStatus', icon: 'clients' },
-          { to: '/advanced/vpn/openvpn', labelKey: 'nav.vpnOpenvpn', icon: 'shield' },
+          { to: '/advanced/vpn/pptpd', labelKey: 'nav.vpnPptpd', icon: 'vpn', factoryVpn: true },
+          { to: '/advanced/vpn/xl2tpd', labelKey: 'nav.vpnXl2tpd', icon: 'vpn', factoryVpn: true },
+          { to: '/advanced/vpn/pptp', labelKey: 'nav.vpnPptp', icon: 'vpn', factoryVpn: true },
+          { to: '/advanced/vpn/xl2tp', labelKey: 'nav.vpnXl2tp', icon: 'vpn', factoryVpn: true },
+          { to: '/advanced/vpn/users', labelKey: 'nav.vpnUsers', icon: 'user', factoryVpn: true },
+          { to: '/advanced/vpn/status', labelKey: 'nav.vpnStatus', icon: 'clients', factoryVpn: true },
+          { to: '/advanced/vpn/openvpn', labelKey: 'nav.vpnOpenvpn', icon: 'shield', factoryVpn: true },
           { to: '/advanced/vpn/wireguard-client', labelKey: 'nav.vpnWgClient', icon: 'speed', native: true },
         ],
       },
@@ -125,6 +127,21 @@ export const primaryNav: PrimaryNavItem[] = [
     ],
   },
 ]
+
+/** 侧栏可见子项：原厂隐藏 native；自研设备仅保留智能加速等 native 项 */
+export function filterNavChildren(children: NavChild[]): NavChild[] {
+  const mode = import.meta.env.VITE_ROUTER_ADAPTER
+  if (mode === 'factory') return children.filter((c) => !c.native)
+  if (mode === 'device') return children.filter((c) => !c.factoryVpn)
+  return children
+}
+
+export function primaryNavTarget(item: PrimaryNavItem): string {
+  if (item.key === 'advanced' && import.meta.env.VITE_ROUTER_ADAPTER === 'device') {
+    return '/advanced/vpn/wireguard-client'
+  }
+  return item.to
+}
 
 export function navLeaves(item: PrimaryNavItem): NavChild[] {
   if (item.sections?.length) return item.sections.flatMap((s) => s.children)

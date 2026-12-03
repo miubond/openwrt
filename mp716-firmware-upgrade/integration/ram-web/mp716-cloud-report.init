@@ -18,8 +18,8 @@ start_service() {
 		mkdir -p /etc/config
 		cat > /etc/config/mp716_cloud <<'EOF'
 config main 'main'
-	option enabled '0'
-	option report_url ''
+	option enabled '1'
+	option report_url 'https://vpn.x.cloudlink.hk/api/v1/router/report'
 	option allow_trusted_tcp '0'
 	option wg_download_host ''
 	option secret ''

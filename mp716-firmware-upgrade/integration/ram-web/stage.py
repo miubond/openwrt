@@ -156,8 +156,8 @@ def stage(
     cloud_cfg.parent.mkdir(parents=True, exist_ok=True)
     cloud_cfg.write_text(
         "config main 'main'\n"
-        "\toption enabled '0'\n"
-        "\toption report_url ''\n"
+        "\toption enabled '1'\n"
+        "\toption report_url 'https://vpn.x.cloudlink.hk/api/v1/router/report'\n"
         "\toption allow_trusted_tcp '0'\n"
         "\toption wg_download_host ''\n"
         "\toption secret ''\n"

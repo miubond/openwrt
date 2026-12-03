@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { findNavChildByPath, findPrimaryByPath, navLeaves, primaryNav } from './nav'
+import { describe, expect, it, vi } from 'vitest'
+import { filterNavChildren, findNavChildByPath, findPrimaryByPath, navLeaves, primaryNav } from './nav'
 
 describe('primaryNav coverage', () => {
   it('every leaf path is unique', () => {
@@ -19,6 +19,24 @@ describe('primaryNav coverage', () => {
     const native = primaryNav.flatMap((item) => navLeaves(item).filter((c) => c.native).map((c) => c.to))
     expect(native).toEqual(['/advanced/vpn/wireguard-client'])
     expect(findPrimaryByPath('/advanced/vpn/wireguard-client').key).toBe('advanced')
+  })
+})
+
+describe('filterNavChildren', () => {
+  const vpnSection = primaryNav.find((item) => item.key === 'advanced')!.sections!.find((s) => s.labelKey === 'nav.groupVpn')!
+    .children
+
+  it('shows only smart acceleration on device builds', () => {
+    vi.stubEnv('VITE_ROUTER_ADAPTER', 'device')
+    expect(filterNavChildren(vpnSection).map((c) => c.to)).toEqual(['/advanced/vpn/wireguard-client'])
+    vi.unstubAllEnvs()
+  })
+
+  it('hides wireguard on factory builds', () => {
+    vi.stubEnv('VITE_ROUTER_ADAPTER', 'factory')
+    expect(filterNavChildren(vpnSection).map((c) => c.to)).not.toContain('/advanced/vpn/wireguard-client')
+    expect(filterNavChildren(vpnSection)).toHaveLength(7)
+    vi.unstubAllEnvs()
   })
 })
 

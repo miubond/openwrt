@@ -1,6 +1,6 @@
 --- a/src/nav.ts
 +++ b/src/nav.ts
-@@ -84,18 +84,12 @@
+@@ -86,19 +86,13 @@
    {
      key: 'advanced',
      labelKey: 'nav.advanced',
@@ -11,15 +11,17 @@
        {
          labelKey: 'nav.groupVpn',
          children: [
--          { to: '/advanced/vpn/pptpd', labelKey: 'nav.vpnPptpd', icon: 'vpn' },
--          { to: '/advanced/vpn/xl2tpd', labelKey: 'nav.vpnXl2tpd', icon: 'vpn' },
--          { to: '/advanced/vpn/pptp', labelKey: 'nav.vpnPptp', icon: 'vpn' },
--          { to: '/advanced/vpn/xl2tp', labelKey: 'nav.vpnXl2tp', icon: 'vpn' },
--          { to: '/advanced/vpn/users', labelKey: 'nav.vpnUsers', icon: 'user' },
--          { to: '/advanced/vpn/status', labelKey: 'nav.vpnStatus', icon: 'clients' },
-           { to: '/advanced/vpn/openvpn', labelKey: 'nav.vpnOpenvpn', icon: 'shield' },
+-          { to: '/advanced/vpn/pptpd', labelKey: 'nav.vpnPptpd', icon: 'vpn', factoryVpn: true },
+-          { to: '/advanced/vpn/xl2tpd', labelKey: 'nav.vpnXl2tpd', icon: 'vpn', factoryVpn: true },
+-          { to: '/advanced/vpn/pptp', labelKey: 'nav.vpnPptp', icon: 'vpn', factoryVpn: true },
+-          { to: '/advanced/vpn/xl2tp', labelKey: 'nav.vpnXl2tp', icon: 'vpn', factoryVpn: true },
+-          { to: '/advanced/vpn/users', labelKey: 'nav.vpnUsers', icon: 'user', factoryVpn: true },
+-          { to: '/advanced/vpn/status', labelKey: 'nav.vpnStatus', icon: 'clients', factoryVpn: true },
+-          { to: '/advanced/vpn/openvpn', labelKey: 'nav.vpnOpenvpn', icon: 'shield', factoryVpn: true },
++          { to: '/advanced/vpn/openvpn', labelKey: 'nav.vpnOpenvpn', icon: 'shield' },
            { to: '/advanced/vpn/wireguard-client', labelKey: 'nav.vpnWgClient', icon: 'speed', native: true },
          ],
+       },
 --- a/src/router/index.ts
 +++ b/src/router/index.ts
 @@ -88,44 +88,7 @@
@@ -68,17 +70,23 @@
          {
            path: 'advanced/vpn/openvpn',
            name: 'vpn-openvpn',
-@@ -255,8 +218,8 @@
-         { path: 'advanced/static-route', redirect: '/network/static-route' },
-         { path: 'advanced/ddns', redirect: '/network/ddns' },
-         { path: 'advanced/upnp', redirect: '/advanced/security/upnp' },
--        { path: 'advanced/vpn', redirect: '/advanced/vpn/pptpd' },
--        { path: 'advanced', redirect: '/advanced/vpn/pptpd' },
-+        { path: 'advanced/vpn', redirect: '/advanced/vpn/openvpn' },
-+        { path: 'advanced', redirect: '/advanced/vpn/openvpn' },
+@@ -260,14 +223,14 @@
+           redirect:
+             import.meta.env.VITE_ROUTER_ADAPTER === 'device'
+               ? '/advanced/vpn/wireguard-client'
+-              : '/advanced/vpn/pptpd',
++              : '/advanced/vpn/openvpn',
+         },
+         {
+           path: 'advanced',
+           redirect:
+             import.meta.env.VITE_ROUTER_ADAPTER === 'device'
+               ? '/advanced/vpn/wireguard-client'
+-              : '/advanced/vpn/pptpd',
++              : '/advanced/vpn/openvpn',
+         },
          { path: 'system/info', redirect: '/advanced/system/device' },
          { path: 'system/password', redirect: '/advanced/system/admin' },
-         { path: 'system/time', redirect: '/advanced/system/time' },
 --- a/native-web-contract.json
 +++ b/native-web-contract.json
 @@ -32,13 +32,7 @@
@@ -112,7 +120,7 @@
      "POST wireless/acl",
 --- a/src/nav.spec.ts
 +++ b/src/nav.spec.ts
-@@ -7,12 +7,26 @@
+@@ -7,12 +7,20 @@
      expect(new Set(paths).size).toBe(paths.length)
    })
  
@@ -122,30 +130,46 @@
 -      return leaves.length ? leaves.map((c) => c.to) : [item.to]
 -    })
 -    expect(paths).toHaveLength(29)
-+  it('exposes only OpenVPN and the managed WireGuard client', () => {
-+    const advanced = primaryNav.find((item) => item.key === 'advanced')
-+    expect(advanced?.to).toBe('/advanced/vpn/openvpn')
-+    expect(advanced?.sections?.[0]?.children.map((child) => child.to)).toEqual([
-+      '/advanced/vpn/openvpn', '/advanced/vpn/wireguard-client',
-+    ])
-+  })
-+
-+  it('redirects retired VPN bookmarks and default advanced links to OpenVPN', async () => {
++  it('redirects retired VPN bookmarks and the advanced entry to OpenVPN', async () => {
 +    const { default: router } = await import('./router')
 +    for (const suffix of ['pptp', 'pptpd', 'xl2tp', 'xl2tpd', 'users', 'status']) {
-+      const path = `/advanced/vpn/${suffix}`
++      const path = '/advanced/vpn/' + suffix
 +      expect(findNavChildByPath(path)).toBeNull()
 +      expect(router.resolve(path).matched.at(-1)?.redirect).toBe('/advanced/vpn/openvpn')
 +    }
++    const target = import.meta.env.VITE_ROUTER_ADAPTER === 'device'
++      ? '/advanced/vpn/wireguard-client'
++      : '/advanced/vpn/openvpn'
 +    for (const path of ['/advanced', '/advanced/vpn']) {
-+      expect(router.resolve(path).matched.at(-1)?.redirect).toBe('/advanced/vpn/openvpn')
++      expect(router.resolve(path).matched.at(-1)?.redirect).toBe(target)
 +    }
-+    expect(router.resolve('/advanced/vpn/openvpn').name).toBe('vpn-openvpn')
 +    expect(router.resolve('/advanced/vpn/wireguard-client').name).toBe('vpn-wireguard-client')
    })
  
    it('keeps native-only WireGuard client under the VPN group', () => {
-@@ -29,7 +43,7 @@
+@@ -26,16 +34,18 @@
+   const vpnSection = primaryNav.find((item) => item.key === 'advanced')!.sections!.find((s) => s.labelKey === 'nav.groupVpn')!
+     .children
+ 
+-  it('shows only smart acceleration on device builds', () => {
++  it('shows OpenVPN and smart acceleration on device builds', () => {
+     vi.stubEnv('VITE_ROUTER_ADAPTER', 'device')
+-    expect(filterNavChildren(vpnSection).map((c) => c.to)).toEqual(['/advanced/vpn/wireguard-client'])
++    expect(filterNavChildren(vpnSection).map((c) => c.to)).toEqual([
++      '/advanced/vpn/openvpn', '/advanced/vpn/wireguard-client',
++    ])
+     vi.unstubAllEnvs()
+   })
+ 
+   it('hides wireguard on factory builds', () => {
+     vi.stubEnv('VITE_ROUTER_ADAPTER', 'factory')
+     expect(filterNavChildren(vpnSection).map((c) => c.to)).not.toContain('/advanced/vpn/wireguard-client')
+-    expect(filterNavChildren(vpnSection)).toHaveLength(7)
++    expect(filterNavChildren(vpnSection)).toHaveLength(1)
+     vi.unstubAllEnvs()
+   })
+ })
+@@ -47,7 +57,7 @@
      expect(findNavChildByPath('/network/qos')).toBeNull()
      expect(findNavChildByPath('/wifi/clients')).toBeNull()
      expect(findNavChildByPath('/advanced/security/dmz')).toBeNull()
@@ -154,3 +178,66 @@
    })
  })
  
+--- a/src/pages/DevicesPage.spec.ts
++++ b/src/pages/DevicesPage.spec.ts
+@@ -12,6 +12,7 @@
+ vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+ vi.mock('@/api', () => ({
+   getRouterApi: () => api,
++  getApiMode: () => 'device',
+   unwrap: (r: { data: unknown }) => r.data,
+   formatApiError: (e: Error) => e.message,
+ }))
+--- a/src/pages/advanced/WireGuardPages.spec.ts
++++ b/src/pages/advanced/WireGuardPages.spec.ts
+@@ -111,7 +111,7 @@
+     expect(wrapper.text()).toContain('wg.manageCloud')
+     expect(wrapper.get('details').attributes()).toHaveProperty('open')
+     expect(wrapper.text()).toContain('10.66.66.5/32')
+-    expect(wrapper.text()).toContain('154.204.30.43:51820')
++    expect(wrapper.text()).not.toContain('154.204.30.43:51820')
+     expect(wrapper.text()).toContain('2.0 KB')
+     expect(wrapper.text()).toContain('1.0 KB')
+   })
+--- a/src/api/adapters/device-adapter.ts
++++ b/src/api/adapters/device-adapter.ts
+@@ -324,11 +324,14 @@
+   getOpenVpn() {
+     return this.call<OpenVpnConfig>('vpn/openvpn')
+   }
+-  updateOpenVpn(_config: OpenVpnConfig) {
+-    return Promise.resolve(refuseCloudVpnWrite<ConfigApplyResult>('updateOpenVpn'))
+-  }
+-  uploadOpenVpn(_file: File, _kind: 'config' | 'cert') {
+-    return Promise.resolve(refuseCloudVpnWrite<ConfigApplyResult>('uploadOpenVpn'))
++  updateOpenVpn(config: OpenVpnConfig) {
++    return this.call<ConfigApplyResult>('vpn/openvpn', { config })
++  }
++  async uploadOpenVpn(file: File, kind: 'config' | 'cert') {
++    if (file.size > 256 * 1024) return failure('VALIDATION', 'OpenVPN 文件不能大于 256 KiB')
++    const bytes = new Uint8Array(await file.arrayBuffer())
++    const raw = Array.from(bytes, n => String.fromCharCode(n)).join('')
++    return this.call<ConfigApplyResult>('vpn/openvpn/upload', { filename: file.name, kind, contentBase64: btoa(raw) })
+   }
+   getWireGuardClient() {
+     return this.call<WireGuardClientConfig>('vpn/wireguard/client')
+--- a/tests/unit/native-http-methods.spec.ts
++++ b/tests/unit/native-http-methods.spec.ts
+@@ -51,14 +51,14 @@
+   ['downloadBackup', 'system/backup/download', []],
+   ['confirmConfigTask', 'system/config-task/confirm', ['fixture-task']],
+   ['cancelConfigTask', 'system/config-task/cancel', ['fixture-task']],
++  ['updateOpenVpn', 'vpn/openvpn', [{}]],
++  ['uploadOpenVpn', 'vpn/openvpn/upload', [new File(['client'], 'client.ovpn'), 'config']],
+   ['rebootDevice', 'system/reboot', []],
+   ['factoryReset', 'system/factory-reset', [{ confirmToken: 'fixture' }]],
+ ]
+ describe('native adapter actual HTTP mutation methods', () => {
+-  it('refuses cloud-managed VPN writes without calling the agent', async () => {
++  it('refuses cloud-managed WireGuard writes without calling the agent', async () => {
+     const writes = [
+-      () => adapter.updateOpenVpn({} as never),
+-      () => adapter.uploadOpenVpn(new File(['[config]'], 'client.ovpn'), 'config'),
+       () => adapter.updateWireGuardClient({} as never),
+       () => adapter.importWireGuardClient('[Interface]\n[Peer]\n'),
+     ]

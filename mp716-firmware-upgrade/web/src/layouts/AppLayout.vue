@@ -9,14 +9,16 @@ import { useThemeStore } from '@/stores/theme'
 import {
   findNavChildByPath,
   findPrimaryByPath,
+  filterNavChildren,
   primaryNav,
+  primaryNavTarget,
   showSubnav,
   type NavChild,
   type PrimaryNavItem,
 } from '@/nav'
 import UiModal from '@/components/UiModal.vue'
 import ApplyBanner from '@/components/ApplyBanner.vue'
-import { asApplyHandle, formatApiError, getApiMode, getRouterApi, unwrap } from '@/api'
+import { asApplyHandle, formatApiError, getRouterApi, unwrap } from '@/api'
 import { useRootApplyConfirm } from '@/composables/rootApplyConfirm'
 import { useToastStore } from '@/stores/toast'
 
@@ -84,17 +86,14 @@ function toggleMobileMenu() {
 
 function onMobilePrimary(item: PrimaryNavItem) {
   if (!primaryHasMenu(item)) {
-    void router.push(item.to)
+    void router.push(primaryNavTarget(item))
     closeTransientChrome()
     return
   }
   openPrimaryKey.value = openPrimaryKey.value === item.key ? null : item.key
 }
 
-const factoryMode = getApiMode() === 'factory'
-function visibleChildren(children: NavChild[]) {
-  return factoryMode ? children.filter((c) => !c.native) : children
-}
+const visibleChildren = filterNavChildren
 
 async function onLogout() {
   userOpen.value = false
@@ -219,7 +218,7 @@ onBeforeUnmount(() => {
         <RouterLink
           v-for="item in primaryNav"
           :key="item.key"
-          :to="item.to"
+          :to="primaryNavTarget(item)"
           class="primary-item"
           :class="{ active: isPrimaryActive(item.key) }"
           :title="t(item.labelKey)"

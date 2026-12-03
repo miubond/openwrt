@@ -12,7 +12,16 @@ import tempfile
 PROJECT = Path(__file__).resolve().parents[1]
 WEB = PROJECT / "web"
 PATCH = PROJECT / "config/native-web-vpn.patch"
-PROFILE_FILES = ("src/nav.ts", "src/router/index.ts", "src/nav.spec.ts", "native-web-contract.json")
+PROFILE_FILES = (
+    "src/nav.ts",
+    "src/router/index.ts",
+    "src/nav.spec.ts",
+    "src/pages/DevicesPage.spec.ts",
+    "src/pages/advanced/WireGuardPages.spec.ts",
+    "src/api/adapters/device-adapter.ts",
+    "tests/unit/native-http-methods.spec.ts",
+    "native-web-contract.json",
+)
 
 
 def stage(directory, files):

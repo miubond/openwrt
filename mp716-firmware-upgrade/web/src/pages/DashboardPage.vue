@@ -6,9 +6,9 @@ import UiCard from '@/components/UiCard.vue'
 import UiButton from '@/components/UiButton.vue'
 import UiIcon from '@/components/UiIcon.vue'
 import UiModal from '@/components/UiModal.vue'
-import type { PhysicalPortStatus, SystemStatus, WirelessClient } from '@/api/types'
-import { formatApiError, getRouterApi, isMissingNativeRouteError, isUnauthorizedError, unwrap } from '@/api'
-import { DeviceRouterAdapter } from '@/api/adapters/device-adapter'
+import type { HomeDashboard, PhysicalPortStatus, SystemStatus, WirelessClient } from '@/api/types'
+import { formatApiError, getApiMode, getRouterApi, isMissingNativeRouteError, isUnauthorizedError, unwrap } from '@/api'
+import type { ApiResponse } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import {
   toDeviceView,
@@ -66,18 +66,16 @@ function wanRateText(bps: number) {
 const unverifiedPhysicalPorts = computed(() =>
   physicalPorts.value.some((p) => p.mappingVerified === false || p.role === 'unknown'),
 )
-const portPlaceholders = [
-  { id: 'lan1', label: 'LAN1', role: 'lan' as const },
-  { id: 'lan2', label: 'LAN2', role: 'lan' as const },
-  { id: 'lan3', label: 'LAN3', role: 'lan' as const },
-  { id: 'lan4', label: 'LAN4', role: 'lan' as const },
-  { id: 'wan', label: 'WAN', role: 'wan' as const },
-]
-/** 使用后端标签与角色；数组顺序不能推断机箱映射 */
-const displayedPorts = computed<PhysicalPortStatus[]>(() =>
-  physicalPorts.value.length
-    ? physicalPorts.value
-    : portPlaceholders.map((p) => ({ ...p, linkUp: false, speedMbps: 0 })),
+const portPlaceholders: PhysicalPortStatus[] = Array.from({ length: 5 }, (_, index) => ({
+  id: 'pending-port-' + index,
+  label: '',
+  role: 'unknown',
+  linkUp: null,
+  speedMbps: 0,
+}))
+/** 使用后端返回的端口顺序、标签和角色 */
+const displayedPorts = computed(() =>
+  physicalPorts.value.length ? physicalPorts.value : portPlaceholders,
 )
 
 /** 首页预览最多 5 条，按实际数据行数渲染，不补空行 */
@@ -136,9 +134,12 @@ async function load(quiet = false) {
   if (!quiet) bootFailed.value = false
   if (!quiet || !devices.value.length) devicesLoading.value = true
 
-  const api = getRouterApi()
+  const api = getRouterApi() as ReturnType<typeof getRouterApi> & {
+    getHomeDashboard?: () => Promise<ApiResponse<HomeDashboard>>
+  }
 
-  if (api instanceof DeviceRouterAdapter) {
+  // 原生设备聚合首页；勿 import DeviceRouterAdapter，避免 factory 生产包打入 /cgi-bin/mp716
+  if (getApiMode() === 'device' && typeof api.getHomeDashboard === 'function') {
     try {
       const data = unwrap(await api.getHomeDashboard())
       if (seq !== loadSeq) return
@@ -443,7 +444,7 @@ onUnmounted(() => {
 
         <UiCard class="dash-card" icon="port" :title="t('dashboard.ports', { n: physicalPorts.length || displayedPorts.length })">
           <div class="panel panel-ports">
-            <div class="ports" :class="{ 'ports-pending': !physicalPorts.length }">
+            <div class="ports" :class="{ 'ports-pending': !physicalPorts.length }" :aria-busy="!physicalPorts.length">
               <div
                 v-for="p in displayedPorts"
                 :key="p.id"
@@ -451,9 +452,14 @@ onUnmounted(() => {
                 :class="[p.mappingVerified === false ? 'unknown' : p.role, { up: physicalPorts.length ? p.linkUp : false }]"
               >
                 <div class="port-ico"><UiIcon name="port" :size="18" /></div>
-                <strong>{{ p.label }}</strong>
-                <span v-if="physicalPorts.length" class="port-status" :title="portStatusLabel(p)">{{ portStatusLabel(p) }}</span>
-                <span v-else class="skel skel-line skel-port" aria-hidden="true" />
+                <template v-if="physicalPorts.length">
+                  <strong>{{ p.label }}</strong>
+                  <span class="port-status" :title="portStatusLabel(p)">{{ portStatusLabel(p) }}</span>
+                </template>
+                <template v-else>
+                  <span class="skel skel-line skel-port" aria-hidden="true" />
+                  <span class="skel skel-line skel-port" aria-hidden="true" />
+                </template>
               </div>
             </div>
             <div class="legend">

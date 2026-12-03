@@ -65,6 +65,7 @@ import type {
 } from '../types'
 import { createGetScheduler, resolveDeviceGetConcurrency } from '../device-get-scheduler'
 import { notifySessionActive, notifySessionInvalid } from '../session'
+import { refuseCloudVpnWrite } from '../cloud-vpn-guard'
 import { requestJson, failure, type RequestOptions } from '../http'
 import { readVerificationReport } from '../firmware-verification'
 
@@ -323,24 +324,20 @@ export class DeviceRouterAdapter implements RouterAPI {
   getOpenVpn() {
     return this.call<OpenVpnConfig>('vpn/openvpn')
   }
-  updateOpenVpn(config: OpenVpnConfig) {
-    return this.call<ConfigApplyResult>('vpn/openvpn', { config })
+  updateOpenVpn(_config: OpenVpnConfig) {
+    return Promise.resolve(refuseCloudVpnWrite<ConfigApplyResult>('updateOpenVpn'))
   }
-  async uploadOpenVpn(file: File, kind: 'config' | 'cert') {
-    if (file.size > 256 * 1024) return failure('VALIDATION', 'OpenVPN 文件不能大于 256 KiB')
-    const bytes = new Uint8Array(await file.arrayBuffer())
-    const raw = Array.from(bytes, n => String.fromCharCode(n)).join('')
-    return this.call<ConfigApplyResult>('vpn/openvpn/upload', { filename: file.name, kind, contentBase64: btoa(raw) })
+  uploadOpenVpn(_file: File, _kind: 'config' | 'cert') {
+    return Promise.resolve(refuseCloudVpnWrite<ConfigApplyResult>('uploadOpenVpn'))
   }
   getWireGuardClient() {
     return this.call<WireGuardClientConfig>('vpn/wireguard/client')
   }
-  updateWireGuardClient(config: WireGuardClientConfig) {
-    return this.call<ConfigApplyResult>('vpn/wireguard/client', { config })
+  updateWireGuardClient(_config: WireGuardClientConfig) {
+    return Promise.resolve(refuseCloudVpnWrite<ConfigApplyResult>('updateWireGuardClient'))
   }
-  importWireGuardClient(text: string) {
-    if (text.length > 8192) return Promise.resolve(failure('VALIDATION', 'WireGuard 配置文件不能大于 8 KiB'))
-    return this.call<WireGuardImportResult>('vpn/wireguard/client/import', { text })
+  importWireGuardClient(_text: string) {
+    return Promise.resolve(refuseCloudVpnWrite<WireGuardImportResult>('importWireGuardClient'))
   }
   getWireGuardStatus() {
     return this.call<WireGuardStatus>('vpn/wireguard/status')
