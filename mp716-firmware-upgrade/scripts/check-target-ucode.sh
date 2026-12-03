@@ -40,17 +40,36 @@ install -d -m 755 "$root/mp716-ci/output"
 runner_user="$(id -u):$(id -g)"
 entrypoints=(
 	httpd admin-tick firmware-boot-confirm firmware-verify-task apply-task system-apply
-	vpn-render vpn-hook vpn-health wg-health wg-reconnect stock-014-migration
-	cloud-report-lib cloud-report
+	vpn-render vpn-prune vpn-hook vpn-health wg-health wg-reconnect stock-014-migration
+	cloud-report-lib cloud-https modem-imei cloud-report
 )
 for entry in "${entrypoints[@]}"; do
-	echo "Compile $image_type /usr/share/mp716/$entry.uc"
+	source="/usr/share/mp716/$entry.uc"
+	symbol=''
+	case "$entry" in
+		wg-reconnect) symbol=wg_reconnect_tick ;;
+		cloud-report-lib) symbol=build_report ;;
+		cloud-https) symbol=telemetry_request ;;
+		modem-imei) symbol=read_modem_imei ;;
+	esac
+	echo "Compile $image_type $source"
+	if [ -n "$symbol" ]; then
+		# The pinned interpreter compiles exported functions through an import.
+		wrapper="/mp716-ci/$entry-module.uc"
+		printf "import { %s } from '%s';\n" "$symbol" "$source" > "$root$wrapper"
+		source="$wrapper"
+	fi
 	sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
-		-c -s -o "/mp716-ci/output/$entry.ucb" "/usr/share/mp716/$entry.uc"
+		-c -s -o "/mp716-ci/output/$entry.ucb" "$source"
 	test -s "$root/mp716-ci/output/$entry.ucb"
 done
+if [ -f "$root/usr/lib/ucode/uclient.so" ]; then
+	sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
+		-e 'if (!require("uclient")?.new || !require("uloop")?.timer) die("WireGuard downloader modules are unavailable");'
+	echo 'WireGuard downloader modules load on target'
+fi
 install -d -m 1777 "$root/tmp"
-for test in auth-bootstrap firmware-job stock-014-web cloud-report; do
+for test in auth-bootstrap firmware-job stock-014-web cloud-report modem-imei qos-wan vpn-profile; do
 	install -m 644 "$project/integration/ram-web/tests/$test.uc" "$root/mp716-ci/$test-test.uc"
 	sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
 		"/mp716-ci/$test-test.uc"

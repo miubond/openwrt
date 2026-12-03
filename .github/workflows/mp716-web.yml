@@ -6,6 +6,10 @@ on:
     paths:
       - 'mp716-firmware-upgrade/web/**'
       - 'mp716-firmware-upgrade/scripts/sync-web-reference.py'
+      - 'mp716-firmware-upgrade/scripts/vite.firmware.mjs'
+      - 'mp716-firmware-upgrade/scripts/firmware_web_profile.py'
+      - 'mp716-firmware-upgrade/scripts/build-release-web.sh'
+      - 'mp716-firmware-upgrade/config/native-web-vpn.patch'
       - 'mp716-firmware-upgrade/scripts/check-web-release.py'
       - 'mp716-firmware-upgrade/config/native-api.version'
       - 'mp716-firmware-upgrade/integration/ram-web/native-routes.json'
@@ -45,19 +49,13 @@ jobs:
       - name: Test and build native Web only
         run: |
           set -euo pipefail
-          npm ci --prefix web --no-audit --no-fund 2>&1 | tee build/web-logs/npm-ci.log
-          npm test --prefix web 2>&1 | tee build/web-logs/tests.log
-          npm run --prefix web build:openwrt 2>&1 | tee build/web-logs/build.log
-          python3 scripts/check-web-release.py --dist web/dist-openwrt 2>&1 | tee build/web-logs/assets.log
+          bash scripts/build-release-web.sh --web-package build/web-release 2>&1 | tee build/web-logs/build.log
           python3 web/tests/test-native-web-package.py 2>&1 | tee build/web-logs/package-tests.log
       - name: Package static assets with source provenance
         run: |
           set -euo pipefail
-          source_commit=$(python3 -c 'import json; print(json.load(open("web/frontend-source.json"))["source_commit"])')
-          python3 web/scripts/package-native-web.py --build-commit "$source_commit" \
-            --output build/web-release 2>&1 | tee build/web-logs/package.log
           (cd build/web-release && sha256sum -c *.sha256)
-          cp web/frontend-source.json build/web-release/
+          cp web/frontend-source.json build/web-release-check.json build/web-release/
           printf 'Independent static Web package; UNVERIFIED; firmware_included=false; no router access.\n' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

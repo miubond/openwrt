@@ -25,10 +25,10 @@ class NativeImageClosureTests(unittest.TestCase):
             harness = 'set -eu\n' + CONTRACT + r'''
 listing="$TEST_DIR/listing"
 for entry in "${native_entries[@]}"; do printf '%s%s\n' "$TEST_PREFIX" "$entry"; done > "$listing"
-for plugin in pptp pppoe pppol2tp; do
- printf '%susr/lib/pppd/2.5.2/%s.so\n' "$TEST_PREFIX" "$plugin" >> "$listing"
-done
-for module in ppp_generic ppp_async pppox pppoe pptp ppp_mppe gre ip_gre l2tp_core l2tp_netlink l2tp_ppp tun xfrm_user esp4 nft_xfrm wireguard; do
+printf '%susr/lib/pppd/2.5.2/pppoe.so\n' "$TEST_PREFIX" >> "$listing"
+for module in cfg80211 mac80211 mt76 mt7603e ppp_generic pppox pppoe tun wireguard \
+ ehci-hcd ehci-platform ohci-hcd ohci-platform usbnet qmi_wwan cdc-wdm \
+ usbserial usb_wwan option cdc-acm; do
  printf '%slib/modules/6.12.112/%s.ko%s\n' "$TEST_PREFIX" "$module" "$TEST_COMPRESSION" >> "$listing"
 done
 # Stock init scripts are retained for inspection; their rc.d links are forbidden.
@@ -49,22 +49,52 @@ printf '%setc/init.d/openvpn\n' "$TEST_PREFIX" >> "$listing"
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('apply-task.uc', result.stderr)
 
-    def test_pppd_without_its_pptp_plugin_is_rejected(self):
-        result = self.check_listing(r'''sed -i '/\/pptp.so$/d' "$listing"''')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('pptp', result.stderr)
+    def test_wireless_data_paths_are_required_with_driver_debugfs_disabled(self):
+        for pattern in ('mac80211[.]ko', 'mt7603e[.]ko', 'usr/sbin/iw'):
+            with self.subTest(pattern=pattern):
+                result = self.check_listing(f"sed -i '\\|/{pattern}$|d' \"$listing\"", prefix='squashfs-root/')
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertIn('Missing native rootfs', result.stderr)
 
-    def test_missing_ipsec_crypto_plugin_or_load_config_is_rejected(self):
-        for name in ['libstrongswan-kdf.so', 'sha2.conf']:
+    def test_pppd_without_its_wired_pppoe_plugin_is_rejected(self):
+        result = self.check_listing(r'''sed -i '/\/pppoe.so$/d' "$listing"''')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('pppoe', result.stderr)
+
+    def test_old_vpn_runtimes_cannot_reenter_via_stale_imagebuilder(self):
+        for name in ['usr/lib/ipsec/charon', 'usr/sbin/xl2tpd', 'lib/modules/6.12.112/pptp.ko.zst']:
             with self.subTest(name=name):
-                result = self.check_listing(f"sed -i '/{name}$/d' \"$listing\"")
+                result = self.check_listing(f'''printf '%s{name}\\n' "$TEST_PREFIX" >> "$listing"''',
+                                            prefix='squashfs-root/')
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(name, result.stderr)
+                self.assertIn('Removed PPTP, L2TP or IPsec', result.stderr)
 
-    def test_missing_kernel_xfrm_guard_support_is_rejected(self):
-        result = self.check_listing(r'''sed -i '/\/nft_xfrm.ko$/d' "$listing"''')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('nft_xfrm', result.stderr)
+    def test_retained_vpn_runtime_is_required(self):
+        for name in ('openvpn', 'wg', 'tun.ko', 'wireguard.ko'):
+            with self.subTest(name=name):
+                result = self.check_listing(f'''sed -i '\\|/{name}$|d' "$listing"''')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Missing native rootfs', result.stderr)
+
+    def test_missing_usb_host_controller_support_is_rejected(self):
+        for module in ('ehci-platform', 'ohci-platform'):
+            with self.subTest(module=module):
+                result = self.check_listing(f"sed -i '/{module}\\.ko$/d' \"$listing\"")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(module, result.stderr)
+
+    def test_missing_modem_identity_support_is_rejected(self):
+        for path in ('sbin/uqmi', 'lib/netifd/proto/qmi.sh', 'lib/netifd/proto/wwan.sh'):
+            with self.subTest(path=path):
+                result = self.check_listing(f"sed -i '\\@{path}$@d' \"$listing\"")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(path, result.stderr)
+        for module in ('usbnet', 'qmi_wwan', 'cdc-wdm', 'usbserial', 'usb_wwan', 'option', 'cdc-acm'):
+            with self.subTest(module=module):
+                result = self.check_listing(f"sed -i '/\\/{module}\\.ko\\.zst$/d' \"$listing\"",
+                                            prefix='squashfs-root/', compression='.zst')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(module, result.stderr)
 
     def test_stock_vpn_start_and_stop_links_are_rejected_in_both_images(self):
         for prefix in ['', 'squashfs-root/']:

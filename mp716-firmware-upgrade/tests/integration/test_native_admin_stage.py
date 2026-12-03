@@ -93,6 +93,18 @@ class NativeAdminStageTests(unittest.TestCase):
         hook = self.root / 'etc/uci-defaults/95-mp716-ssh-lan'
         self.assertEqual(hook.read_bytes(), (SOURCE / hook.name).read_bytes().replace(b'\r\n', b'\n'))
 
+    def test_cloud_reporting_trigger_hooks_are_staged(self):
+        name = '95-mp716-cloud-report'
+        expected = (SOURCE / name).read_bytes().replace(b'\r\n', b'\n')
+        for subsystem in ('iface', 'tty', 'usbmisc'):
+            with self.subTest(subsystem=subsystem):
+                hook = self.root / 'etc/hotplug.d' / subsystem / name
+                self.assertEqual(hook.read_bytes(), expected)
+                if os.name != 'nt':
+                    self.assertEqual(hook.stat().st_mode & 0o777, 0o755)
+        cloud_init = self.root / 'etc/init.d/mp716-cloud-report'
+        self.assertIn('extra_command "report_now"', cloud_init.read_text())
+
     def test_stock_migration_program_is_staged_before_admin_and_without_private_inputs(self):
         scripts = sorted(path.name for path in (self.root / 'etc/uci-defaults').iterdir())
         migration = '98-mp716-014-migration'
@@ -112,7 +124,8 @@ class NativeAdminStageTests(unittest.TestCase):
         self.assertNotIn('mp716-cloud-report', defaults)
         cloud_config = (self.root / 'etc/config/mp716_cloud').read_text(encoding='ascii')
         self.assertIn("option enabled '0'", cloud_config)
-        self.assertIn("option allow_http_fallback '0'", cloud_config)
+        self.assertIn("option report_url ''", cloud_config)
+        self.assertIn("option allow_trusted_tcp '0'", cloud_config)
         tick = (self.root / 'usr/share/mp716/admin-tick.uc').read_text(encoding='utf-8')
         self.assertIn('tick_system()', tick)
         self.assertIn('warm_api_cache', tick)

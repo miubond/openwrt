@@ -3,10 +3,12 @@
 # Inspect the final CPIO and SquashFS with the same dependency contract. Package
 # selection alone cannot prove that an overlay, plugin or rc.d policy was shipped.
 native_entries=(usr/sbin/uhttpd sbin/rpcd usr/bin/ucode usr/bin/jsonfilter
+	usr/sbin/iw usr/sbin/wpad sbin/wifi lib/firmware/mt7628_e1.bin lib/firmware/mt7628_e2.bin
 	usr/lib/ucode/fs.so usr/lib/ucode/ubus.so usr/lib/ucode/uci.so
+	usr/lib/ucode/uclient.so usr/lib/ucode/uloop.so lib/libustream-ssl.so etc/ssl/certs/ca-certificates.crt
 	www/index.html www/mp716/index.html www/cgi-bin/mp716
 	etc/init.d/mp716-admin etc/init.d/mp716-vpn etc/init.d/mp716-timefix etc/init.d/mp716-cloud-report
-	etc/rc.d/S18mp716-admin etc/rc.d/S59mp716-vpn etc/rc.d/S99mp716-timefix
+	etc/rc.d/S18mp716-admin etc/rc.d/S59mp716-vpn etc/rc.d/S99mp716-timefix etc/rc.d/S99mp716-cloud-report
 	etc/config/mp716_cloud etc/uci-defaults/99-mp716-cloud-report
 	etc/config/dropbear etc/init.d/dropbear etc/rc.d/S19dropbear usr/sbin/dropbear
 	etc/uci-defaults/95-mp716-ssh-lan
@@ -20,35 +22,31 @@ native_entries=(usr/sbin/uhttpd sbin/rpcd usr/bin/ucode usr/bin/jsonfilter
 	usr/sbin/mp716-package-verify usr/sbin/mp716-upgraded usr/sbin/mp716-dhcp-discover
 	usr/sbin/mp716-sysupgrade etc/init.d/mp716-sysupgrade etc/rc.d/S95mp716-sysupgrade
 	usr/sbin/mp716-cloud-agent usr/bin/resolveip etc/init.d/sqm
+	sbin/uqmi lib/netifd/proto/qmi.sh lib/netifd/proto/wwan.sh
 	etc/rc.button/reset
 	etc/board.d/03_mp716_ram_web
-	usr/sbin/pppd usr/sbin/pptpd usr/sbin/pptpctrl usr/sbin/xl2tpd usr/sbin/xl2tpd-control
-	usr/sbin/openvpn usr/lib/ipsec/starter usr/lib/ipsec/charon usr/lib/ipsec/stroke
-	lib/netifd/proto/ppp.sh lib/netifd/proto/l2tp.sh lib/netifd/proto/wireguard.sh usr/bin/wg
-	lib/netifd/ppp-up lib/netifd/ppp-down etc/ppp/options.pptp etc/ppp/chap-secrets)
+	usr/sbin/pppd usr/sbin/openvpn etc/init.d/openvpn
+	lib/netifd/proto/ppp.sh lib/netifd/proto/wireguard.sh usr/bin/wg
+	lib/netifd/ppp-up lib/netifd/ppp-down)
 for module in httpd admin admin-state admin-tick apply-task network-values system-values dispatch capabilities \
 	system-admin system-apply diagnostics firewall-admin network-services network-routes network-qos \
-	physical-ports vpn vpn-config vpn-runtime vpn-render vpn-hook vpn-services vpn-health wireguard wg-health \
+	physical-ports vpn vpn-config vpn-runtime vpn-render vpn-hook vpn-services vpn-health vpn-prune vpn-retired wireguard wg-health \
 	wg-reconnect firmware-job firmware-verify-task firmware-boot-confirm upgrade-policy auth-bootstrap \
-	cloud-report-lib cloud-report; do
+	cloud-report-lib cloud-https modem-imei cloud-report; do
 	native_entries+=("usr/share/mp716/$module.uc")
 done
 native_entries+=(usr/share/mp716/native-routes.json
-	etc/hotplug.d/net/40-mp716-uplink etc/uci-defaults/99-mp716-uplink-defaults)
-for hook in diagnostic-worker vpn-ppp-up vpn-ppp-down vpn-openvpn-up vpn-openvpn-down timefix \
+	etc/hotplug.d/net/40-mp716-uplink etc/uci-defaults/99-mp716-uplink-defaults
+	etc/hotplug.d/iface/95-mp716-cloud-report etc/hotplug.d/tty/95-mp716-cloud-report
+	etc/hotplug.d/usbmisc/95-mp716-cloud-report)
+for hook in diagnostic-worker vpn-openvpn-up vpn-openvpn-down timefix \
 	cloud-report-io cloud-report-loop cloud-factory-reset mp716-uplink; do
 	native_entries+=("usr/share/mp716/$hook.sh")
 done
-native_patterns=()
-for plugin in pptp pppoe pppol2tp; do
-	native_patterns+=("usr/lib/pppd/[^/]+/$plugin\\.so")
-done
-# strongswan-isakmp's dependency closure plus the explicitly selected KDF/SHA2.
-for plugin in nonce aes des gmpdh hmac kdf kernel-netlink md5 mgf1 pubkey random sha1 sha2 socket-default stroke updown; do
-	native_entries+=("usr/lib/ipsec/plugins/libstrongswan-$plugin.so" "etc/strongswan.d/charon/$plugin.conf")
-done
-for module in ppp_generic ppp_async pppox pppoe pptp ppp_mppe gre ip_gre \
-	l2tp_core l2tp_netlink l2tp_ppp tun xfrm_user esp4 nft_xfrm wireguard; do
+native_patterns=('usr/lib/pppd/[^/]+/pppoe\.so')
+for module in cfg80211 mac80211 mt76 mt7603e ppp_generic pppox pppoe tun wireguard \
+	ehci-hcd ehci-platform ohci-hcd ohci-platform usbnet qmi_wwan cdc-wdm \
+	usbserial usb_wwan option cdc-acm; do
 	native_patterns+=("lib/modules/[^/]+/$module\\.ko(\\.(xz|zst|gz))?")
 done
 check_native_rootfs() {
@@ -65,6 +63,9 @@ check_native_rootfs() {
 	done
 	if grep -Eq "^${prefix}etc/rc.d/[SK][0-9]+(pptpd|xl2tpd|openvpn|ipsec)$" "$listing"; then
 		echo 'Stock VPN service autostart conflicts with mp716-vpn ownership.' >&2; return 2
+	fi
+	if grep -Eq "^${prefix}(usr/sbin/(pptpd|pptpctrl|xl2tpd|xl2tpd-control|ipsec)|usr/lib/ipsec/(starter|charon|stroke|plugins/.*)|usr/lib/pppd/[^/]+/(pptp|pppol2tp)\.so|lib/modules/[^/]+/(pptp|l2tp_ppp|l2tp_core)\.ko(\.(xz|zst|gz))?)$" "$listing"; then
+		echo 'Removed PPTP, L2TP or IPsec runtime is present in the native image.' >&2; return 2
 	fi
 }
 # END NATIVE ROOTFS CLOSURE

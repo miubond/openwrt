@@ -31,6 +31,22 @@ class NativeVpnCryptoTests(unittest.TestCase):
     def write_listing(self, paths):
         self.listing.write_text('\n'.join(paths) + '\n')
 
+    def test_modern_profile_rejects_stale_packages_and_missing_tls_library(self):
+        packages = ('openvpn-mbedtls', 'wireguard-tools', 'kmod-wireguard', 'kmod-tun', 'ppp-mod-pppoe')
+        config = ''.join(f'CONFIG_PACKAGE_{package}=y\n' for package in packages)
+        self.config.write_text(config)
+        files = ['usr/sbin/openvpn', 'usr/bin/wg', 'lib/modules/6.12.112/wireguard.ko',
+                 'lib/modules/6.12.112/tun.ko', 'usr/lib/libmbedtls.so.21',
+                 'usr/lib/libmbedcrypto.so.16', 'usr/lib/libmbedx509.so.7']
+        self.write_listing(['squashfs-root/' + path for path in files])
+        self.assertEqual(checker.check_openvpn_wireguard(self.config, self.listing)['vpn_profile'], 'openvpn-wireguard')
+        self.write_listing(files[:-1])
+        with self.assertRaisesRegex(ValueError, 'mbedx509'):
+            checker.check_openvpn_wireguard(self.config, self.listing)
+        self.config.write_text(config + 'CONFIG_PACKAGE_strongswan-mod-kdf=y\n')
+        with self.assertRaisesRegex(ValueError, 'Removed VPN package selected'):
+            checker.check_openvpn_wireguard(self.config, self.listing)
+
     def test_normal_ram_and_lan_images_have_required_crypto_modules(self):
         for prefix, compression in [('./', ''), ('squashfs-root/', '.zst')]:
             with self.subTest(prefix=prefix):

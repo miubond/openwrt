@@ -1,6 +1,6 @@
 # MP716 固件升级：生产安全、容量与状态机
 
-更新：2026-11-26
+更新：2026-12-03
 
 ## 1. 升级状态机
 
@@ -81,6 +81,19 @@ stateDiagram-v2
 
 兼容 v1：`POST firmware-package/verify` 验签返回 `job_id`；`?mode=flash&job_id=` 二段 apply。
 
+### 固件页「发布时间」契约
+
+「发布时间」是**路由器完整接收到当前运行固件对应上传文件的时刻**。在接收完整请求体并成功暂存镜像后，由路由器给该上传任务记录 UTC 时间戳。页面按北京时间（`Asia/Shanghai`，UTC+08:00）显示，格式为 `YYYY-MM-DD HH:mm:ss`。
+
+- 上传时间与 `job_id`、固件版本及镜像摘要绑定。重复上传同一文件时，以实际用于刷写的任务为准。只有该任务刷写并经启动确认成功后，才更新当前固件的「发布时间」。
+- 上传、验签、失败或取消的任务不更新当前固件的「发布时间」。保留配置与不保留配置的网页升级均须将所选任务的上传时间携带至启动确认。
+- `GET /cgi-bin/mp716/system/firmware` 的历史字段名 `buildDate` 继续供自研升级页读取，字段值遵循本节。旧版本缺少可核实的上传记录时，接口返回空字符串，页面显示「—」。
+- 源码提交、镜像构建、签名、升级确认、首次启动以及当前系统时间各有独立用途。签名清单的 `build_time` 和设备的 `installed.at` 分别记录构建元数据和启动确认时间，并独立于「发布时间」。
+
+验收时记录上传任务的 UTC 完成时间和确认升级时间。延后确认后重启，页面应显示该上传完成时刻的北京时间；例如 `2026-12-03T08:00:00Z` 显示为 `2026-12-03 16:00:00`。随后验签另一个固件但不提交，原时间保持不变。保留配置和不保留配置两条升级路径分别验收。
+
+**已知差异**：当前 1.0.21 的 `buildDate` 仍读取镜像内的 `mp716-build.date`，所以该页面可能把源码基准时间显示成「发布时间」。这是待修复项，不能用该值回填历史上传时间。
+
 ---
 
 ## 5. 代码入口
@@ -115,7 +128,7 @@ python scripts/check-mp716upd-artifact-size.py build/ci-release/test.mp716upd  #
 - [ ] 镜像落盘路径在 `/tmp/mp716-upgrade/jobs/`，**不存在**于 `/overlay` 下新增包文件
 - [ ] `POST firmware-v2/apply`（带 `job_id`）→ **403** 且无 `sysupgrade` 进程
 - [ ] 重复并发上传 → **409 DEVICE_BUSY**（第二路）
-- [ ] 实验室开门后：`apply` → `detail=submitted` → 重启 → `boot-verify` → `boot_confirmed` → 发布时间更新
+- [ ] 实验室开门后：`apply` → `detail=submitted` → 重启 → `boot-verify` → `boot_confirmed` → 发布时间显示实际使用的上传完成时间，按北京时间验收
 - [ ] CI：`build-openwrt-test.sh` 镜像 ≤ 8060928；`check-mp716upd-artifact-size.py` 对 RELEASE 包 PASS
 - [ ] 不存在 `allow-flash-upgrade` 与未验收 `-F` 刷写路径
 

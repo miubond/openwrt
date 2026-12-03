@@ -27,6 +27,7 @@ key=$(
 		ld --version
 		make --version
 		sha256sum < "$project/scripts/build-openwrt-test.sh"
+		sha256sum < "$project/openwrt-overlay/tools/squashfs4/patches/910-mp716-xz-contexts.patch"
 	} | sha256sum | cut -d ' ' -f1
 )
 runner_home=$(getent passwd "$(id -u)" | cut -d: -f6)
@@ -164,6 +165,6 @@ case "$1" in
 	--ram-web) plugin_image_type=initramfs ;;
 	--lan-candidate) plugin_image_type=sysupgrade ;;
 esac
-python3 "$project/scripts/check-native-vpn-plugin.py" --openwrt-tree "$tree" \
+python3 "$project/scripts/check-native-vpn-plugin.py" --openvpn-wireguard --openwrt-tree "$tree" \
 	--output "$4" --image-type "$plugin_image_type" --report "$4/vpn-plugin-abi-report.json"
 touch "$cache/validated"

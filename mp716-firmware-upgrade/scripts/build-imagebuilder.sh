@@ -20,6 +20,10 @@ tree=${trees[0]%/}
 config="$inputs/openwrt.config"
 grep -Fxq 'CONFIG_TARGET_ramips_mt76x8_DEVICE_yunxm_mp716=y' "$config"
 grep -Fxq 'CONFIG_IB_STANDALONE=y' "$config"
+if grep -Eq '^CONFIG_PACKAGE_(strongswan([^=]*)|xl2tpd|pptpd|ppp-mod-(pptp|pppol2tp))=y$' "$config"; then
+  echo 'This Image Builder uses the old VPN profile; use a builder for the OpenVPN/WireGuard image.' >&2
+  exit 1
+fi
 grep -Fxq 'Target-Profile: DEVICE_yunxm_mp716' "$tree/.targetinfo"
 grep -Fxq 'Target-Profile-SupportedDevices: yunxm,mp716' "$tree/.targetinfo"
 # Upstream Image Builder filters explicitly selected non-default/broken device
@@ -62,7 +66,7 @@ if grep -Fxq 'CONFIG_USE_APK=y' "$config" && [ ! -e "$tree/repositories" ]; then
   : > "$tree/repositories"
 fi
 make -C "$tree" image PROFILE=yunxm_mp716 PROFILE_NAMES=DEVICE_yunxm_mp716 PACKAGES="$packages" FILES="$overlay" \
-  DISABLED_SERVICES='pptpd xl2tpd openvpn ipsec' BIN_DIR="$work/images" \
+  DISABLED_SERVICES=openvpn BIN_DIR="$work/images" \
   2>&1 | tee "$output/imagebuilder.log"
 images=("$work"/images/*-yunxm_mp716-squashfs-sysupgrade.bin)
 [ "${#images[@]}" -eq 1 ]
@@ -86,9 +90,9 @@ offset=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["squash
 "$unsquashfs" -offset "$offset" -ls "$image" > "$output/rootfs-files.txt"
 source scripts/check-native-rootfs.sh
 check_native_rootfs "$output/rootfs-files.txt" 'squashfs-root/'
-python3 scripts/check-native-vpn-plugin.py --openwrt-tree "$tree" --output "$output" --image-type sysupgrade \
+python3 scripts/check-native-vpn-plugin.py --openvpn-wireguard --openwrt-tree "$tree" --output "$output" --image-type sysupgrade \
   --report "$output/vpn-plugin-abi-report.json"
-python3 scripts/check-native-vpn-crypto.py "$config" "$output/rootfs-files.txt" --report "$output/vpn-crypto-report.json"
+python3 scripts/check-native-vpn-crypto.py --openvpn-wireguard "$config" "$output/rootfs-files.txt" --report "$output/vpn-crypto-report.json"
 bash scripts/check-target-ucode.sh sysupgrade "$unsquashfs" "$image" "$offset" \
   2>&1 | tee "$output/ucode-compile.log"
 (cd "$output" && sha256sum "${image##*/}" > SHA256SUMS)

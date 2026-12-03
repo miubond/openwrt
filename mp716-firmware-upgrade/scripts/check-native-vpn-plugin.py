@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Inspect the actual delivered gmpdh plugin without loading target code.
+"""Inspect VPN executables in the final image without loading target code.
 
-OpenWrt sstrip removes section headers, so this uses program headers and the
+The legacy gmpdh check uses program headers and the
 dynamic table. A matching string anywhere in the file does not prove the
 strongSwan loader's version ABI. Only the exported object and its relocated
 pointer to the fixed version are accepted. This is not a tunnel test.
@@ -21,6 +21,8 @@ PIN = '64900e756efa667774214f9c6b17c113222e01f7'
 VERSION = '6.0.7'
 PLUGIN = 'usr/lib/ipsec/plugins/libstrongswan-gmpdh.so'
 PHYSICAL_PORTS = 'usr/share/mp716/physical-ports.uc'
+OPENVPN = 'usr/sbin/openvpn'
+WIREGUARD = 'usr/bin/wg'
 MAX_BYTES = 4 * 1024 * 1024
 MAX_IMAGE_BYTES = 64 * 1024 * 1024
 MAX_DECODED_BYTES = 64 * 1024 * 1024
@@ -156,9 +158,11 @@ def decode_lzma(data, *, trailing=False):
     return decoded, len(data) - len(decoder.unused_data)
 
 
-def cpio_members(data):
+def cpio_members(data, paths):
     """Parse the exact in-memory archive; never extract names to the host."""
-    cursor, entries, plugins, physical_ports = 0, 0, [], []
+    cursor, entries = 0, 0
+    members = {path: [] for path in paths}
+    names = {path.encode('ascii'): path for path in paths}
     while True:
         require(cursor + 110 <= len(data) and data[cursor:cursor + 6] == b'070701',
                 'Malformed embedded newc archive')
@@ -176,15 +180,15 @@ def cpio_members(data):
         cursor = (start + size + 3) & ~3
         if name == b'TRAILER!!!\0':
             require(size == 0 and not any(data[cursor:]), 'Trailing or concatenated newc data')
-            return plugins, physical_ports
-        if name[:-1] in (PLUGIN.encode('ascii'), b'./' + PLUGIN.encode('ascii')):
+            return members
+        path = names.get(name[:-1].removeprefix(b'./'))
+        if path is not None:
+            label = {PLUGIN: 'gmpdh CPIO member is not one regular plugin file',
+                     PHYSICAL_PORTS: 'physical-ports CPIO member is not one regular module file'}.get(
+                         path, f'{path} CPIO member is not one regular file')
             require(mode & 0xf000 == 0x8000 and 0 < size <= MAX_BYTES,
-                    'gmpdh CPIO member is not one regular plugin file')
-            plugins.append(data[start:start + size])
-        if name[:-1] in (PHYSICAL_PORTS.encode('ascii'), b'./' + PHYSICAL_PORTS.encode('ascii')):
-            require(mode & 0xf000 == 0x8000 and 0 < size <= MAX_BYTES,
-                    'physical-ports CPIO member is not one regular module file')
-            physical_ports.append(data[start:start + size])
+                    label)
+            members[path].append(data[start:start + size])
 
 
 def physical_ports_sha256(data):
@@ -194,8 +198,8 @@ def physical_ports_sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def embedded_ram_plugin(payload):
-    """Bind the plugin check to final uImage bytes, rather than a build-tree CPIO."""
+def embedded_ram_files(payload, paths):
+    """Read the requested regular files from the delivered RAM uImage."""
     require(64 + 13 <= len(payload) <= MAX_IMAGE_BYTES, 'Invalid RAM uImage size')
     h = payload[:64]
     magic, stored_crc, _time, size, _load, _entry, data_crc = struct.unpack_from('>7I', h)
@@ -222,21 +226,28 @@ def embedded_ram_plugin(payload):
             continue
         # An actual newc stream that is corrupt must not be ignored in favour
         # of a different valid archive. Nor may multiple archives be guessed.
-        plugins, physical_ports = cpio_members(archive)
-        archives.append((offset, consumed, archive, plugins, physical_ports))
+        members = cpio_members(archive, paths)
+        archives.append((offset, consumed, archive, members))
         require(len(archives) == 1, 'Missing or ambiguous embedded initramfs CPIO')
     require(len(archives) == 1, 'Missing or ambiguous embedded initramfs CPIO')
-    offset, consumed, archive, plugins, physical_ports = archives[0]
-    require(len(plugins) == 1, 'Expected one exact gmpdh member in delivered initramfs CPIO')
-    require(len(physical_ports) == 1, 'Expected one exact physical-ports.uc member in delivered initramfs CPIO')
-    return plugins[0], {'kernel_crc_verified': True, 'uimage_header_crc_verified': True,
-                        'physical_ports_sha256': physical_ports_sha256(physical_ports[0]),
-                        'embedded_cpio_sha256': hashlib.sha256(archive).hexdigest(),
-                        'embedded_cpio_kernel_offset': offset,
-                        'embedded_cpio_compressed_bytes': consumed}
+    offset, consumed, archive, members = archives[0]
+    for path, matches in members.items():
+        label = 'gmpdh' if path == PLUGIN else Path(path).name
+        require(len(matches) == 1, f'Expected one exact {label} member in delivered initramfs CPIO')
+    files = {path: matches[0] for path, matches in members.items()}
+    return files, {'kernel_crc_verified': True, 'uimage_header_crc_verified': True,
+                   'physical_ports_sha256': physical_ports_sha256(files[PHYSICAL_PORTS]),
+                   'embedded_cpio_sha256': hashlib.sha256(archive).hexdigest(),
+                   'embedded_cpio_kernel_offset': offset,
+                   'embedded_cpio_compressed_bytes': consumed}
 
 
-def extract_plugin(tree, output, mode):
+def embedded_ram_plugin(payload):
+    files, delivery = embedded_ram_files(payload, (PLUGIN, PHYSICAL_PORTS))
+    return files[PLUGIN], delivery
+
+
+def extract_files(tree, output, mode, paths):
     """Inspect one final image while the caller still owns its build lock."""
     if mode == 'initramfs':
         image_names = list(output.glob('*-yunxm_mp716-initramfs*-kernel.bin'))
@@ -245,8 +256,8 @@ def extract_plugin(tree, output, mode):
         require(image.is_file() and not image.is_symlink() and image.stat().st_size <= MAX_IMAGE_BYTES,
                 'Invalid delivered RAM image file')
         payload = image.read_bytes()
-        plugin, metadata = embedded_ram_plugin(payload)
-        return plugin, {'image': image.name, 'image_type': mode,
+        files, metadata = embedded_ram_files(payload, paths)
+        return files, {'image': image.name, 'image_type': mode,
                         'image_sha256': hashlib.sha256(payload).hexdigest(),
                         'source': 'delivered initramfs embedded CPIO', **metadata}
     else:
@@ -263,16 +274,36 @@ def extract_plugin(tree, output, mode):
         except ImageError as error:
             raise ValueError('Invalid sysupgrade payload: ' + error.detail) from error
         command = [str(tree / 'staging_dir/host/bin/unsquashfs4'), '-offset', str(offset),
-                   '-cat', str(images[0]), PLUGIN]
-        result = subprocess.run(command, capture_output=True, check=False, timeout=60)
+                   '-cat', str(images[0])]
         source = {'image': images[0].name, 'image_type': mode, 'image_sha256': hashlib.sha256(payload).hexdigest(),
                   'source': 'delivered sysupgrade squashfs', 'rootfs_offset': offset}
-    require(result.returncode == 0, 'Exact gmpdh rootfs extraction failed')
-    require(0 < len(result.stdout) <= MAX_BYTES, 'Invalid extracted gmpdh size')
-    module = subprocess.run([*command[:-1], PHYSICAL_PORTS], capture_output=True, check=False, timeout=60)
-    require(module.returncode == 0, 'Exact physical-ports.uc rootfs extraction failed')
-    source['physical_ports_sha256'] = physical_ports_sha256(module.stdout)
-    return result.stdout, source
+    files = {}
+    for path in paths:
+        result = subprocess.run([*command, path], capture_output=True, check=False, timeout=60)
+        require(result.returncode == 0, f'Exact {Path(path).name} rootfs extraction failed')
+        require(0 < len(result.stdout) <= MAX_BYTES, f'Invalid extracted {path} size')
+        files[path] = result.stdout
+    source['physical_ports_sha256'] = physical_ports_sha256(files[PHYSICAL_PORTS])
+    return files, source
+
+
+def extract_plugin(tree, output, mode):
+    files, delivery = extract_files(tree, output, mode, (PLUGIN, PHYSICAL_PORTS))
+    return files[PLUGIN], delivery
+
+
+def executable_hash(data, name):
+    require(len(data) >= 52 and data[:7] == b'\x7fELF\x01\x01\x01', f'Expected ELF32 little-endian {name}')
+    kind, machine, version = struct.unpack_from('<HHI', data, 16)
+    entry, phoff = struct.unpack_from('<II', data, 24)
+    phentsize, phnum = struct.unpack_from('<HH', data, 42)
+    require(kind in (2, 3) and machine == 8 and version == 1 and entry != 0
+            and phentsize == 32 and 0 < phnum <= 128 and 52 <= phoff <= len(data) - phnum * phentsize,
+            f'Invalid MIPS executable {name}')
+    headers = struct.iter_unpack('<8I', data[phoff:phoff + phnum * phentsize])
+    require(any(t == 1 and (flags & 1) and offset + length <= len(data) and addr <= entry < addr + length
+                for t, offset, addr, _, length, _, flags, _ in headers), f'Missing executable entry point: {name}')
+    return hashlib.sha256(data).hexdigest()
 
 
 def main(argv=None):
@@ -281,18 +312,32 @@ def main(argv=None):
     parser.add_argument('--openwrt-tree', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--image-type', choices=('initramfs', 'sysupgrade'))
+    parser.add_argument('--openvpn-wireguard', action='store_true',
+                        help='Verify the OpenVPN and WireGuard executables in the delivered image')
     parser.add_argument('--report', type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         pin = Path(__file__).resolve().parents[1].joinpath('config/openwrt.commit').read_text().strip()
-        require(pin == PIN, 'REVIEW_REQUIRED: gmpdh ABI contract is pinned to OpenWrt ' + PIN)
-        if args.elf:
+        require(pin == PIN, 'REVIEW_REQUIRED: VPN binary contract is pinned to OpenWrt ' + PIN)
+        if args.openvpn_wireguard:
+            require(not args.elf and all((args.openwrt_tree, args.output, args.image_type)),
+                    'Provide a delivered image for the OpenVPN/WireGuard check')
+            files, source = extract_files(args.openwrt_tree.resolve(), args.output.resolve(), args.image_type,
+                                          (OPENVPN, WIREGUARD, PHYSICAL_PORTS))
+            result = {'ok': True, 'vpn_profile': 'openvpn-wireguard',
+                      'openvpn_sha256': executable_hash(files[OPENVPN], OPENVPN),
+                      'wireguard_tools_sha256': executable_hash(files[WIREGUARD], WIREGUARD),
+                      'test_status': 'UNVERIFIED', 'hardware_validated': False,
+                      'tunnel_interoperability_validated': False, 'flash_write': False}
+        elif args.elf:
             require(not any((args.openwrt_tree, args.output, args.image_type)), 'Choose ELF or image extraction')
             data, source = args.elf.read_bytes(), {'source': 'extracted ELF', 'file': args.elf.name}
+            result = inspect_plugin(data)
         else:
             require(all((args.openwrt_tree, args.output, args.image_type)), 'Image extraction arguments are required')
             data, source = extract_plugin(args.openwrt_tree.resolve(), args.output.resolve(), args.image_type)
-        result = {**inspect_plugin(data), 'openwrt_commit': pin, 'delivery': source}
+            result = inspect_plugin(data)
+        result.update(openwrt_commit=pin, delivery=source)
     except (OSError, ValueError, struct.error, subprocess.TimeoutExpired) as error:
         result = {'ok': False, 'error': str(error), 'test_status': 'UNVERIFIED',
                   'hardware_validated': False, 'tunnel_interoperability_validated': False, 'flash_write': False}

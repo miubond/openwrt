@@ -61,6 +61,14 @@ class SysupgradeAdapterTests(unittest.TestCase):
         self.script.write_bytes(source.encode("utf-8"))
         for name, body in {
             "mtd": 'printf "mtd\\n" >> "$MP716_TRACE"\nexit 98\n',
+            "readlink": (
+                'if [ "$*" = /proc/1/exe ]; then printf "/sbin/procd\\n"; exit 0; fi\n'
+                'exec /usr/bin/readlink "$@"\n'
+            ),
+            "ubus": (
+                'test "$*" = "-t 2 call system board" || exit 98\n'
+                'test "${MP716_HANDOFF_DISCONNECTED:-0}" = 0\n'
+            ),
             "sysupgrade": (
                 'printf "sysupgrade %s\\n" "$*" >> "$MP716_TRACE"\n'
                 'test_only=0\n[ "$1" != -T ] || { test_only=1; shift; }\n'
@@ -327,6 +335,26 @@ class SysupgradeAdapterTests(unittest.TestCase):
         self.assertTrue(trace[0].startswith("sysupgrade -T "), trace)
         result = json.loads((self.root / "apply-result.json").read_text(encoding="utf-8"))
         self.assertEqual(result["error"], "prepare_config")
+
+    def test_ubus_disconnect_keeps_image_and_config_for_stage2(self) -> None:
+        self.platform.write_text("confirmed\n", encoding="utf-8")
+        self.gate.write_text("serial-recovery-verified\n", encoding="utf-8")
+        self.env["MP716_HANDOFF_DISCONNECTED"] = "1"
+        proc = self.run_adapter("apply", posix(self.custom), "--keep-config")
+        self.assertEqual(proc.returncode, 99, proc.stderr)
+        self.assertIn("retaining staged firmware and configuration", proc.stderr)
+        self.assertFalse((self.root / "apply-result.json").exists())
+        _, submitted = self.trace.read_text(encoding="utf-8").splitlines()
+        _, _, archive, payload = submitted.split()
+        inspect = subprocess.run(
+            [self.shell, "-c", 'test -s "$1" && test -s "$2"', "check", archive, payload],
+            env=self.env, check=False,
+        )
+        try:
+            self.assertEqual(inspect.returncode, 0, submitted)
+        finally:
+            subprocess.run([self.shell, "-c", 'rm -f "$1" "$2"; rm -rf -- "${1%/*}"', "clean", archive, payload],
+                           env=self.env, check=True)
 
     def test_preinit_filters_legacy_backups_before_openwrt_restores_them(self) -> None:
         old = self.root / "old-root"

@@ -78,9 +78,43 @@ grep -Fxq "src-git packages https://git.openwrt.org/feed/packages.git^$packages_
 }
 ./scripts/feeds install miniupnpd-nftables
 if [ -n "$web_input" ]; then
-	./scripts/feeds install pptpd xl2tpd openvpn-mbedtls strongswan-isakmp sqm-scripts
-	python3 "$project/scripts/prepare-native-services.py" "$tree"
-	export MP716_DISABLED_SERVICES='pptpd xl2tpd openvpn ipsec'
+	./scripts/feeds install openvpn-mbedtls sqm-scripts
+	install -m 0644 "$project/openwrt-overlay/scripts/mp716-squashfs.py" "$tree/scripts/mp716-squashfs.py"
+	python3 "$project/scripts/prepare-native-services.py" "$tree" --without-ipsec
+	export MP716_DISABLED_SERVICES=openvpn
+
+	tc_patch=package/network/utils/iproute2/patches/910-mp716-tc-tiny-size.patch
+	install -D -m 0644 "$project/openwrt-overlay/$tc_patch" "$tree/$tc_patch"
+	xz_patch=tools/squashfs4/patches/910-mp716-xz-contexts.patch
+	install -D -m 0644 "$project/openwrt-overlay/$xz_patch" "$tree/$xz_patch"
+
+	ustream=package/libs/ustream-ssl
+	ustream_patch=900-mbedtls-require-peer-verification.patch
+	grep -Fxq 'PKG_SOURCE_VERSION:=99f1c0db5a729f615bc5114b3b52fd8ac8083f34' "$ustream/Makefile"
+	install -D -m 0644 "$project/openwrt-overlay/$ustream/patches/$ustream_patch" \
+		"$ustream/patches/$ustream_patch"
+	# Keep the enabling marker with the patched APK, so replacing or reusing the
+	# library cannot leave an unrelated overlay advertising strict TLS.
+	python3 - "$ustream/Makefile" <<'PY'
+from pathlib import Path
+import sys
+
+recipe = Path(sys.argv[1])
+source = recipe.read_text(encoding="utf-8")
+stock = "Package/libustream-mbedtls/install = $(Package/libustream/default/install)\n"
+strict = """define Package/libustream-mbedtls/install
+\t$(call Package/libustream/default/install,$(1))
+\tgrep -aFq MP716_USTREAM_MBEDTLS_STRICT_X509_V1 $(1)/lib/libustream-ssl.so
+\t$(INSTALL_DIR) $(1)/usr/share/mp716
+\tprintf '%s\\n' MP716_USTREAM_MBEDTLS_STRICT_X509_V1 > $(1)/usr/share/mp716/strict-uclient-tls
+endef
+"""
+if source.count(stock) == 1 and source.count("PKG_RELEASE:=1\n") == 1:
+    recipe.write_text(source.replace(stock, strict).replace("PKG_RELEASE:=1\n", "PKG_RELEASE:=2\n"),
+                      encoding="utf-8")
+elif strict not in source or "PKG_RELEASE:=2\n" not in source:
+    raise SystemExit("Unexpected pinned ustream-ssl package recipe")
+PY
 fi
 
 overlay="$project/openwrt-overlay/target/linux/ramips"
@@ -159,10 +193,17 @@ if [ -n "$web_input" ]; then
 	cat >> .config <<'CONFIG'
 CONFIG_PACKAGE_uhttpd=y
 CONFIG_PACKAGE_rpcd=y
+# Keep system debugfs and mesh. The native UI reads wireless status via nl80211/ubus.
+CONFIG_KERNEL_DEBUG_FS=y
+CONFIG_PACKAGE_MAC80211_MESH=y
+# CONFIG_PACKAGE_MAC80211_DEBUGFS is not set
 CONFIG_PACKAGE_ucode=y
 CONFIG_PACKAGE_ucode-mod-fs=y
 CONFIG_PACKAGE_ucode-mod-ubus=y
 CONFIG_PACKAGE_ucode-mod-uci=y
+CONFIG_PACKAGE_ucode-mod-uclient=y
+CONFIG_PACKAGE_ucode-mod-uloop=y
+CONFIG_PACKAGE_libustream-mbedtls=y
 CONFIG_BUSYBOX_CUSTOM=y
 CONFIG_BUSYBOX_CONFIG_SETSID=y
 CONFIG_BUSYBOX_CONFIG_TIMEOUT=y
@@ -173,27 +214,25 @@ CONFIG_BUSYBOX_CONFIG_NSLOOKUP=y
 CONFIG_BUSYBOX_CONFIG_NC=y
 CONFIG_BUSYBOX_CONFIG_BASE64=y
 CONFIG_PACKAGE_ppp=y
-CONFIG_PACKAGE_ppp-mod-pptp=y
 CONFIG_PACKAGE_ppp-mod-pppoe=y
-CONFIG_PACKAGE_pptpd=y
-CONFIG_PACKAGE_xl2tpd=y
 CONFIG_PACKAGE_openvpn-mbedtls=y
-CONFIG_PACKAGE_strongswan=y
-CONFIG_PACKAGE_strongswan-isakmp=y
-CONFIG_PACKAGE_strongswan-mod-kdf=y
-CONFIG_PACKAGE_strongswan-mod-sha2=y
-CONFIG_PACKAGE_kmod-nft-xfrm=y
 CONFIG_PACKAGE_kmod-wireguard=y
 CONFIG_PACKAGE_wireguard-tools=y
 CONFIG_PACKAGE_ca-bundle=y
 CONFIG_PACKAGE_resolveip=y
 CONFIG_PACKAGE_sqm-scripts=y
 CONFIG_PACKAGE_kmod-sched-cake=y
+CONFIG_PACKAGE_kmod-usb2=y
+CONFIG_PACKAGE_kmod-usb-ohci=y
 CONFIG_PACKAGE_kmod-usb-net=y
 CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
 CONFIG_PACKAGE_kmod-usb-net-rndis=y
 CONFIG_PACKAGE_kmod-usb-net-asix=y
 CONFIG_PACKAGE_kmod-usb-net-rtl8152=y
+CONFIG_PACKAGE_uqmi=y
+CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y
+CONFIG_PACKAGE_kmod-usb-serial-option=y
+CONFIG_PACKAGE_kmod-usb-acm=y
 CONFIG
 
 fi
@@ -223,23 +262,28 @@ else
 	required_config+=(CONFIG_TARGET_ROOTFS_SQUASHFS)
 fi
 if [ -n "$web_input" ]; then
+	grep -Fxq '# CONFIG_PACKAGE_MAC80211_DEBUGFS is not set' .config || {
+		echo 'Native image unexpectedly enables mac80211 debugfs' >&2; exit 2;
+	}
+	required_config+=(CONFIG_KERNEL_DEBUG_FS CONFIG_PACKAGE_MAC80211_MESH)
 	required_config+=(CONFIG_PACKAGE_uhttpd CONFIG_PACKAGE_rpcd CONFIG_PACKAGE_ucode
 		CONFIG_PACKAGE_ucode-mod-fs CONFIG_PACKAGE_ucode-mod-ubus CONFIG_PACKAGE_ucode-mod-uci
+		CONFIG_PACKAGE_ucode-mod-uclient CONFIG_PACKAGE_ucode-mod-uloop CONFIG_PACKAGE_libustream-mbedtls
 		CONFIG_BUSYBOX_CONFIG_SETSID CONFIG_BUSYBOX_CONFIG_TIMEOUT CONFIG_BUSYBOX_CONFIG_TRACEROUTE
 		CONFIG_BUSYBOX_CONFIG_PING CONFIG_BUSYBOX_CONFIG_FEATURE_FANCY_PING CONFIG_BUSYBOX_CONFIG_NSLOOKUP
 		CONFIG_BUSYBOX_CONFIG_NC CONFIG_BUSYBOX_CONFIG_BASE64
-		CONFIG_PACKAGE_ppp CONFIG_PACKAGE_ppp-mod-pptp CONFIG_PACKAGE_ppp-mod-pppoe CONFIG_PACKAGE_ppp-mod-pppol2tp
-		CONFIG_PACKAGE_pptpd CONFIG_PACKAGE_xl2tpd CONFIG_PACKAGE_openvpn-mbedtls
-		CONFIG_PACKAGE_strongswan CONFIG_PACKAGE_strongswan-isakmp CONFIG_PACKAGE_strongswan-mod-kdf CONFIG_PACKAGE_strongswan-mod-sha2
-		CONFIG_PACKAGE_strongswan-charon CONFIG_PACKAGE_strongswan-ipsec CONFIG_PACKAGE_strongswan-mod-stroke
-		CONFIG_PACKAGE_kmod-ppp CONFIG_PACKAGE_kmod-pptp CONFIG_PACKAGE_kmod-pppoe
-		CONFIG_PACKAGE_kmod-pppol2tp CONFIG_PACKAGE_kmod-mppe CONFIG_PACKAGE_kmod-tun
-		CONFIG_PACKAGE_kmod-ipsec CONFIG_PACKAGE_kmod-ipsec4 CONFIG_PACKAGE_kmod-nft-xfrm
+		CONFIG_PACKAGE_ppp CONFIG_PACKAGE_ppp-mod-pppoe CONFIG_PACKAGE_openvpn-mbedtls
+		CONFIG_PACKAGE_kmod-ppp CONFIG_PACKAGE_kmod-pppoe CONFIG_PACKAGE_kmod-tun
 		CONFIG_PACKAGE_kmod-wireguard CONFIG_PACKAGE_wireguard-tools
 		CONFIG_PACKAGE_ca-bundle CONFIG_PACKAGE_resolveip CONFIG_PACKAGE_sqm-scripts CONFIG_PACKAGE_kmod-sched-cake
+		CONFIG_PACKAGE_kmod-usb2 CONFIG_PACKAGE_kmod-usb-ohci
 		CONFIG_PACKAGE_kmod-usb-net CONFIG_PACKAGE_kmod-usb-net-cdc-ether
 		CONFIG_PACKAGE_kmod-usb-net-rndis CONFIG_PACKAGE_kmod-usb-net-asix
-		CONFIG_PACKAGE_kmod-usb-net-rtl8152)
+		CONFIG_PACKAGE_kmod-usb-net-rtl8152
+		CONFIG_PACKAGE_uqmi CONFIG_PACKAGE_wwan
+		CONFIG_PACKAGE_kmod-usb-net-qmi-wwan CONFIG_PACKAGE_kmod-usb-wdm
+		CONFIG_PACKAGE_kmod-usb-serial-option CONFIG_PACKAGE_kmod-usb-serial-wwan
+		CONFIG_PACKAGE_kmod-usb-serial CONFIG_PACKAGE_kmod-usb-acm)
 fi
 for required in "${required_config[@]}"; do
 	grep -Fxq "$required=y" .config || { echo "Missing build configuration: $required" >&2; exit 2; }
@@ -305,7 +349,7 @@ if [ "$serial_rx" -eq 1 ]; then
 	grep -Eq '^(\./)?lib/modules/[^/]+/mt7603e\.ko(\.(xz|zst|gz))?$' "$output/initramfs-files.txt"
 	name=openwrt-ramips-mt76x8-yunxm_mp716-initramfs-rx-kernel.bin
 	if [ -n "$web_input" ]; then
-		entries+=(etc/mp716-upgrade/upgrade.pub)
+		entries+=(etc/mp716-upgrade/upgrade.pub usr/share/mp716/strict-uclient-tls)
 		name=openwrt-ramips-mt76x8-yunxm_mp716-initramfs-ram-web-kernel.bin
 	fi
 	for entry in "${entries[@]}"; do
@@ -374,6 +418,7 @@ done
 entries=(usr/sbin/mp716-upgraded usr/sbin/mp716-sysupgrade etc/rc.d/S95mp716-sysupgrade "${wireless_entries[@]}" "${network_entries[@]}")
 grep -Eq '^squashfs-root/lib/modules/[^/]+/mt7603e\.ko(\.(xz|zst|gz))?$' "$output/rootfs-files.txt"
 if [ "$lan_candidate" -eq 1 ]; then
+	entries+=(usr/share/mp716/strict-uclient-tls)
 	check_native_rootfs "$output/rootfs-files.txt" 'squashfs-root/'
 	if [ -n "${MP716_WEB_RELEASE_REPORT:-}" ]; then
 		python3 "$project/scripts/verify-joint-image.py" "${sysupgrade[0]}" "$unsquashfs" \

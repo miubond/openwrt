@@ -157,6 +157,8 @@ class JointReleaseTests(unittest.TestCase):
                 (directory / "vpn-plugin-abi-report.json").write_text(
                     json.dumps({
                         "ok": True, "openwrt_commit": stage.config("openwrt.commit"),
+                        "vpn_profile": "openvpn-wireguard", "openvpn_sha256": "1" * 64,
+                        "wireguard_tools_sha256": "2" * 64,
                         "delivery": {"image": image.name, "image_type": kind, "image_sha256": stage.digest(image)},
                     }), encoding="utf-8")
                 (directory / "ucode-compile.log").write_text("ucode compile passed\n", encoding="utf-8")
@@ -166,6 +168,7 @@ class JointReleaseTests(unittest.TestCase):
             inspected = {
                 "image_sha256": stage.digest(payload), "api_contract": stage.config("native-api.version"),
                 "firmware_source_commit": stage.git("rev-parse", "HEAD"),
+                "firmware_web_profile_sha256": stage.digest(ROOT / "config/native-web-vpn.patch"),
                 "kernel": "fixture", "overlay_bytes": FIRMWARE_PARTITION_BYTES - ERASE_BLOCK_BYTES,
                 "flash_span_bytes": len(body),
             }
@@ -198,6 +201,12 @@ class JointReleaseTests(unittest.TestCase):
                 request_path.write_text(json.dumps(request), encoding="utf-8")
                 inspected["unified_bin_supported"] = True
                 (lan / "joint-image.json").write_text(json.dumps(inspected), encoding="utf-8")
+                vpn_report = ram / "vpn-plugin-abi-report.json"
+                vpn = stage.read_json(vpn_report)
+                vpn_report.write_text(json.dumps({**vpn, "vpn_profile": "legacy"}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "Missing OpenVPN and WireGuard verification"):
+                    stage.release(inputs, pub, priv, candidate)
+                vpn_report.write_text(json.dumps(vpn), encoding="utf-8")
                 (ram / "ram-upgrade.pub").write_bytes(bytes(32))
                 with self.assertRaisesRegex(ValueError, "Embedded release key differs"):
                     stage.release(inputs, pub, priv, candidate)

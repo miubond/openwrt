@@ -22,7 +22,7 @@
 | 7 | 重复上传 | 409 DEVICE_BUSY | **UNVERIFIED** | `busy_job_conflict` 代码审查 |
 | 8 | 配置备份过大 | apply 前拒绝/失败 | **UNVERIFIED** | overlay 316 KiB 实机；大配置未测 |
 | 9 | 保留配置升级 | pending 含 overlay | **UNVERIFIED** | 1.0.10→1.0.11 曾成功（前会话）；本矩阵未重跑 |
-| 10 | 不保留配置升级 | 清 overlay；`installed.at` 经 pending | **UNVERIFIED** | `/tmp` staging 代码 |
+| 10 | 不保留配置升级 | 清除旧 overlay，启动确认后仍可取得所用任务的上传完成时间 | **UNVERIFIED** | [发布时间契约](./mp716-firmware-production-safety.md#固件页发布时间契约) |
 | 11 | 升级后 Overlay 容量 | rootfs_data ≥ budget | **UNVERIFIED** | 当前 772 KiB 空闲（只读） |
 | 12 | WG/VPN 下升级内存 | 停 mp716-vpn 后通过 | **UNVERIFIED** | 停服列表含 VPN |
 | 13 | 重启恢复 / 串口救援 | boot-verify；gate 脚本 | **UNVERIFIED** | `mp716-open-production-gate.sh` 文档 |

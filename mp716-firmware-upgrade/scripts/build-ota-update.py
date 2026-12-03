@@ -33,7 +33,8 @@ def build_image(web: Path, profile: Path, public_key: Path, output: Path) -> Non
     )
     subprocess.run(["npm", "test", "--prefix", "web"], cwd=ROOT, check=True)
     subprocess.run(
-        ["npm", "run", "--prefix", "web", "build:openwrt", "--", "--outDir", str(web)],
+        ["npm", "run", "--prefix", "web", "build:openwrt", "--",
+         "--config", "../scripts/vite.firmware.mjs", "--outDir", str(web)],
         cwd=ROOT, check=True,
     )
     env = dict(os.environ)
