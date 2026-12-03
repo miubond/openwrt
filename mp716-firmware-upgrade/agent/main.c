@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "agent.h"
+#include "wgenc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -260,6 +261,8 @@ int main(int argc, char **argv)
     char tcp_target[sizeof(host) + sizeof(port) + sizeof("tcp://:")];
     unsigned backoff = 1;
     int i, once = 0, exit_code = 0;
+    if (argc == 2 && !strcmp(argv[1], "--version"))
+        return puts(AGENT_VERSION) < 0 ? 1 : 0;
     if (argc == 4 && !strcmp(argv[1], "--store")) return agent_store(argv[2], argv[3]) ? 1 : 0;
 #ifdef __linux__
     if (argc >= 2 && !strcmp(argv[1], "--trigger")) {
@@ -280,6 +283,27 @@ int main(int argc, char **argv)
         if (signal(SIGINT, stop) == SIG_ERR || signal(SIGTERM, stop) == SIG_ERR ||
             signal(SIGHUP, stop) == SIG_ERR || agent_read_imei(argv[2], imei, &stopping)) return 1;
         return puts(imei) < 0 ? 1 : 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "--wgenc-decrypt")) {
+        FILE *secret_f, *blob_f;
+        unsigned char blob[8256], plain[8193];
+        char secret[257];
+        size_t secret_len, blob_len, plain_len;
+        if (!(secret_f = fopen(argv[2], "rb")) || !(blob_f = fopen(argv[3], "rb")))
+            return 1;
+        secret_len = fread(secret, 1, sizeof(secret) - 1, secret_f);
+        fclose(secret_f);
+        secret[secret_len] = '\0';
+        while (secret_len && (secret[secret_len - 1] == '\n' || secret[secret_len - 1] == '\r'))
+            secret[--secret_len] = '\0';
+        blob_len = fread(blob, 1, sizeof(blob), blob_f);
+        fclose(blob_f);
+        if (mp716_wgenc_decrypt(secret, blob, blob_len, plain, sizeof(plain) - 1, &plain_len) != 0)
+            return 1;
+        plain[plain_len] = '\0';
+        if (fwrite(plain, 1, plain_len, stdout) != plain_len)
+            return 1;
+        return 0;
     }
 #endif
     for (i = 1; i < argc; i++) {

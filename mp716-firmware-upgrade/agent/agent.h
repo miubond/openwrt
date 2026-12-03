@@ -11,6 +11,7 @@ typedef int agent_socket;
 #define AGENT_INVALID (-1)
 #endif
 #define AGENT_FRAME_MAX 65536
+#define AGENT_VERSION "1.0.0"
 struct agent_tcp {
     agent_socket fd;
     char buffer[AGENT_FRAME_MAX + 1];

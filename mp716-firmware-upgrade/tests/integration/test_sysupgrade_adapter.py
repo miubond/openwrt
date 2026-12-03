@@ -200,6 +200,34 @@ class SysupgradeAdapterTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 99, proc.stderr)
         self.check_archive_and_boot(keep=True)
 
+    def test_web_upload_time_survives_upgrade_archive_filter(self) -> None:
+        self.platform.write_text("confirmed\n", encoding="utf-8")
+        self.gate.write_text("serial-recovery-verified\n", encoding="utf-8")
+        job = "0123456789abcdef"
+        uploaded = self.custom.with_name(job + ".mp716upd")
+        shutil.copyfile(self.custom, uploaded)
+        self.env["MP716_UPLOAD_COMPLETED_AT"] = "1796284800"
+        self.env["MP716_UPLOAD_JOB_ID"] = job
+        archive = self.root / "submitted.tgz"
+        hook = PREINIT.read_text(encoding="utf-8").replace("/lib/upgrade/mp716-config.allow", posix(self.allowlist))
+        for keep in (False, True):
+            with self.subTest(keep=keep):
+                options = ["--keep-config"] if keep else []
+                proc = self.run_adapter("apply", posix(uploaded), *options)
+                self.assertEqual(proc.returncode, 99, proc.stderr)
+                proc = subprocess.run(
+                    [self.shell, "-c", "boot_hook_add() { :; }\n" + hook + '\nmp716_filter_backup "$1" z',
+                     "filter", posix(archive)], capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                with tarfile.open(archive) as backup:
+                    pending = backup.extractfile("etc/mp716-upgrade/sysupgrade.pending").read().decode("ascii")
+                    stamp = backup.extractfile("etc/mp716-upgrade/sysupgrade.upload").read().decode("ascii")
+                    self.assertEqual("etc/config/wireless" in backup.getnames(), keep)
+                self.assertIn(f"job_id={job}\nuploaded_at=1796284800\n", stamp)
+                for key in ("expected_custom_firmware=", "payload_sha256="):
+                    self.assertIn(next(line for line in pending.splitlines() if line.startswith(key)), stamp)
+
     def test_production_waiver_requires_same_pinned_key_in_native_adapter(self) -> None:
         original = self.script.read_text(encoding="utf-8")
         self.script.write_bytes(original.replace(

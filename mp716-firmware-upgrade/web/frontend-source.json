@@ -80,10 +80,10 @@
     "src/i18n/locales/zh-CN.ts": "da6516e403ee8f0cbfb43e96a0a2ee71478b4f1342ba0a93dd149217fc07d2b7",
     "src/i18n/locales/zh-TW.ts": "3fb32beb36b885afa083dee1499c676481205072517cdec156d5bd553b55b75c",
     "src/i18n/t-global.ts": "fc87fb2a7c16673efe590cbdfa11311e6bb36762c27d6cc712619f2bb53d0f4f",
-    "src/layouts/AppLayout.vue": "0168127416d7f866c4c8749941a67ec966920c87a06a8a1ee71122a0e1001278",
+    "src/layouts/AppLayout.vue": "8dc812a9c467c93ddd363618b20a6e4cf43f6f129b3fe2f2caaf99223b4fa479",
     "src/main.ts": "8e1817543c086dead4eeed74345d1b1298adfd7ceff857154476cca61797bbd5",
-    "src/nav.spec.ts": "f35fb68740bd2a9ca741beae9fdec5cc76fadd2204f407eda7fd90f5abe1751c",
-    "src/nav.ts": "00cca9e290a4b5724c9e4bc887823e6dab9aa552828b884ed25103a570b10f51",
+    "src/nav.spec.ts": "bde3d8927d6db1146b1b92cdc912b2a72a557c641dee7e12ed29084139dffe52",
+    "src/nav.ts": "b8799277d83ad8d98a8013c0d0201842e63f641c8b1f526883ff0ff58526baea",
     "src/pages/DashboardPage.vue": "0c1cfe0149b12209eda62d692bfaac6bf8df0f049c5ceb7253f0beeb53677556",
     "src/pages/DashboardPhysicalPorts.spec.ts": "ba62908fbbd48bfe72ca2d28d43381da4cb7b30304f7bf3700803325f10dcb32",
     "src/pages/DevicesPage.spec.ts": "adb1171148dd63bdb2a9946fd48a30c5f6d8005066b7c8ebd6b8fe1911bbd8ae",
@@ -144,7 +144,7 @@
     "src/pages/wifi/WifiBasicPage.vue": "204b093a1cee1a023f67097ddaedd9b08ffd339fc2f576f79596e87826580c85",
     "src/pages/wifi/WifiClientsPage.vue": "5d42aa9e188b1d1cbe96cfd4c95513badbcd9ccf674e780a445eed205ec5ba8d",
     "src/pages/wifi/WifiMacPage.vue": "5a3978f31afba919f0cf36514c6537277a6de8b0247ee171bef0ba107185ada7",
-    "src/router/index.ts": "e0241d41eb6e092d3c04ee0082a2defbd09f22b980d5c48ed299c1a5bb2d2eae",
+    "src/router/index.ts": "c42a54476ce1a87a18c61cabaf38a53f5a64efb5709a6ea0300e9ca0b65f9f4a",
     "src/stores/auth.ts": "eccc5d061f338526b40f096a520659e39486dde92612df16d1056a6c39f78538",
     "src/stores/locale.ts": "3dc9d0fd5cbc76fb1dbf699cac96938b1f27626241c69597ec63918c599fb652",
     "src/stores/theme.ts": "72033f02bd4885206400cea0d32a7fe81385ad7b7dd456a482c55ca0484d18d9",
@@ -186,8 +186,8 @@
     "vite.config.ts": "393a4ce70b0bd62c13969ee39c50fac67bec1ab93c103832cb81c574c84182f9"
   },
   "generated": true,
-  "source_commit": "20fdd9b9f44a75e12ff7946e0e0cd08d82bec808",
+  "source_commit": "ade8d1c6c81ca3746d812190d9167679f33dcf3d",
   "source_dirty": false,
   "source_project": "openwrt_system",
-  "source_tree_sha256": "eb9bc43898268e9d7c03410889f3ed0b240bbb1f69124bfcd3ef8662fc6097ce"
+  "source_tree_sha256": "75171fdc49e4c84fa4f0c25bf7f959b908ce1cf260eb9bf717c152f19adae181"
 }

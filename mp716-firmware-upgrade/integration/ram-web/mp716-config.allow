@@ -32,6 +32,7 @@ etc/mp716-upgrade/flash-gate
 etc/mp716-upgrade/installed.at
 etc/mp716-upgrade/platform
 etc/mp716-upgrade/production-release.sha256
+etc/mp716-upgrade/router-report.secret
 etc/mp716-upgrade/recovery-policy
 etc/mp716-upgrade/upgrade-policy
 etc/mp716-upgrade/upgrade.pub

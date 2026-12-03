@@ -12,6 +12,7 @@ import {
   filterNavChildren,
   primaryNav,
   primaryNavTarget,
+  visibleNavSections,
   showSubnav,
   type NavChild,
   type PrimaryNavItem,
@@ -67,7 +68,7 @@ function isChildActive(to: string) {
 }
 
 function sectionHasActive(children: NavChild[]) {
-  return children.some((c) => isChildActive(c.to))
+  return visibleChildren(children).some((c) => isChildActive(c.to))
 }
 
 function primaryHasMenu(item: PrimaryNavItem) {
@@ -284,11 +285,11 @@ onBeforeUnmount(() => {
           </button>
 
           <div v-if="primaryHasMenu(item) && openPrimaryKey === item.key" class="drawer-panel">
-            <template v-if="item.sections?.length">
-              <div v-for="section in item.sections" :key="section.labelKey" class="drawer-section">
+            <template v-if="visibleNavSections(item).length">
+              <div v-for="section in visibleNavSections(item)" :key="section.labelKey" class="drawer-section">
                 <div class="drawer-section-title">{{ t(section.labelKey) }}</div>
                 <RouterLink
-                  v-for="child in visibleChildren(section.children)"
+                  v-for="child in section.children"
                   :key="child.to"
                   :to="child.to"
                   class="drawer-item"
@@ -302,7 +303,7 @@ onBeforeUnmount(() => {
             </template>
             <template v-else>
               <RouterLink
-                v-for="child in item.children || []"
+                v-for="child in visibleChildren(item.children || [])"
                 :key="child.to"
                 :to="child.to"
                 class="drawer-item"
@@ -327,16 +328,16 @@ onBeforeUnmount(() => {
           <span>{{ t(currentPrimary.labelKey) }}</span>
         </div>
         <nav class="subnav-list">
-          <template v-if="currentPrimary.sections?.length">
+          <template v-if="visibleNavSections(currentPrimary).length">
             <div
-              v-for="section in currentPrimary.sections"
+              v-for="section in visibleNavSections(currentPrimary)"
               :key="section.labelKey"
               class="subnav-section"
               :class="{ open: sectionHasActive(section.children) }"
             >
               <div class="subnav-section-title">{{ t(section.labelKey) }}</div>
               <RouterLink
-                v-for="child in visibleChildren(section.children)"
+                v-for="child in section.children"
                 :key="child.to"
                 :to="child.to"
                 class="subnav-item"
@@ -354,7 +355,7 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <RouterLink
-              v-for="child in currentPrimary.children"
+              v-for="child in visibleChildren(currentPrimary.children || [])"
               :key="child.to"
               :to="child.to"
               class="subnav-item"

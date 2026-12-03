@@ -9,7 +9,9 @@ import { connect } from 'ubus';
 import { command, acquire, release, expire, blocking_pending } from '/usr/share/mp716/admin-state.uc';
 import { active_wan_device } from '/usr/share/mp716/network-values.uc';
 import { request as https_request, telemetry_request } from '/usr/share/mp716/cloud-https.uc';
+import { refresh_cloud_wan_routes } from '/usr/share/mp716/cloud-wan.uc';
 import { read_modem_imei } from '/usr/share/mp716/modem-imei.uc';
+import { firmware_version } from '/usr/share/mp716/build-meta.uc';
 import { models, sync_network } from '/usr/share/mp716/vpn.uc';
 import {
 	parse_client_conf, validate_client, cidr4, wg_defaults, wg_models, wg_context, wg_require, wg_status, WG_CLIENT_IF
@@ -17,7 +19,8 @@ import {
 import {
 	mac_ok, default_state, normalize_state, bind_device_identity, bind_command_endpoint, parse_response, report_json,
 	traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
-	filter_command, report_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected
+	filter_command, report_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected,
+	WG_ENC_PREFIX, WG_ENC_OVERHEAD, wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
 const STATE_DIR = '/etc/mp716-cloud';
@@ -154,6 +157,7 @@ function lan_ip(c) {
 
 function wifi_fields(c, include_key) {
 	let ssid = '', key = '', hidden = 0, conn = 0, ap = null;
+	let client_max = null;
 	c.foreach('wireless', 'wifi-iface', (row) => {
 		if (ap || (row.disabled ?? '0') == '1') return;
 		if ((row.mode || 'ap') != 'ap') return;
@@ -163,6 +167,8 @@ function wifi_fields(c, include_key) {
 		ssid = ap.ssid || '';
 		key = include_key ? (ap.key || '') : '';
 		hidden = (ap.hidden || '0') == '1' ? 1 : 0;
+		let configured_max = ap.max_num_sta ?? '0';
+		if (match(configured_max, /^[0-9]{1,4}$/)) client_max = int(configured_max);
 	}
 	let st = command("iw dev 2>/dev/null | awk '/Interface/{iface=$2} /type AP/{print iface}' | head -1");
 	let ifname = trim(st.output || '');
@@ -170,7 +176,7 @@ function wifi_fields(c, include_key) {
 		let assoc = command('iw dev ' + quote(ifname) + ' station dump 2>/dev/null | grep -c "^Station " || true');
 		conn = int(trim(assoc.output || '0'));
 	}
-	return { ssid, key: b64_encode(key), hidden, conn_cnt: conn };
+	return { ssid, key: b64_encode(key), hidden, conn_cnt: conn, client_max };
 }
 
 function selected_wan_device(bus) {
@@ -212,12 +218,49 @@ function network_ready(bus) {
 	return length(trim(command('ip -4 route show default 2>/dev/null; ip -6 route show default 2>/dev/null').output || '')) > 0;
 }
 
-function download_text(url) {
+function decrypt_wg_enc1(body, secret) {
+	secret = trim(secret || '');
+	if (!length(secret))
+		die('缺少云共享密钥，无法解密 WireGuard 配置');
+	if (!wg_enc_payload_valid(body))
+		die('加密 WireGuard 配置格式无效');
+	let bin = b64_decode(replace(trim(substr(body, length(WG_ENC_PREFIX))), /\s+/g, ''));
+	if (length(bin) <= WG_ENC_OVERHEAD)
+		die('加密 WireGuard 配置过短');
+	mkdir('/tmp/mp716-cloud', 0700);
+	writefile('/tmp/mp716-cloud/wg.bin', bin);
+	writefile('/tmp/mp716-cloud/wg.secret', secret);
+	let r = command('/usr/sbin/mp716-cloud-agent --wgenc-decrypt /tmp/mp716-cloud/wg.secret /tmp/mp716-cloud/wg.bin');
+	for (let f in ['/tmp/mp716-cloud/wg.bin', '/tmp/mp716-cloud/wg.secret'])
+		unlink(f);
+	if (r.code != 0 || !length(r.output || '') || length(r.output) > 8192)
+		die('解密 WireGuard 配置失败');
+	return r.output;
+}
+
+function decode_wg_download(body, secret) {
+	let plain = wg_plaintext_conf(body);
+	if (plain != null) {
+		if (wg_download_require_encrypted(secret))
+			die('已配置云共享密钥，WireGuard 配置须使用 WGENC1 加密下发');
+		return plain;
+	}
+	if (index(trim(body || ''), WG_ENC_PREFIX) == 0)
+		return decrypt_wg_enc1(body, secret);
+	die('WireGuard 配置格式无效');
+}
+
+function download_wg_config(url, secret) {
 	if (index(url, 'https://') != 0 || !vpn_url_allowed(url, cloud_cfg(cursor()).wg_download_host))
 		die('vpn_file URL 无效');
-	let raw = https_request(url, { max_bytes: 8192, timeout_ms: 15000 });
-	if (!raw || length(raw) > 8192) die('下载 WireGuard 配置失败');
-	return raw;
+	let headers = {};
+	secret = trim(secret || '');
+	if (length(secret))
+		headers['X-Router-Secret'] = secret;
+	let raw = https_request(url, { max_bytes: 16384, timeout_ms: 15000, headers });
+	if (!raw || length(raw) > 16384)
+		die('下载 WireGuard 配置失败');
+	return decode_wg_download(raw, secret);
 }
 
 function cloud_ap(c) {
@@ -344,6 +387,16 @@ function save_wg_client(c, cfg) {
 		die('无法提交云控 WireGuard');
 }
 
+function wg_reload_firewall() {
+	let reload = command('/etc/init.d/firewall reload 2>&1');
+	if (reload.code == 0 || stat('/var/run/fw4.state') ||
+		index(reload.output, 'The fw4 firewall does not appear to be loaded.') < 0)
+		return reload;
+	// The running table survives a missing state file. Keep it in place and
+	// let fw4 apply a checked ruleset atomically while it recreates the state.
+	return command('nft list table inet fw4 >/dev/null 2>&1 && /sbin/fw4 -q check && /sbin/fw4 start && test -s /var/run/fw4.state');
+}
+
 function wg_disconnect(bus, erase_profile) {
 	if (erase_profile && !bus) die('暂时无法清理旧身份的 WireGuard 网络');
 	let c = cursor();
@@ -356,7 +409,7 @@ function wg_disconnect(bus, erase_profile) {
 	if (!c.commit('network') || !c.commit('firewall')) die('无法提交 WireGuard 网络配置');
 	chmod('/etc/config/network', 0600);
 	let network = command('/bin/ubus call network reload >/dev/null 2>&1');
-	let firewall = command('/etc/init.d/firewall reload >/dev/null 2>&1');
+	let firewall = wg_reload_firewall();
 	command('/bin/ubus call network.interface.' + WG_CLIENT_IF + ' down >/dev/null 2>&1 || true');
 	if (erase_profile) {
 		if (stat('/sys/class/net/' + WG_CLIENT_IF) && command('ip link set dev ' + WG_CLIENT_IF + ' down').code != 0)
@@ -366,14 +419,20 @@ function wg_disconnect(bus, erase_profile) {
 }
 
 function wg_apply_client(c, m, bus, cfg) {
+	let change_address = cfg.enabled && m.wg.wgclient?.enabled &&
+		join(',', m.wg.wgclient.addresses || []) != join(',', cfg.addresses || []);
 	save_wg_client(c, cfg);
 	m.wg.wgclient = cfg;
 	sync_network(c, m, bus);
 	if (!c.commit('network') || !c.commit('firewall')) die('无法提交 WireGuard 网络配置');
 	chmod('/etc/config/network', 0600);
 	if (command('/bin/ubus call network reload >/dev/null 2>&1').code != 0) die('WireGuard 网络重载失败');
-	if (command('/etc/init.d/firewall reload >/dev/null 2>&1').code != 0) die('WireGuard 防火墙重载失败');
+	if (wg_reload_firewall().code != 0) die('WireGuard 防火墙重载失败');
 	if (cfg.enabled) {
+		// netifd can retain the previous kernel address after a config reload.
+		if (change_address && stat('/sys/class/net/' + WG_CLIENT_IF) &&
+			command('/bin/ubus call network.interface.' + WG_CLIENT_IF + ' down >/dev/null 2>&1').code != 0)
+			die('无法释放修改前的 WireGuard 隧道地址');
 		if (command('/bin/ubus call network.interface.' + WG_CLIENT_IF + ' up >/dev/null 2>&1').code != 0) die('WireGuard 启动失败');
 		writefile('/tmp/mp716-cloud/last-vpn-attempt', split(readfile('/proc/uptime') || '0', ' ')[0]);
 	} else {
@@ -437,7 +496,8 @@ function apply_vpn(cmd, state, bus) {
 		save_state(state);
 		wg_disconnect(bus);
 	}
-	let raw = cmd.vpn_file != null ? download_text(cmd.vpn_file) : readfile(WG_CONF, 8193);
+	let raw = cmd.vpn_file != null ?
+		download_wg_config(cmd.vpn_file, cloud_cfg(cursor()).secret) : readfile(WG_CONF, 8193);
 	if (!raw && desired == 1) die('缺少 WireGuard 配置');
 	if (raw) wg_connect_from_conf(bus, raw, desired == 1, cmd.vpn_file != null);
 	state.vpn_status = desired;
@@ -722,6 +782,12 @@ function cmd_prepare(tcp_target) {
 	}
 	ensure_report_identity(cfg, id, imei, bus);
 	let uplink = wan_uplink(bus);
+	let wan6;
+	try { wan6 = bus.call('network.interface.wan6', 'status', {}); } catch (e) {}
+	try {
+		refresh_cloud_wan_routes(uplink?.device, wan6?.up ? wan6.l3_device : null, wg_models(c).wgclient,
+			[cfg.server, cfg.wg_download_host]);
+	} catch (e) { logmsg('cloud WAN route refresh failed'); }
 	if (cfg.commands) cmd_health(cfg, id, imei, bus, uplink);
 	let boot = trim(readfile('/proc/sys/kernel/random/boot_id') || '');
 	let state = traffic_after_delta(bound_report_state(id, cfg.commands), wan_sample(uplink), boot);
@@ -729,17 +795,22 @@ function cmd_prepare(tcp_target) {
 	save_state(state);
 	let include_credentials = cfg.authenticated && !cfg.vpn_only;
 	let wifi = wifi_fields(c, include_credentials);
+	let agent_version = command('/usr/sbin/mp716-cloud-agent --version 2>/dev/null');
 	let body = report_json({
 		DeviceID: id,
 		IMEI: imei,
 		allow_factory_id: cfg.factory_imei_fallback,
 		MAC: uc(mac),
+		device_model: 'MP716',
+		firmware_version: firmware_version(),
+		agent_version: agent_version.code == 0 ? trim(agent_version.output) : '',
 		amound_start: state.amound_start,
 		amound_end: state.amound_end,
 		ssid: wifi.ssid,
 		key: wifi.key,
 		hidden: wifi.hidden,
 		conn_cnt: wifi.conn_cnt,
+		client_max: wifi.client_max,
 		gateway_ipaddr: lan_ip(c),
 		limitspeed: state.limitspeed,
 		serial_num: state.serial_num,

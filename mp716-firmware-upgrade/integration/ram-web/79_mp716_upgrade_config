@@ -26,7 +26,7 @@ mp716_filter_backup() (
 			else if (migration) print "migration"
 		}
 	' "$work/list")" || exit 1
-	paths="$MP716_CONFIG_PATHS etc/mp716-upgrade/sysupgrade.pending"
+	paths="$MP716_CONFIG_PATHS etc/mp716-upgrade/sysupgrade.pending etc/mp716-upgrade/sysupgrade.upload etc/mp716-upgrade/uploaded.at"
 	required=''
 	case "$kind" in
 		migration)

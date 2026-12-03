@@ -1,4 +1,5 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+import { navAdapterMode } from '@/nav'
 import { useAuthStore } from '@/stores/auth'
 
 const router = createRouter({
@@ -257,17 +258,11 @@ const router = createRouter({
         { path: 'advanced/upnp', redirect: '/advanced/security/upnp' },
         {
           path: 'advanced/vpn',
-          redirect:
-            import.meta.env.VITE_ROUTER_ADAPTER === 'device'
-              ? '/advanced/vpn/wireguard-client'
-              : '/advanced/vpn/pptpd',
+          redirect: navAdapterMode() === 'device' ? '/advanced/vpn/wireguard-client' : '/advanced/vpn/pptpd',
         },
         {
           path: 'advanced',
-          redirect:
-            import.meta.env.VITE_ROUTER_ADAPTER === 'device'
-              ? '/advanced/vpn/wireguard-client'
-              : '/advanced/vpn/pptpd',
+          redirect: navAdapterMode() === 'device' ? '/advanced/vpn/wireguard-client' : '/advanced/vpn/pptpd',
         },
         { path: 'system/info', redirect: '/advanced/system/device' },
         { path: 'system/password', redirect: '/advanced/system/admin' },
@@ -325,7 +320,7 @@ router.beforeEach(async (to) => {
     const ok = await auth.refreshSession()
     if (!ok) return { name: 'login', query: { redirect: to.fullPath, expired: '1' } }
   }
-  if (import.meta.env.VITE_ROUTER_ADAPTER === 'device') {
+  if (navAdapterMode() === 'device') {
     const hiddenVpn = new Set([
       'vpn-pptpd',
       'vpn-xl2tpd',

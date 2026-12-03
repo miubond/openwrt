@@ -69,11 +69,15 @@ if [ -f "$root/usr/lib/ucode/uclient.so" ]; then
 	echo 'WireGuard downloader modules load on target'
 fi
 install -d -m 1777 "$root/tmp"
-for test in auth-bootstrap firmware-job stock-014-web cloud-report modem-imei qos-wan vpn-profile; do
+for test in auth-bootstrap firmware-job firmware-upload-time stock-014-web cloud-report cloud-wan modem-imei qos-wan vpn-profile; do
 	install -m 644 "$project/integration/ram-web/tests/$test.uc" "$root/mp716-ci/$test-test.uc"
 	sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
 		"/mp716-ci/$test-test.uc"
 done
+install -D -m 644 "$project/integration/ram-web/tests/physical-ports.uc" \
+	"$root/usr/share/mp716/tests/physical-ports.uc"
+sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
+	/usr/share/mp716/tests/physical-ports.uc
 # Exercise the apply handler at runtime. The compiler-only root has no upgrade
 # executables or Flash devices, so the handler must return the policy rejection.
 httpd="$root/usr/share/mp716/httpd.uc"

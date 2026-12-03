@@ -128,16 +128,44 @@ export const primaryNav: PrimaryNavItem[] = [
   },
 ]
 
+/** 菜单过滤模式：与 VITE_ROUTER_ADAPTER 一致；嵌入 /cgi-bin/mp716 的固件包强制按自研设备处理 */
+export function navAdapterMode(): 'factory' | 'device' | 'open' {
+  const configured = import.meta.env.VITE_ROUTER_ADAPTER
+  if (configured === 'device') return 'device'
+  if (configured === 'factory') return 'factory'
+  const apiBase = (import.meta.env.VITE_API_BASE as string | undefined) || ''
+  if (apiBase.includes('/cgi-bin/mp716')) return 'device'
+  return 'open'
+}
+
 /** 侧栏可见子项：原厂隐藏 native；自研设备仅保留智能加速等 native 项 */
 export function filterNavChildren(children: NavChild[]): NavChild[] {
-  const mode = import.meta.env.VITE_ROUTER_ADAPTER
+  const mode = navAdapterMode()
   if (mode === 'factory') return children.filter((c) => !c.native)
   if (mode === 'device') return children.filter((c) => !c.factoryVpn)
   return children
 }
 
+export function visibleNavLeaves(item: PrimaryNavItem): NavChild[] {
+  if (item.sections?.length) {
+    return item.sections.flatMap((s) => filterNavChildren(s.children))
+  }
+  return filterNavChildren(item.children || [])
+}
+
+/** 分组侧栏：去掉过滤后无子项的分组（避免空「VPN服务」标题） */
+export function visibleNavSections(item: PrimaryNavItem): NavSection[] {
+  if (!item.sections?.length) return []
+  return item.sections
+    .map((section) => ({
+      ...section,
+      children: filterNavChildren(section.children),
+    }))
+    .filter((section) => section.children.length > 0)
+}
+
 export function primaryNavTarget(item: PrimaryNavItem): string {
-  if (item.key === 'advanced' && import.meta.env.VITE_ROUTER_ADAPTER === 'device') {
+  if (item.key === 'advanced' && navAdapterMode() === 'device') {
     return '/advanced/vpn/wireguard-client'
   }
   return item.to
@@ -165,7 +193,7 @@ export function findPrimaryByPath(path: string): PrimaryNavItem {
 }
 
 export function showSubnav(item: PrimaryNavItem): boolean {
-  return navLeaves(item).length > 0
+  return visibleNavLeaves(item).length > 0
 }
 
 export function findNavChildByPath(path: string): NavChild | null {

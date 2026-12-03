@@ -39,6 +39,7 @@ TCP 周期上报本身承担心跳。每轮新建连接，发一行 JSON，读�
 ## 协议与指令
 
 - 请求使用大写 `DeviceID`、`MAC` 和 `IMEI`。`DeviceID` 是 Factory 分区偏移 `0x04` 的出厂 MAC，格式为 12 位大写十六进制，不带冒号。`IMEI` 必填，为通过 Luhn 校验的 15 位模组 IMEI。`amound_start/amound_end` 沿用原拼写。完整上报的 Wi-Fi key 为 Base64。
+- `device_model` 上报 `MP716`。`firmware_version` 读取当前固件标识，`agent_version` 来自运行的 Agent 二进制。`client_max` 读取启用的无线 AP 的 `max_num_sta`，未配置上限时上报 `0`，没有启用的 AP 时省略。未携带的版本字段保留服务端上次观测值。
 - `status != 0` 时按回执 `nexttime` 重试，不执行 command，也不推进成功应答序号和流量基线。`nexttime=0` 表示立即重试。
 - 白名单为 ssid、key、hidden、amound_end、limitspeed、client_max、server、port、vpn_file、vpn_account、vpn_key、vpn_status。未知字段仅记录名称；已知字段类型错误则拒绝。缺失字段不变更。
 - HTTPS 和可信网络 TCP 的 WiFi、流量、限速、VPN 指令按组串行，与 Web 共用配置锁。完成一组保存一次，失败组保留在 `pending_command`，约 30 秒后重试。上报地址由本机配置，服务端 `server` 和 `port` 字段不会迁移上报地址或凭据。
@@ -51,13 +52,15 @@ TCP 周期上报本身承担心跳。每轮新建连接，发一行 JSON，读�
 
 更新 WireGuard 时，Agent 先下载并完整校验新配置，再更新接口与防火墙。下载或校验失败时，现有隧道继续运行。应用或配置文件保存失败时，Agent 尝试恢复更新前的接口配置。显式停用仍会立即关闭隧道，并先保存停用状态。`vpn_account` 和 `vpn_key` 仅供展示，隧道密钥来自 WireGuard 配置文件。
 
-配置下载使用 HTTPS，默认允许当前上报主机。管理员可用 `main.wg_download_host` 指定下载主机。云端 `RouterReport.PublicBaseURL` 必须配置为持有匹配且可信证书的 HTTPS 地址。下载校验 TLS 和主机名，限制 8 KiB 与总下载时间。现有解析器支持单 Peer、域名或 IPv4 Endpoint。
+配置下载使用 HTTPS，默认允许当前上报主机。管理员可用 `main.wg_download_host` 指定下载主机。云端 `RouterReport.PublicBaseURL` 必须配置为持有匹配且可信证书的 HTTPS 地址。下载校验 TLS 和主机名，限制 16 KiB 与总下载时间。现有解析器支持单 Peer、域名或 IPv4 Endpoint。
+
+当设备配置了 `main.secret`（与服务端 `RouterReport.SharedSecret` 一致）时，下载请求会附带 `X-Router-Secret` 头；响应体须为 **WGENC1** 加密格式：`WGENC1:` + Base64(`nonce[12] || tag[16] || ciphertext`)，密钥为 `SHA256(secret)` 的 AES-256-GCM，空 AAD。未配置 `main.secret` 时仍接受明文以 `[Interface]` 开头的标准 `.conf`（仅建议实验室使用）。服务端加密工具见 `scripts/wgenc_encrypt.py`。
 
 沿用 `mp716wgc` netifd 接口，同时提交 network/firewall。接口 UP、有 Peer、握手年龄 0–180 秒才上报 vpn_status=1。期望状态单独保存。约每 30 秒健康检查并重连，启动后保留 30 秒握手时间。Web 仅展示状态，页面没有配置/启停控件，API 拒绝写入。
 
 ## 配置与持久化
 
-新建的 `/etc/config/mp716_cloud` 默认 `enabled=1`，`report_url` 为 `https://vpn.x.cloudlink.hk/api/v1/router/report`。保留配置升级沿用设备已保存的 UCI。已安装的旧机如仍为 `enabled=0` 或地址为空，按下列命令设置。
+新建的 `/etc/config/mp716_cloud` 默认 `enabled=1`，`report_url` 为 `https://vpn.x.cloudlink.hk/api/v1/router/report`，`factory_imei_fallback=1`（无蜂窝模组时用 Factory Device ID 作 IMEI）。共享密钥不写进镜像：在 `/etc/mp716-upgrade/router-report.secret` 放单行 `RouterReport.SharedSecret`（0600，列入 keep），`99-mp716-cloud-report` 或 `/usr/share/mp716/mp716-cloud-bootstrap.sh` 在 `main.secret` 为空时自动导入。部署实验室机可设环境变量 `ROUTER_REPORT_SECRET` 后执行 `deploy-admin.ps1`（见脚本内云配置段）。保留配置升级沿用设备已保存的 UCI。已安装的旧机如仍为 `enabled=0` 或地址为空，按下列命令设置。
 
 ### 设置上报地址
 

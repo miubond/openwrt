@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { filterNavChildren, findNavChildByPath, findPrimaryByPath, navLeaves, primaryNav } from './nav'
+import {
+  filterNavChildren,
+  findNavChildByPath,
+  findPrimaryByPath,
+  navAdapterMode,
+  navLeaves,
+  primaryNav,
+  visibleNavSections,
+} from './nav'
 
 describe('primaryNav coverage', () => {
   it('every leaf path is unique', () => {
@@ -36,6 +44,25 @@ describe('filterNavChildren', () => {
     vi.stubEnv('VITE_ROUTER_ADAPTER', 'factory')
     expect(filterNavChildren(vpnSection).map((c) => c.to)).not.toContain('/advanced/vpn/wireguard-client')
     expect(filterNavChildren(vpnSection)).toHaveLength(7)
+    vi.unstubAllEnvs()
+  })
+
+  it('treats mp716 API base as device nav when adapter unset', () => {
+    vi.stubEnv('VITE_ROUTER_ADAPTER', '')
+    vi.stubEnv('VITE_API_BASE', '/cgi-bin/mp716')
+    expect(navAdapterMode()).toBe('device')
+    expect(filterNavChildren(vpnSection).map((c) => c.to)).toEqual(['/advanced/vpn/wireguard-client'])
+    vi.unstubAllEnvs()
+  })
+})
+
+describe('visibleNavSections', () => {
+  const advanced = primaryNav.find((item) => item.key === 'advanced')!
+
+  it('drops empty VPN factory group on device', () => {
+    vi.stubEnv('VITE_ROUTER_ADAPTER', 'device')
+    const vpn = visibleNavSections(advanced).find((s) => s.labelKey === 'nav.groupVpn')
+    expect(vpn?.children.map((c) => c.to)).toEqual(['/advanced/vpn/wireguard-client'])
     vi.unstubAllEnvs()
   })
 })

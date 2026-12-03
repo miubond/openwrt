@@ -6,7 +6,7 @@ import { popen, stdin, writefile, unlink, chmod, stat, readfile, mkdir } from 'f
 import { cursor } from 'uci';
 import { acquire, release } from '/usr/share/mp716/admin-state.uc';
 import { root_password_unset, setup_lan_client, setup_password_valid } from '/usr/share/mp716/auth-bootstrap.uc';
-import { firmware_version, firmware_build_date } from '/usr/share/mp716/build-meta.uc';
+import { firmware_version, firmware_upload_date } from '/usr/share/mp716/build-meta.uc';
 import { FIRMWARE_MAX_BYTES, stream_firmware_upload, job_status_payload, reverify_job_image, job_get, job_mark_phase, firmware_capacity_check, job_clear_apply_result, with_job_lock, job_can_apply, firmware_boot_result } from '/usr/share/mp716/firmware-job.uc';
 import { firmware_verifier_present, firmware_flash_allowed, firmware_policy_payload, flash_gate_confirmed, upgrade_policy } from '/usr/share/mp716/upgrade-policy.uc';
 import { route_native } from '/usr/share/mp716/dispatch.uc';
@@ -152,7 +152,7 @@ function firmware_info_payload() {
 	let upload = firmware_verifier_present();
 	let pol = firmware_policy_payload();
 	let payload = {
-		currentVersion: firmware_version(), buildDate: firmware_build_date(), hardware: 'MP716',
+		currentVersion: firmware_version(), buildDate: firmware_upload_date(), hardware: 'MP716',
 		canUpgrade: upload, flashUpgradeEnabled: pol.flashUpgradeEnabled,
 		validationOnly: pol.validationOnly,
 		hardwareValidated: pol.hardwareValidated,
@@ -239,6 +239,9 @@ function apply_firmware_package(path, keep, verify_report, extras) {
 	if (!stat('/usr/sbin/mp716-sysupgrade'))
 		return { ok: false, status: 404, code: 'NOT_IMPLEMENTED', message: '未安装 OpenWrt sysupgrade 适配器' };
 	let cmd = '/usr/sbin/mp716-sysupgrade apply ' + shellquote(path);
+	if (type(extras?.uploaded_at) == 'int' && extras.uploaded_at > 0)
+		cmd = 'MP716_UPLOAD_COMPLETED_AT=' + shellquote(sprintf('%d', extras.uploaded_at)) +
+			' MP716_UPLOAD_JOB_ID=' + shellquote(extras.job_id) + ' ' + cmd;
 	if (keep)
 		cmd += ' --keep-config';
 	if (upgrade_policy() == 'laboratory' && stat('/etc/mp716/allow-flash-upgrade') && !flash_gate_confirmed()) {
@@ -296,7 +299,7 @@ function apply_locked_job(job_id, keep) {
 	}
 	job_clear_apply_result();
 	job_mark_phase(job_id, 'submitted', { keep: keep == true });
-	let result = apply_firmware_package(job.path, keep, rev.report, { job_id: job_id, taskId: job_id });
+	let result = apply_firmware_package(job.path, keep, rev.report, { job_id, taskId: job_id, uploaded_at: job.created_at });
 	if (!result.ok) {
 		job_mark_phase(job_id, stat(job.path) ? 'verified' : 'failed', { keep: keep == true });
 		return fail(result.status || 400, result.code || 'VALIDATION', result.message || '固件刷写失败', result.details);

@@ -72,7 +72,14 @@ cd "$tree"
 packages_pin=093d551675b1119a06ef224d419905e8d6b2af1a
 grep -Fxq "src-git packages https://git.openwrt.org/feed/packages.git^$packages_pin" feeds.conf.default
 [ ! -e feeds.conf ] || { echo "Custom feed overrides are not allowed." >&2; exit 2; }
-./scripts/feeds update packages
+if [ "${MP716_USE_PINNED_FEEDS:-0}" = 1 ]; then
+	[ "$(git -C feeds/packages rev-parse HEAD)" = "$packages_pin" ] || {
+		echo "The offline build requires the pinned packages feed." >&2; exit 2;
+	}
+	./scripts/feeds update -i packages
+else
+	./scripts/feeds update packages
+fi
 [ "$(git -C feeds/packages rev-parse HEAD)" = "$packages_pin" ] || {
 	echo "Unexpected packages feed commit." >&2; exit 2;
 }

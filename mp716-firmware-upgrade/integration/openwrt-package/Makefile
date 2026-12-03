@@ -14,6 +14,7 @@ define Package/mp716-sysupgrade
   SECTION:=base
   CATEGORY:=Base system
   TITLE:=MP716 adapter and signed image checker for official sysupgrade
+  DEPENDS:=+libmbedtls
 endef
 
 define Package/mp716-sysupgrade/description
@@ -42,7 +43,9 @@ define Build/Compile
 	$(MAKE) -C $(PKG_BUILD_DIR)/device CC="$(TARGET_CC)" \
 		CFLAGS_EXTRA="$(TARGET_CFLAGS) $(TARGET_LDFLAGS)" build/mp716-upgraded
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -Wall -Wextra -Werror -o $(PKG_BUILD_DIR)/mp716-dhcp-discover $(PKG_BUILD_DIR)/dhcp-discover.c
-	$(MAKE) -C $(PKG_BUILD_DIR)/agent CC="$(TARGET_CC)" CFLAGS="$(TARGET_CFLAGS) -std=c99 -Wall -Wextra -Werror" LDFLAGS="$(TARGET_LDFLAGS)"
+	$(MAKE) -C $(PKG_BUILD_DIR)/agent CC="$(TARGET_CC)" \
+		CFLAGS="$(TARGET_CFLAGS) -std=c99 -Wall -Wextra -Werror -DMP716_HAVE_MBEDTLS" \
+		LDFLAGS="$(TARGET_LDFLAGS) -lmbedcrypto"
 endef
 
 define Package/mp716-sysupgrade/conffiles
