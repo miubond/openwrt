@@ -15,12 +15,12 @@ describe('primaryNav coverage', () => {
     expect(new Set(paths).size).toBe(paths.length)
   })
 
-  it('matches factory menulist leaf count (29)', () => {
+  it('matches factory menulist leaf count (28)', () => {
     const paths = primaryNav.flatMap((item) => {
       const leaves = navLeaves(item).filter((c) => !c.native)
       return leaves.length ? leaves.map((c) => c.to) : [item.to]
     })
-    expect(paths).toHaveLength(29)
+    expect(paths).toHaveLength(28)
   })
 
   it('keeps native-only WireGuard client under the VPN group', () => {
@@ -43,7 +43,7 @@ describe('filterNavChildren', () => {
   it('hides wireguard on factory builds', () => {
     vi.stubEnv('VITE_ROUTER_ADAPTER', 'factory')
     expect(filterNavChildren(vpnSection).map((c) => c.to)).not.toContain('/advanced/vpn/wireguard-client')
-    expect(filterNavChildren(vpnSection)).toHaveLength(7)
+    expect(filterNavChildren(vpnSection)).toHaveLength(6)
     vi.unstubAllEnvs()
   })
 
@@ -69,6 +69,7 @@ describe('visibleNavSections', () => {
 
 describe('findNavChildByPath', () => {
   it('resolves new network and wifi entries', () => {
+    expect(findNavChildByPath('/advanced/vpn/openvpn')).toBeNull()
     expect(findNavChildByPath('/network/wan')?.labelKey).toBe('nav.wan')
     expect(findNavChildByPath('/network/dns')).toBeNull()
     expect(findNavChildByPath('/network/qos')).toBeNull()

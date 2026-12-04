@@ -98,7 +98,6 @@ export const primaryNav: PrimaryNavItem[] = [
           { to: '/advanced/vpn/xl2tp', labelKey: 'nav.vpnXl2tp', icon: 'vpn', factoryVpn: true },
           { to: '/advanced/vpn/users', labelKey: 'nav.vpnUsers', icon: 'user', factoryVpn: true },
           { to: '/advanced/vpn/status', labelKey: 'nav.vpnStatus', icon: 'clients', factoryVpn: true },
-          { to: '/advanced/vpn/openvpn', labelKey: 'nav.vpnOpenvpn', icon: 'shield', factoryVpn: true },
           { to: '/advanced/vpn/wireguard-client', labelKey: 'nav.vpnWgClient', icon: 'speed', native: true },
         ],
       },

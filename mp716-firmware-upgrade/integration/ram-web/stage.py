@@ -212,6 +212,8 @@ def stage(
     for source, destination, mode in (
         ("dropbear.config", "etc/config/dropbear", 0o600),
         ("95-mp716-ssh-lan", "etc/uci-defaults/95-mp716-ssh-lan", 0o755),
+        ("mp716-wifi-recover.init", "etc/init.d/mp716-wifi-recover", 0o755),
+        ("wifi-recover.sh", "usr/share/mp716/wifi-recover.sh", 0o755),
     ):
         path = root / destination
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -236,9 +238,11 @@ def stage(
         "/etc/init.d/mp716-admin enable\n"
         "/etc/init.d/mp716-vpn enable\n"
         "/etc/init.d/mp716-timefix enable\n"
+        "/etc/init.d/mp716-wifi-recover enable\n"
         "/etc/init.d/mp716-admin start\n"
         "/etc/init.d/mp716-vpn start\n"
-        "/etc/init.d/mp716-timefix start\n",
+        "/etc/init.d/mp716-timefix start\n"
+        "/etc/init.d/mp716-wifi-recover start\n",
         encoding="ascii",
     )
     defaults.chmod(0o755)

@@ -1,11 +1,11 @@
 --- a/src/nav.ts
 +++ b/src/nav.ts
-@@ -86,19 +86,13 @@
+@@ -86,18 +86,12 @@
    {
      key: 'advanced',
      labelKey: 'nav.advanced',
 -    to: '/advanced/vpn/pptpd',
-+    to: '/advanced/vpn/openvpn',
++    to: '/advanced/vpn/wireguard-client',
      icon: 'advanced',
      sections: [
        {
@@ -17,8 +17,6 @@
 -          { to: '/advanced/vpn/xl2tp', labelKey: 'nav.vpnXl2tp', icon: 'vpn', factoryVpn: true },
 -          { to: '/advanced/vpn/users', labelKey: 'nav.vpnUsers', icon: 'user', factoryVpn: true },
 -          { to: '/advanced/vpn/status', labelKey: 'nav.vpnStatus', icon: 'clients', factoryVpn: true },
--          { to: '/advanced/vpn/openvpn', labelKey: 'nav.vpnOpenvpn', icon: 'shield', factoryVpn: true },
-+          { to: '/advanced/vpn/openvpn', labelKey: 'nav.vpnOpenvpn', icon: 'shield' },
            { to: '/advanced/vpn/wireguard-client', labelKey: 'nav.vpnWgClient', icon: 'speed', native: true },
          ],
        },
@@ -66,7 +64,7 @@
 -          component: () => import('@/pages/advanced/VpnStatusPage.vue'),
 -          meta: { title: '用户状态' },
 -        },
-+        { path: 'advanced/vpn/:legacy(pptpd|xl2tpd|pptp|xl2tp|users|status)', redirect: '/advanced/vpn/openvpn' },
++        { path: 'advanced/vpn/:legacy(pptpd|xl2tpd|pptp|xl2tp|users|status)', redirect: '/advanced/vpn/wireguard-client' },
          {
            path: 'advanced/vpn/openvpn',
            name: 'vpn-openvpn',
@@ -75,12 +73,12 @@
          {
            path: 'advanced/vpn',
 -          redirect: navAdapterMode() === 'device' ? '/advanced/vpn/wireguard-client' : '/advanced/vpn/pptpd',
-+          redirect: navAdapterMode() === 'device' ? '/advanced/vpn/wireguard-client' : '/advanced/vpn/openvpn',
++          redirect: '/advanced/vpn/wireguard-client',
          },
          {
            path: 'advanced',
 -          redirect: navAdapterMode() === 'device' ? '/advanced/vpn/wireguard-client' : '/advanced/vpn/pptpd',
-+          redirect: navAdapterMode() === 'device' ? '/advanced/vpn/wireguard-client' : '/advanced/vpn/openvpn',
++          redirect: '/advanced/vpn/wireguard-client',
          },
          { path: 'system/info', redirect: '/advanced/system/device' },
          { path: 'system/password', redirect: '/advanced/system/admin' },
@@ -125,59 +123,40 @@
      "POST wireless/acl",
 --- a/src/nav.spec.ts
 +++ b/src/nav.spec.ts
-@@ -15,12 +15,16 @@
+@@ -15,12 +15,17 @@
      expect(new Set(paths).size).toBe(paths.length)
    })
  
--  it('matches factory menulist leaf count (29)', () => {
+-  it('matches factory menulist leaf count (28)', () => {
 -    const paths = primaryNav.flatMap((item) => {
 -      const leaves = navLeaves(item).filter((c) => !c.native)
 -      return leaves.length ? leaves.map((c) => c.to) : [item.to]
 -    })
--    expect(paths).toHaveLength(29)
-+  it('redirects retired VPN pages and keeps OpenVPN and WireGuard available', async () => {
+-    expect(paths).toHaveLength(28)
++  it('redirects retired VPN pages and the advanced entry to smart acceleration', async () => {
 +    const { default: router } = await import('./router')
 +    for (const suffix of ['pptp', 'pptpd', 'xl2tp', 'xl2tpd', 'users', 'status']) {
 +      const path = '/advanced/vpn/' + suffix
 +      expect(findNavChildByPath(path)).toBeNull()
-+      expect(router.resolve(path).matched.at(-1)?.redirect).toBe('/advanced/vpn/openvpn')
++      expect(router.resolve(path).matched.at(-1)?.redirect).toBe('/advanced/vpn/wireguard-client')
 +    }
-+    const target = navAdapterMode() === 'device' ? '/advanced/vpn/wireguard-client' : '/advanced/vpn/openvpn'
-+    expect(router.resolve('/advanced/vpn').matched.at(-1)?.redirect).toBe(target)
++    for (const path of ['/advanced', '/advanced/vpn']) {
++      expect(router.resolve(path).matched.at(-1)?.redirect).toBe('/advanced/vpn/wireguard-client')
++    }
 +    expect(router.resolve('/advanced/vpn/openvpn').name).toBe('vpn-openvpn')
    })
  
    it('keeps native-only WireGuard client under the VPN group', () => {
-@@ -34,16 +38,16 @@
-   const vpnSection = primaryNav.find((item) => item.key === 'advanced')!.sections!.find((s) => s.labelKey === 'nav.groupVpn')!
-     .children
- 
--  it('shows only smart acceleration on device builds', () => {
-+  it('shows OpenVPN and smart acceleration on device builds', () => {
-     vi.stubEnv('VITE_ROUTER_ADAPTER', 'device')
--    expect(filterNavChildren(vpnSection).map((c) => c.to)).toEqual(['/advanced/vpn/wireguard-client'])
-+    expect(filterNavChildren(vpnSection).map((c) => c.to)).toEqual(['/advanced/vpn/openvpn', '/advanced/vpn/wireguard-client'])
-     vi.unstubAllEnvs()
-   })
- 
+@@ -43,7 +48,7 @@
    it('hides wireguard on factory builds', () => {
      vi.stubEnv('VITE_ROUTER_ADAPTER', 'factory')
      expect(filterNavChildren(vpnSection).map((c) => c.to)).not.toContain('/advanced/vpn/wireguard-client')
--    expect(filterNavChildren(vpnSection)).toHaveLength(7)
-+    expect(filterNavChildren(vpnSection)).toHaveLength(1)
+-    expect(filterNavChildren(vpnSection)).toHaveLength(6)
++    expect(filterNavChildren(vpnSection)).toHaveLength(0)
      vi.unstubAllEnvs()
    })
  
-@@ -51,7 +55,7 @@
-     vi.stubEnv('VITE_ROUTER_ADAPTER', '')
-     vi.stubEnv('VITE_API_BASE', '/cgi-bin/mp716')
-     expect(navAdapterMode()).toBe('device')
--    expect(filterNavChildren(vpnSection).map((c) => c.to)).toEqual(['/advanced/vpn/wireguard-client'])
-+    expect(filterNavChildren(vpnSection).map((c) => c.to)).toEqual(['/advanced/vpn/openvpn', '/advanced/vpn/wireguard-client'])
-     vi.unstubAllEnvs()
-   })
- })
-@@ -59,10 +63,10 @@
+@@ -59,7 +64,7 @@
  describe('visibleNavSections', () => {
    const advanced = primaryNav.find((item) => item.key === 'advanced')!
  
@@ -185,17 +164,19 @@
 +  it('keeps supported VPN entries on the device', () => {
      vi.stubEnv('VITE_ROUTER_ADAPTER', 'device')
      const vpn = visibleNavSections(advanced).find((s) => s.labelKey === 'nav.groupVpn')
--    expect(vpn?.children.map((c) => c.to)).toEqual(['/advanced/vpn/wireguard-client'])
-+    expect(vpn?.children.map((c) => c.to)).toEqual(['/advanced/vpn/openvpn', '/advanced/vpn/wireguard-client'])
-     vi.unstubAllEnvs()
-   })
- })
-@@ -74,7 +78,7 @@
+     expect(vpn?.children.map((c) => c.to)).toEqual(['/advanced/vpn/wireguard-client'])
+@@ -69,13 +74,12 @@
+ 
+ describe('findNavChildByPath', () => {
+   it('resolves new network and wifi entries', () => {
+-    expect(findNavChildByPath('/advanced/vpn/openvpn')).toBeNull()
+     expect(findNavChildByPath('/network/wan')?.labelKey).toBe('nav.wan')
+     expect(findNavChildByPath('/network/dns')).toBeNull()
      expect(findNavChildByPath('/network/qos')).toBeNull()
      expect(findNavChildByPath('/wifi/clients')).toBeNull()
      expect(findNavChildByPath('/advanced/security/dmz')).toBeNull()
 -    expect(findNavChildByPath('/advanced/vpn/pptpd')?.labelKey).toBe('nav.vpnPptpd')
-+    expect(findNavChildByPath('/advanced/vpn/openvpn')?.labelKey).toBe('nav.vpnOpenvpn')
++    expect(findNavChildByPath('/advanced/vpn/openvpn')).toBeNull()
    })
  })
  

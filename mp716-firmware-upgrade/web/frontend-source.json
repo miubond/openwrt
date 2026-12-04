@@ -82,8 +82,8 @@
     "src/i18n/t-global.ts": "fc87fb2a7c16673efe590cbdfa11311e6bb36762c27d6cc712619f2bb53d0f4f",
     "src/layouts/AppLayout.vue": "8dc812a9c467c93ddd363618b20a6e4cf43f6f129b3fe2f2caaf99223b4fa479",
     "src/main.ts": "8e1817543c086dead4eeed74345d1b1298adfd7ceff857154476cca61797bbd5",
-    "src/nav.spec.ts": "bde3d8927d6db1146b1b92cdc912b2a72a557c641dee7e12ed29084139dffe52",
-    "src/nav.ts": "b8799277d83ad8d98a8013c0d0201842e63f641c8b1f526883ff0ff58526baea",
+    "src/nav.spec.ts": "05d3264913d9262fc077f433df1089723daea0f9f78c8898f8399487362a7aa7",
+    "src/nav.ts": "c3634188afb226cf122fd9a48f9df3f3be386394e2779927a7166252ea2c6ac4",
     "src/pages/DashboardPage.vue": "0c1cfe0149b12209eda62d692bfaac6bf8df0f049c5ceb7253f0beeb53677556",
     "src/pages/DashboardPhysicalPorts.spec.ts": "ba62908fbbd48bfe72ca2d28d43381da4cb7b30304f7bf3700803325f10dcb32",
     "src/pages/DevicesPage.spec.ts": "adb1171148dd63bdb2a9946fd48a30c5f6d8005066b7c8ebd6b8fe1911bbd8ae",
@@ -186,8 +186,8 @@
     "vite.config.ts": "393a4ce70b0bd62c13969ee39c50fac67bec1ab93c103832cb81c574c84182f9"
   },
   "generated": true,
-  "source_commit": "b5f85ed09973b2200e3a85e96cf072416bcf69e8",
+  "source_commit": "869dde3e1f7d2f9ba99129fd485ce2390882a7d3",
   "source_dirty": false,
   "source_project": "openwrt_system",
-  "source_tree_sha256": "de827aa1a65331e64ec93d9702732faf48c0d09ce1f0fb98701eafc4f96db445"
+  "source_tree_sha256": "0ec09d95787112adaca557be9862a4de146b4e86ff8876ac9e3f6b9e461de91b"
 }
