@@ -293,7 +293,7 @@ export default {
     busyRejected: 'Another upgrade job is running. Try again later.',
     flashDisabled: 'Flash write is disabled on this device; verification only.',
     noSpace: 'Not enough temporary space to stage the firmware package.',
-    verifyFailedGeneric: 'Firmware verification failed. Use a matching signed .mp716upd package and try again.',
+    verifyFailedGeneric: 'Firmware verification failed. Check the device model and firmware version, then try again.',
     waitingResult: 'Waiting for the device to finish its reply. Keep this page open.',
     checkRejected: 'Overall firmware validation rejected; no upgrade performed.',
     resultCode: 'Validation code',

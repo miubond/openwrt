@@ -34,7 +34,7 @@ class AgentTests(unittest.TestCase):
             common += ['-D_CRT_SECURE_NO_WARNINGS']
         libraries = ['-lws2_32'] if os.name == 'nt' else []
         subprocess.run([*common, '-o', str(cls.agent), *map(str, (ROOT / 'agent' / n for n in
-                        ('main.c', 'tcp_client.c', 'persist.c', 'imei.c'))), *libraries], check=True)
+                        ('main.c', 'tcp_client.c', 'persist.c', 'imei.c', 'wgenc.c'))), *libraries], check=True)
         subprocess.run([*common, '-o', str(cls.probe), str(ROOT / 'tests/agent/tcp_probe.c'),
                         str(ROOT / 'agent/tcp_client.c'), *libraries], check=True)
         if sys.platform == 'linux':

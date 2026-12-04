@@ -328,7 +328,7 @@ int main(void)
 		send_json(&report);
 		return report.code;
 	}
-	snprintf(report.command, sizeof(report.command), "%s", op);
+	snprintf(report.command, sizeof(report.command), "%.*s", (int)sizeof(report.command) - 1, op);
 	if (strcmp(method ? method : "", "POST") == 0) {
 		const char *csrf = getenv("HTTP_X_MP716_UPGRADE");
 		if (!csrf || strcmp(csrf, "1") != 0) {

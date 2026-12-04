@@ -5,6 +5,7 @@ import { useAuthStore } from '@/stores/auth'
 
 const FIRST_PROBE_MS = 10_000
 const PROBE_EVERY_MS = 5_000
+const MAX_PROBE_INTERVAL_MS = 15_000
 const MIN_BACK_MS = 120_000
 const GIVE_UP_MS = 480_000
 
@@ -17,6 +18,7 @@ export function useDeviceRebootWait() {
   const phase = ref<RebootWaitPhase>('idle')
   const elapsedSec = ref(0)
   let startedAt = 0
+  let probeInterval = PROBE_EVERY_MS
   let seenDown = false
   let probeTimer: number | undefined
   let clockTimer: number | undefined
@@ -38,7 +40,6 @@ export function useDeviceRebootWait() {
 
   async function probe() {
     if (stopped) return
-    const elapsed = Date.now() - startedAt
     let reachable = false
     try {
       reachable = (await getRouterApi().getPreLoginConfig()).ok
@@ -46,6 +47,7 @@ export function useDeviceRebootWait() {
       reachable = false
     }
     if (stopped) return
+    const elapsed = Date.now() - startedAt
     if (!reachable) seenDown = true
     if (reachable && (seenDown || elapsed >= MIN_BACK_MS)) {
       phase.value = 'back'
@@ -59,13 +61,15 @@ export function useDeviceRebootWait() {
       clearTimers()
       return
     }
-    probeTimer = window.setTimeout(() => void probe(), PROBE_EVERY_MS)
+    probeTimer = window.setTimeout(() => void probe(), seenDown ? PROBE_EVERY_MS : probeInterval)
+    probeInterval = Math.min(probeInterval * 2, MAX_PROBE_INTERVAL_MS)
   }
 
   function startWaiting() {
     stopped = false
     startedAt = Date.now()
     seenDown = false
+    probeInterval = PROBE_EVERY_MS
     elapsedSec.value = 0
     phase.value = 'down'
     clockTimer = window.setInterval(() => {

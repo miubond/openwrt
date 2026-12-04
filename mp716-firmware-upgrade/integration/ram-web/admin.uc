@@ -604,13 +604,8 @@ function apply_static(c, rows, token, timeout) {
 };
 
 export function warm_api_cache(bus) {
-	let c = cursor();
-	let labels = load_mapping();
-	write_api_cache('hosts', hosts(bus, c));
-	write_api_cache('physical_ports', physical_ports(command, labels));
-	write_api_cache('system_info', system_info(bus, c));
-	// 首页轮询 20s > 整页 TTL 12s，不预热则每次轮询都要现场重建
-	write_api_cache('home_dashboard', home_dashboard(bus, c));
+	if (read_api_cache('home_dashboard') != null) return;
+	write_api_cache('home_dashboard', home_dashboard(bus, cursor()));
 };
 
 export function route_admin(bus, method, path, body, token) {

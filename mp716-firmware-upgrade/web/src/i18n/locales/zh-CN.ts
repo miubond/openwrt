@@ -290,7 +290,7 @@ export default {
     busyRejected: '已有升级任务在进行，请稍后再试。',
     flashDisabled: '本机未开通刷写，仅可校验，无法写入 Flash。',
     noSpace: '临时空间不足，无法暂存固件包。',
-    verifyFailedGeneric: '固件校验未通过。请使用与本机匹配的 .mp716upd 正式签名包后重试。',
+    verifyFailedGeneric: '固件校验未通过。请核对设备型号和固件版本后重试。',
     waitingResult: '正在等待设备返回结果，请不要关闭页面。',
     checkRejected: '固件整体校验未通过，未执行升级。',
     resultCode: '校验代码',

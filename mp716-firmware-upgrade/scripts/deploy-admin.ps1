@@ -149,6 +149,31 @@ sh /usr/share/mp716/mp716-ucode-compile.sh 2>/dev/null || true
 '@
 }
 
+$cloudFiles = @(
+  'cloud-report-lib.uc', 'cloud-report.uc', 'cloud-wan.uc', 'cloud-wg-decrypt.sh', 'mp716-cloud-bootstrap.sh'
+)
+foreach ($f in $cloudFiles) {
+  $p = Join-Path $RamWeb $f
+  if (Test-Path $p) {
+    $mode = if ($f -match '\.sh$') { '755' } else { '644' }
+    Push-RawFile -LocalPath $p -RemotePath "/usr/share/mp716/$f" -Mode $mode -Text
+  }
+}
+$cloudSecret = $env:ROUTER_REPORT_SECRET
+if (-not $cloudSecret) { $cloudSecret = $env:MP716_CLOUD_SECRET }
+if ($cloudSecret) {
+  $secretStage = Join-Path $env:TEMP 'router-report.secret'
+  Set-Content -Path $secretStage -Value $cloudSecret.Trim() -Encoding ascii -NoNewline
+  Push-RawFile -LocalPath $secretStage -RemotePath '/etc/mp716-upgrade/router-report.secret' -Mode '600' -Text
+  Remove-Item -Force $secretStage -ErrorAction SilentlyContinue
+  ssh "root@$RouterHost" @'
+mkdir -p /etc/mp716-upgrade
+grep -qxF /etc/mp716-upgrade/router-report.secret /lib/upgrade/keep.d/mp716-admin 2>/dev/null || \
+  echo /etc/mp716-upgrade/router-report.secret >> /lib/upgrade/keep.d/mp716-admin
+'@
+}
+ssh "root@$RouterHost" 'sh /usr/share/mp716/mp716-cloud-bootstrap.sh 2>/dev/null; /etc/init.d/mp716-cloud-report restart 2>/dev/null; true'
+
 ssh "root@$RouterHost" 'rm -rf /tmp/mp716-api-cache; echo DEPLOY_ADMIN_OK'
 $flashNote = if ($KeepLaboratoryPolicy) { 'laboratory+allow-flash' } elseif ($ClosedFlash) { 'production closed-flash' } else { 'production flash-open' }
 Write-Host "Deployed admin + upgrade stack to $RouterHost ($flashNote)"

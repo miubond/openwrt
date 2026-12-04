@@ -23,6 +23,19 @@ const versionRejection = {
 
 const t = (key: string) => key
 
+it.each([
+  [409, 'DEVICE_BUSY', 'DEVICE_BUSY', 'upgrade.busyRejected'],
+  [507, 'LOW_MEMORY', 'VALIDATION', 'upgrade.memoryRejected'],
+  [507, 'LOW_TMP', 'VALIDATION', 'upgrade.noSpace'],
+] as const)('preserves HTTP %i %s when verifying a firmware upload', async (status, code, errorCode, key) => {
+  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: false, code }), { status }))
+  vi.stubGlobal('fetch', fetch)
+  const adapter = new DeviceRouterAdapter(() => 'test-session')
+  const result = await adapter.uploadFirmware(new Blob(['firmware']))
+  expect(result).toMatchObject({ ok: false, code: errorCode, messageKey: key })
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
+
 it('preserves native version rejection and valid-signature evidence without claiming full validation', async () => {
   const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
     ok: false,

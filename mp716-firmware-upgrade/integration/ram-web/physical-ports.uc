@@ -39,23 +39,6 @@ export function load_mapping() {
 	return mapping_labels(readfile('/etc/mp716-admin/port-map.json'),board,identity.network?.lan?.macaddr);
 };
 
-export function physical_ports(run, labels) {
-	let ports=[];
-	// BusyBox popen + inline for-loops are unreliable; use a fixed helper script.
-	let batch = run('/bin/sh /usr/share/mp716/port-links.sh 2>/dev/null');
-	if (type(batch) != 'object' || batch.code != 0 || !length(trim(batch.output || '')))
-		batch = run('/bin/sh -c "/sbin/swconfig dev switch0 port 0 get link 2>/dev/null; /sbin/swconfig dev switch0 port 1 get link 2>/dev/null; /sbin/swconfig dev switch0 port 2 get link 2>/dev/null; /sbin/swconfig dev switch0 port 3 get link 2>/dev/null; /sbin/swconfig dev switch0 port 4 get link 2>/dev/null"');
-	let out = type(batch) == 'object' ? batch.output : '';
-	let code = type(batch) == 'object' && type(batch.code) == 'int' ? batch.code : 0;
-	let lines = split(trim(out || ''), '\n');
-	for(let i=0;i<5;i++) {
-		let label=type(labels)=='object'?labels[i]:null, verified=type(label)=='string';
-		let link=parse_switch_link(i,{code:code,output:trim(lines[i] || '')+'\n'});
-		push(ports,{id:'port'+i,label:verified?label:'P'+i,role:verified?(label=='WAN'?'wan':'lan'):'unknown',mappingVerified:verified,...link});
-	}
-	return chassis_port_order(ports);
-};
-
 const CHASSIS_UI_ORDER = ['LAN4', 'LAN3', 'LAN2', 'LAN1', 'WAN'];
 
 export function chassis_port_order(ports) {
@@ -74,4 +57,21 @@ export function chassis_port_order(ports) {
 		push(ordered, by_label[label]);
 	}
 	return ordered;
+};
+
+export function physical_ports(run, labels) {
+	let ports=[];
+	// BusyBox popen + inline for-loops are unreliable; use a fixed helper script.
+	let batch = run('/bin/sh /usr/share/mp716/port-links.sh 2>/dev/null');
+	if (type(batch) != 'object' || batch.code != 0 || !length(trim(batch.output || '')))
+		batch = run('/bin/sh -c "/sbin/swconfig dev switch0 port 0 get link 2>/dev/null; /sbin/swconfig dev switch0 port 1 get link 2>/dev/null; /sbin/swconfig dev switch0 port 2 get link 2>/dev/null; /sbin/swconfig dev switch0 port 3 get link 2>/dev/null; /sbin/swconfig dev switch0 port 4 get link 2>/dev/null"');
+	let out = type(batch) == 'object' ? batch.output : '';
+	let code = type(batch) == 'object' && type(batch.code) == 'int' ? batch.code : 0;
+	let lines = split(trim(out || ''), '\n');
+	for(let i=0;i<5;i++) {
+		let label=type(labels)=='object'?labels[i]:null, verified=type(label)=='string';
+		let link=parse_switch_link(i,{code:code,output:trim(lines[i] || '')+'\n'});
+		push(ports,{id:'port'+i,label:verified?label:'P'+i,role:verified?(label=='WAN'?'wan':'lan'):'unknown',mappingVerified:verified,...link});
+	}
+	return chassis_port_order(ports);
 };

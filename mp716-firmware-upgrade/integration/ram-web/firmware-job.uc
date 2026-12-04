@@ -172,6 +172,11 @@ function load_active_job() {
 	return reconcile_apply_result(load_json(job_meta_path(row.job_id)));
 }
 
+export function firmware_job_busy() {
+	let phase = load_active_job()?.phase || '';
+	return index(['queued', 'verifying', 'submitted', 'applying', 'rebooting'], phase) >= 0;
+};
+
 export function job_get(id) {
 	if (!match(id || '', /^[0-9a-f]{16}$/)) return null;
 	let job = load_active_job();

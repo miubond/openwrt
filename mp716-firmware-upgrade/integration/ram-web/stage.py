@@ -106,8 +106,9 @@ def stage(
                  "vpn-ppp-up.sh", "vpn-ppp-down.sh", "vpn-openvpn-up.sh", "vpn-openvpn-down.sh", "timefix.sh", "mp716-uplink.sh",
                  "firmware-job.uc", "firmware-verify-task.uc", "firmware-boot-confirm.uc", "upgrade-policy.uc",
                  "mp716-open-production-gate.sh",
-                 "cloud-report-lib.uc", "cloud-https.uc", "cloud-wg-decrypt.sh", "modem-imei.uc",
-                 "cloud-report.uc", "cloud-report-io.sh", "cloud-report-loop.sh", "cloud-factory-reset.sh"):
+                 "cloud-report-lib.uc", "cloud-https.uc", "cloud-wan.uc", "cloud-wg-decrypt.sh", "modem-imei.uc",
+                 "cloud-report.uc", "cloud-report-io.sh", "cloud-report-loop.sh", "cloud-factory-reset.sh",
+                 "mp716-cloud-bootstrap.sh"):
         shutil.copyfile(Path(__file__).with_name(name), gateway.with_name(name))
         gateway.with_name(name).chmod(0o755 if name.endswith(".sh") else 0o644)
     hotplug_net = root / "etc/hotplug.d/net/40-mp716-uplink"
@@ -160,6 +161,7 @@ def stage(
         "\toption enabled '1'\n"
         "\toption report_url 'https://vpn.x.cloudlink.hk/api/v1/router/report'\n"
         "\toption allow_trusted_tcp '0'\n"
+        "\toption factory_imei_fallback '1'\n"
         "\toption wg_download_host ''\n"
         "\toption secret ''\n"
         "\toption imei ''\n"
@@ -210,6 +212,8 @@ def stage(
     for source, destination, mode in (
         ("dropbear.config", "etc/config/dropbear", 0o600),
         ("95-mp716-ssh-lan", "etc/uci-defaults/95-mp716-ssh-lan", 0o755),
+        ("mp716-wifi-recover.init", "etc/init.d/mp716-wifi-recover", 0o755),
+        ("wifi-recover.sh", "usr/share/mp716/wifi-recover.sh", 0o755),
     ):
         path = root / destination
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -234,9 +238,11 @@ def stage(
         "/etc/init.d/mp716-admin enable\n"
         "/etc/init.d/mp716-vpn enable\n"
         "/etc/init.d/mp716-timefix enable\n"
+        "/etc/init.d/mp716-wifi-recover enable\n"
         "/etc/init.d/mp716-admin start\n"
         "/etc/init.d/mp716-vpn start\n"
-        "/etc/init.d/mp716-timefix start\n",
+        "/etc/init.d/mp716-timefix start\n"
+        "/etc/init.d/mp716-wifi-recover start\n",
         encoding="ascii",
     )
     defaults.chmod(0o755)

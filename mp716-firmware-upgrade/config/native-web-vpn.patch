@@ -1,11 +1,11 @@
 --- a/src/nav.ts
 +++ b/src/nav.ts
-@@ -84,18 +84,12 @@
+@@ -84,19 +84,12 @@
    {
      key: 'advanced',
      labelKey: 'nav.advanced',
 -    to: '/advanced/vpn/pptpd',
-+    to: '/advanced/vpn/openvpn',
++    to: '/advanced/vpn/wireguard-client',
      icon: 'advanced',
      sections: [
        {
@@ -17,9 +17,10 @@
 -          { to: '/advanced/vpn/xl2tp', labelKey: 'nav.vpnXl2tp', icon: 'vpn' },
 -          { to: '/advanced/vpn/users', labelKey: 'nav.vpnUsers', icon: 'user' },
 -          { to: '/advanced/vpn/status', labelKey: 'nav.vpnStatus', icon: 'clients' },
-           { to: '/advanced/vpn/openvpn', labelKey: 'nav.vpnOpenvpn', icon: 'shield' },
+-          { to: '/advanced/vpn/openvpn', labelKey: 'nav.vpnOpenvpn', icon: 'shield' },
            { to: '/advanced/vpn/wireguard-client', labelKey: 'nav.vpnWgClient', icon: 'speed', native: true },
          ],
+       },
 --- a/src/router/index.ts
 +++ b/src/router/index.ts
 @@ -88,44 +88,7 @@
@@ -64,7 +65,7 @@
 -          component: () => import('@/pages/advanced/VpnStatusPage.vue'),
 -          meta: { title: '用户状态' },
 -        },
-+        { path: 'advanced/vpn/:legacy(pptpd|xl2tpd|pptp|xl2tp|users|status)', redirect: '/advanced/vpn/openvpn' },
++        { path: 'advanced/vpn/:legacy(pptpd|xl2tpd|pptp|xl2tp|users|status)', redirect: '/advanced/vpn/wireguard-client' },
          {
            path: 'advanced/vpn/openvpn',
            name: 'vpn-openvpn',
@@ -74,8 +75,8 @@
          { path: 'advanced/upnp', redirect: '/advanced/security/upnp' },
 -        { path: 'advanced/vpn', redirect: '/advanced/vpn/pptpd' },
 -        { path: 'advanced', redirect: '/advanced/vpn/pptpd' },
-+        { path: 'advanced/vpn', redirect: '/advanced/vpn/openvpn' },
-+        { path: 'advanced', redirect: '/advanced/vpn/openvpn' },
++        { path: 'advanced/vpn', redirect: '/advanced/vpn/wireguard-client' },
++        { path: 'advanced', redirect: '/advanced/vpn/wireguard-client' },
          { path: 'system/info', redirect: '/advanced/system/device' },
          { path: 'system/password', redirect: '/advanced/system/admin' },
          { path: 'system/time', redirect: '/advanced/system/time' },
@@ -122,23 +123,23 @@
 -      return leaves.length ? leaves.map((c) => c.to) : [item.to]
 -    })
 -    expect(paths).toHaveLength(29)
-+  it('exposes only OpenVPN and the managed WireGuard client', () => {
++  it('exposes only the managed WireGuard client', () => {
 +    const advanced = primaryNav.find((item) => item.key === 'advanced')
-+    expect(advanced?.to).toBe('/advanced/vpn/openvpn')
++    expect(advanced?.to).toBe('/advanced/vpn/wireguard-client')
 +    expect(advanced?.sections?.[0]?.children.map((child) => child.to)).toEqual([
-+      '/advanced/vpn/openvpn', '/advanced/vpn/wireguard-client',
++      '/advanced/vpn/wireguard-client',
 +    ])
 +  })
 +
-+  it('redirects retired VPN bookmarks and default advanced links to OpenVPN', async () => {
++  it('redirects retired VPN bookmarks and default advanced links to smart acceleration', async () => {
 +    const { default: router } = await import('./router')
 +    for (const suffix of ['pptp', 'pptpd', 'xl2tp', 'xl2tpd', 'users', 'status']) {
 +      const path = `/advanced/vpn/${suffix}`
 +      expect(findNavChildByPath(path)).toBeNull()
-+      expect(router.resolve(path).matched.at(-1)?.redirect).toBe('/advanced/vpn/openvpn')
++      expect(router.resolve(path).matched.at(-1)?.redirect).toBe('/advanced/vpn/wireguard-client')
 +    }
 +    for (const path of ['/advanced', '/advanced/vpn']) {
-+      expect(router.resolve(path).matched.at(-1)?.redirect).toBe('/advanced/vpn/openvpn')
++      expect(router.resolve(path).matched.at(-1)?.redirect).toBe('/advanced/vpn/wireguard-client')
 +    }
 +    expect(router.resolve('/advanced/vpn/openvpn').name).toBe('vpn-openvpn')
 +    expect(router.resolve('/advanced/vpn/wireguard-client').name).toBe('vpn-wireguard-client')
@@ -150,7 +151,7 @@
      expect(findNavChildByPath('/wifi/clients')).toBeNull()
      expect(findNavChildByPath('/advanced/security/dmz')).toBeNull()
 -    expect(findNavChildByPath('/advanced/vpn/pptpd')?.labelKey).toBe('nav.vpnPptpd')
-+    expect(findNavChildByPath('/advanced/vpn/openvpn')?.labelKey).toBe('nav.vpnOpenvpn')
++    expect(findNavChildByPath('/advanced/vpn/openvpn')).toBeNull()
    })
  })
  

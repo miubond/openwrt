@@ -58,6 +58,11 @@ class SysupgradeAdapterTests(unittest.TestCase):
             "CONFIG_ALLOWLIST=/lib/upgrade/mp716-config.allow",
             f'CONFIG_ALLOWLIST="{posix(self.allowlist)}"',
         )
+        self.staged_upload = self.root / "mp716-firmware-upload-apply.mp716upd"
+        source = source.replace(
+            "APPLY_STAGING_PATH=/tmp/mp716-firmware-upload-apply.mp716upd",
+            f'APPLY_STAGING_PATH="{posix(self.staged_upload)}"',
+        )
         self.script.write_bytes(source.encode("utf-8"))
         for name, body in {
             "mtd": 'printf "mtd\\n" >> "$MP716_TRACE"\nexit 98\n',
@@ -199,6 +204,45 @@ class SysupgradeAdapterTests(unittest.TestCase):
         proc = self.run_adapter("apply", posix(self.custom), "--keep-config")
         self.assertEqual(proc.returncode, 99, proc.stderr)
         self.check_archive_and_boot(keep=True)
+
+    def test_web_upload_time_survives_upgrade_archive_filter(self) -> None:
+        self.platform.write_text("confirmed\n", encoding="utf-8")
+        self.gate.write_text("serial-recovery-verified\n", encoding="utf-8")
+        job = "0123456789abcdef"
+        self.env["MP716_APPLY_CHILD"] = "1"
+        self.env["MP716_UPLOAD_COMPLETED_AT"] = "1796284800"
+        self.env["MP716_UPLOAD_JOB_ID"] = job
+        archive = self.root / "submitted.tgz"
+        hook = PREINIT.read_text(encoding="utf-8").replace("/lib/upgrade/mp716-config.allow", posix(self.allowlist))
+        for keep in (False, True):
+            with self.subTest(keep=keep):
+                shutil.copyfile(self.custom, self.staged_upload)
+                options = ["--keep-config"] if keep else []
+                proc = self.run_adapter("apply", posix(self.staged_upload), *options)
+                self.assertEqual(proc.returncode, 99, proc.stderr)
+                proc = subprocess.run(
+                    [self.shell, "-c", "boot_hook_add() { :; }\n" + hook + '\nmp716_filter_backup "$1" z',
+                     "filter", posix(archive)], capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                with tarfile.open(archive) as backup:
+                    pending = backup.extractfile("etc/mp716-upgrade/sysupgrade.pending").read().decode("ascii")
+                    stamp = backup.extractfile("etc/mp716-upgrade/sysupgrade.upload").read().decode("ascii")
+                    self.assertEqual("etc/config/wireless" in backup.getnames(), keep)
+                self.assertIn(f"job_id={job}\nuploaded_at=1796284800\n", stamp)
+                for key in ("expected_custom_firmware=", "payload_sha256="):
+                    self.assertIn(next(line for line in pending.splitlines() if line.startswith(key)), stamp)
+
+    def test_detached_upload_rejects_unmanaged_path_and_reports_failure(self) -> None:
+        self.env["MP716_APPLY_CHILD"] = "1"
+        self.env["MP716_UPLOAD_COMPLETED_AT"] = "1796284800"
+        self.env["MP716_UPLOAD_JOB_ID"] = "0123456789abcdef"
+        proc = self.run_adapter("apply", posix(self.custom), "--keep-config")
+        self.assertEqual(proc.returncode, 1)
+        report = json.loads((self.root / "apply-result.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["error"], "apply_arguments")
+        self.assertFalse(report["flash_write"])
+        self.assertFalse(self.trace.exists())
 
     def test_production_waiver_requires_same_pinned_key_in_native_adapter(self) -> None:
         original = self.script.read_text(encoding="utf-8")

@@ -16,7 +16,17 @@ else
 fi
 APPLY_SERVICES="wpad mp716-vpn sysntpd odhcpd log urngd uhttpd mp716-admin dnsmasq cron miniupnpd"
 
+# The web request will already have returned "submitted" in the detached child.
+record_failure() {
+	mkdir -p "$(dirname "$RESULT_FILE")" 2>/dev/null || true
+	printf '%s\n' "$1" > "$RESULT_FILE" 2>/dev/null || true
+	printf '%s\n' "$1"
+}
+
 usage() {
+	if [ "${MP716_APPLY_CHILD:-}" = 1 ]; then
+		record_failure '{"ok":false,"error":"apply_arguments","flash_write":false,"detail":"invalid detached upgrade arguments or upload metadata"}'
+	fi
 	echo "usage: mp716-sysupgrade identify|verify|plan|apply FILE [--keep-config]" >&2
 	exit 1
 }
@@ -50,6 +60,20 @@ case "$file" in
 	/*) ;;
 	*) file="./$file" ;;
 esac
+upload_at=${MP716_UPLOAD_COMPLETED_AT:-}
+upload_job=${MP716_UPLOAD_JOB_ID:-}
+if [ -n "$upload_at$upload_job" ]; then
+	[ "$cmd" = apply ] && [ "${#upload_job}" -eq 16 ] &&
+		[ "${#upload_at}" -le 10 ] || usage
+	if [ "${MP716_APPLY_CHILD:-}" = 1 ]; then
+		# The parent has already checked the job filename and moved it here.
+		[ "$file" = "$APPLY_STAGING_PATH" ] || usage
+	else
+		[ "${file##*/}" = "$upload_job.mp716upd" ] || usage
+	fi
+	case "$upload_job" in *[!0-9a-f]*) usage ;; esac
+	case "$upload_at" in ''|0*|*[!0-9]*) usage ;; esac
+fi
 [ -f "$file" ] || {
 	printf '%s\n' '{"ok":false,"error":"io","flash_write":false}'
 	exit 2
@@ -150,13 +174,6 @@ restore_services() {
 		done
 		wifi up >/dev/null 2>&1 || true
 	) >/dev/null 2>&1 &
-}
-
-# The web request has already returned "submitted"; the job status API reads this file.
-record_failure() {
-	mkdir -p "$(dirname "$RESULT_FILE")" 2>/dev/null || true
-	printf '%s\n' "$1" > "$RESULT_FILE" 2>/dev/null || true
-	printf '%s\n' "$1"
 }
 
 apply_failed() {
@@ -287,6 +304,12 @@ case "$cmd" in
 			apply_failed "$report"
 			exit "$status"
 		}
+		if [ -n "$upload_at" ]; then
+			{
+				printf 'job_id=%s\nuploaded_at=%s\n' "$upload_job" "$upload_at"
+				grep -E '^(expected_custom_firmware|payload_sha256)=' "$stage/sysupgrade.pending"
+			} > "$stage/sysupgrade.upload"
+		fi
 		set -- "$payload"
 		if [ "$keep" -eq 0 ]; then
 			set -- -n "$@"
@@ -374,12 +397,23 @@ if [ -f /tmp/mp716-firmware-installed.at ]; then
 	cp -f /tmp/mp716-firmware-installed.at '$root/etc/mp716-upgrade/installed.at'
 fi
 mv -f '$stage/sysupgrade.pending' '$root/etc/mp716-upgrade/sysupgrade.pending'
+if [ -f '$stage/sysupgrade.upload' ]; then
+	mv -f '$stage/sysupgrade.upload' '$root/etc/mp716-upgrade/sysupgrade.upload' || exit 1
+fi
+confirmed='$POLICY_DIR/uploaded.at'
+if [ -f "\$confirmed" ] && [ ! -L "\$confirmed" ] && [ "\$(wc -c < "\$confirmed")" -le 512 ]; then
+	cp -p "\$confirmed" '$root/etc/mp716-upgrade/uploaded.at' || exit 1
+fi
 if [ '$keep' -eq 1 ]; then
 	cd '$root' || exit 1
 	find . -type f > '$stage/config.files' || exit 1
 	tar -czf '$archive' -T '$stage/config.files' || exit 1
 else
-	tar -czf '$archive' -C '$root' ./etc/mp716-upgrade/sysupgrade.pending || exit 1
+	set -- ./etc/mp716-upgrade/sysupgrade.pending
+	for name in sysupgrade.upload uploaded.at; do
+		[ ! -f '$root/etc/mp716-upgrade/'"\$name" ] || set -- "\$@" "./etc/mp716-upgrade/\$name"
+	done
+	tar -czf '$archive' -C '$root' "\$@" || exit 1
 fi
 init_before=\$(readlink /proc/1/exe || true)
 step=sysupgrade

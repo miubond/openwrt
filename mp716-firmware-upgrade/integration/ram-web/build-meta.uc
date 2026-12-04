@@ -1,5 +1,5 @@
 'use strict';
-import { readfile, writefile, chmod, mkdir, stat } from 'fs';
+import { readfile, writefile, chmod, mkdir, stat, rename, unlink } from 'fs';
 
 function first_line(raw) {
 	let text = raw || '';
@@ -71,6 +71,50 @@ export function firmware_build_date() {
 		}
 	} catch (e) { }
 	return '';
+};
+
+const UPLOAD_PENDING = '/etc/mp716-upgrade/sysupgrade.upload';
+const UPLOAD_CONFIRMED = '/etc/mp716-upgrade/uploaded.at';
+
+function upload_fields(raw) {
+	let fields = {};
+	for (let line in split(raw || '', '\n')) {
+		let item = match(line, /^(state|expected_custom_firmware|payload_sha256|uploaded_at|job_id)=(.*)$/);
+		if (!item) continue;
+		if (fields[item[1]] != null) return {};
+		fields[item[1]] = item[2];
+	}
+	return fields;
+}
+
+export function upload_date_for_version(raw, version) {
+	let record = upload_fields(raw);
+	if (record.expected_custom_firmware != version || !match(record.payload_sha256 || '', /^[0-9a-f]{64}$/) ||
+		!match(record.job_id || '', /^[0-9a-f]{16}$/) || !match(record.uploaded_at || '', /^[1-9][0-9]{0,9}$/)) return '';
+	let t = gmtime(int(record.uploaded_at) + 8 * 3600);
+	if (!t) return '';
+	return sprintf('%04d-%02d-%02d %02d:%02d:%02d', t.year, t.mon, t.mday, t.hour, t.min, t.sec);
+};
+
+export function record_firmware_upload() {
+	let raw = readfile(UPLOAD_PENDING, 512);
+	let pending = upload_fields(raw);
+	let state = upload_fields(readfile('/etc/mp716-upgrade/state', 1024));
+	if (state.state == 'SUCCESS' && pending.payload_sha256 == state.payload_sha256 &&
+		pending.expected_custom_firmware == state.expected_custom_firmware && upload_date_for_version(raw, firmware_version()))
+		return rename(UPLOAD_PENDING, UPLOAD_CONFIRMED);
+	unlink(UPLOAD_PENDING);
+	if (state.state == 'SUCCESS') {
+		let confirmed = upload_fields(readfile(UPLOAD_CONFIRMED, 512));
+		if (confirmed.payload_sha256 != state.payload_sha256 ||
+			confirmed.expected_custom_firmware != state.expected_custom_firmware)
+			unlink(UPLOAD_CONFIRMED);
+	}
+	return false;
+};
+
+export function firmware_upload_date() {
+	return upload_date_for_version(readfile(UPLOAD_CONFIRMED, 512), firmware_version());
 };
 
 export function webui_version() {

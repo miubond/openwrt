@@ -60,7 +60,7 @@ TCP 周期上报本身承担心跳。每轮新建连接，发一行 JSON，读�
 
 ## 配置与持久化
 
-新建的 `/etc/config/mp716_cloud` 默认 `enabled=1`，`report_url` 为 `https://vpn.x.cloudlink.hk/api/v1/router/report`。保留配置升级沿用设备已保存的 UCI。已安装的旧机如仍为 `enabled=0` 或地址为空，按下列命令设置。
+新建的 `/etc/config/mp716_cloud` 默认 `enabled=1`，`report_url` 为 `https://vpn.x.cloudlink.hk/api/v1/router/report`，`factory_imei_fallback=1`（无蜂窝模组时用 Factory Device ID 作 IMEI）。共享密钥不写进镜像：在 `/etc/mp716-upgrade/router-report.secret` 放单行 `RouterReport.SharedSecret`（0600，列入 keep），`99-mp716-cloud-report` 或 `/usr/share/mp716/mp716-cloud-bootstrap.sh` 在 `main.secret` 为空时自动导入。部署实验室机可设环境变量 `ROUTER_REPORT_SECRET` 后执行 `deploy-admin.ps1`（见脚本内云配置段）。保留配置升级沿用设备已保存的 UCI。已安装的旧机如仍为 `enabled=0` 或地址为空，按下列命令设置。
 
 ### 设置上报地址
 

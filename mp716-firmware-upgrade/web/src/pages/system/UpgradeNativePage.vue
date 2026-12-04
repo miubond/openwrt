@@ -71,7 +71,11 @@ function pickFile() {
   fileInput.value?.click()
 }
 
-function explain(report: FirmwareVerificationReport | null, fallback: string) {
+function explain(report: FirmwareVerificationReport | null, error: unknown) {
+  const fallback = formatApiError(error, t)
+  if (!report && error instanceof ApiCallError && (error.messageKey || error.code !== 'VALIDATION')) {
+    return fallback
+  }
   return explainFirmwareVerifyFailure(report, fallback, t)
 }
 
@@ -142,7 +146,7 @@ async function runVerify() {
     toast.success(outcome.value)
   } catch (e) {
     verification.value = readVerificationReport(e instanceof ApiCallError ? e.details : null)
-    const msg = explain(verification.value, formatApiError(e, t))
+    const msg = explain(verification.value, e)
     // 有校验结果区时只在该区展示一次，避免 toast + 结果条 + 校验区三重复
     if (verification.value) {
       outcome.value = ''
@@ -177,7 +181,7 @@ async function runApply() {
     toast.error(result.message || t('upgrade.checkRejected'))
   } catch (e) {
     verification.value = readVerificationReport(e instanceof ApiCallError ? e.details : null)
-    const msg = explain(verification.value, formatApiError(e, t))
+    const msg = explain(verification.value, e)
     if (verification.value) {
       outcome.value = ''
     } else {

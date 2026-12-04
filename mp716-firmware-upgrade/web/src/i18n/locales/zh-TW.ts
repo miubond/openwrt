@@ -290,7 +290,7 @@ export default {
     busyRejected: '已有升級任務進行中，請稍後再試。',
     flashDisabled: '本機未開通刷寫，僅可校驗，無法寫入 Flash。',
     noSpace: '暫存空間不足，無法暫存韌體包。',
-    verifyFailedGeneric: '韌體校驗未通過。請使用與本機相符的 .mp716upd 正式簽章包後重試。',
+    verifyFailedGeneric: '韌體校驗未通過。請核對裝置型號和韌體版本後重試。',
     waitingResult: '正在等待裝置回傳結果，請不要關閉頁面。',
     checkRejected: '韌體整體校驗未通過，未執行升級。',
     resultCode: '校驗代碼',
