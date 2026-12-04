@@ -206,6 +206,13 @@ export function build_report(fields) {
 		vpn_status: int(fields.vpn_status || 0) ? 1 : 0,
 	};
 	if (id) body.DeviceID = id;
+	for (let name in ['device_model', 'firmware_version', 'agent_version']) {
+		let value = fields[name];
+		if (type(value) == 'string' && value != 'unknown' && match(value, /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/))
+			body[name] = value;
+	}
+	if (type(fields.client_max) == 'int' && fields.client_max >= 0 && fields.client_max <= 2007)
+		body.client_max = fields.client_max;
 	if (fields.command_ack != null) body.command_ack = fields.command_ack;
 	return body;
 };
@@ -287,4 +294,25 @@ export function vpn_url_allowed(url, server) {
 export function vpn_connected(client) {
 	return client?.up == true && client.latestHandshake > 0 &&
 		client.handshakeAgeSec >= 0 && client.handshakeAgeSec <= 180;
+};
+
+export const WG_ENC_PREFIX = 'WGENC1:';
+export const WG_ENC_OVERHEAD = 12 + 16;
+
+export function wg_download_require_encrypted(secret) {
+	return type(secret) == 'string' && length(trim(secret)) > 0;
+};
+
+export function wg_plaintext_conf(body) {
+	let text = trim(body || '');
+	if (!length(text) || index(text, WG_ENC_PREFIX) == 0)
+		return null;
+	return match(text, /^\[(I|i)nterface\]/) ? body : null;
+};
+
+export function wg_enc_payload_valid(body) {
+	if (type(body) != 'string' || index(body, WG_ENC_PREFIX) != 0)
+		return false;
+	let b64 = replace(trim(substr(body, length(WG_ENC_PREFIX))), /\s+/g, '');
+	return length(b64) >= 48 && !match(b64, /[^A-Za-z0-9+\/=]/);
 };

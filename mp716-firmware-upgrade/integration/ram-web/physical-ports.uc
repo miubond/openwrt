@@ -53,5 +53,25 @@ export function physical_ports(run, labels) {
 		let link=parse_switch_link(i,{code:code,output:trim(lines[i] || '')+'\n'});
 		push(ports,{id:'port'+i,label:verified?label:'P'+i,role:verified?(label=='WAN'?'wan':'lan'):'unknown',mappingVerified:verified,...link});
 	}
-	return ports;
+	return chassis_port_order(ports);
+};
+
+const CHASSIS_UI_ORDER = ['LAN4', 'LAN3', 'LAN2', 'LAN1', 'WAN'];
+
+export function chassis_port_order(ports) {
+	if (length(ports) != 5)
+		return ports;
+	let by_label = {};
+	for (let p in ports) {
+		if (!p.mappingVerified || type(p.label) != 'string')
+			return ports;
+		by_label[p.label] = p;
+	}
+	let ordered = [];
+	for (let label in CHASSIS_UI_ORDER) {
+		if (by_label[label] == null)
+			return ports;
+		push(ordered, by_label[label]);
+	}
+	return ordered;
 };

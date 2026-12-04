@@ -106,7 +106,8 @@ def stage(
                  "vpn-ppp-up.sh", "vpn-ppp-down.sh", "vpn-openvpn-up.sh", "vpn-openvpn-down.sh", "timefix.sh", "mp716-uplink.sh",
                  "firmware-job.uc", "firmware-verify-task.uc", "firmware-boot-confirm.uc", "upgrade-policy.uc",
                  "mp716-open-production-gate.sh",
-                 "cloud-report-lib.uc", "cloud-https.uc", "modem-imei.uc", "cloud-report.uc", "cloud-report-io.sh", "cloud-report-loop.sh", "cloud-factory-reset.sh"):
+                 "cloud-report-lib.uc", "cloud-https.uc", "cloud-wg-decrypt.sh", "modem-imei.uc",
+                 "cloud-report.uc", "cloud-report-io.sh", "cloud-report-loop.sh", "cloud-factory-reset.sh"):
         shutil.copyfile(Path(__file__).with_name(name), gateway.with_name(name))
         gateway.with_name(name).chmod(0o755 if name.endswith(".sh") else 0o644)
     hotplug_net = root / "etc/hotplug.d/net/40-mp716-uplink"
@@ -156,8 +157,8 @@ def stage(
     cloud_cfg.parent.mkdir(parents=True, exist_ok=True)
     cloud_cfg.write_text(
         "config main 'main'\n"
-        "\toption enabled '0'\n"
-        "\toption report_url ''\n"
+        "\toption enabled '1'\n"
+        "\toption report_url 'https://vpn.x.cloudlink.hk/api/v1/router/report'\n"
         "\toption allow_trusted_tcp '0'\n"
         "\toption wg_download_host ''\n"
         "\toption secret ''\n"

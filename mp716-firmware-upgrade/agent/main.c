@@ -260,6 +260,8 @@ int main(int argc, char **argv)
     char tcp_target[sizeof(host) + sizeof(port) + sizeof("tcp://:")];
     unsigned backoff = 1;
     int i, once = 0, exit_code = 0;
+    if (argc == 2 && !strcmp(argv[1], "--version"))
+        return puts(AGENT_VERSION) < 0 ? 1 : 0;
     if (argc == 4 && !strcmp(argv[1], "--store")) return agent_store(argv[2], argv[3]) ? 1 : 0;
 #ifdef __linux__
     if (argc >= 2 && !strcmp(argv[1], "--trigger")) {

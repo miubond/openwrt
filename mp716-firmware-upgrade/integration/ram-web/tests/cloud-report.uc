@@ -2,7 +2,8 @@
 import {
 	mac_ok, default_state, normalize_state, bind_cloud_identity, bind_device_identity, bind_command_endpoint, parse_response,
 	build_report, report_json, traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
-	filter_command, report_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected
+	filter_command, report_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected,
+	wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid, WG_ENC_PREFIX
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
 let passed = [];
@@ -101,6 +102,13 @@ assert(!('command_ack' in body) && build_report({ ...body, command_ack: 0 }).com
 	'ack_only_present_when_negotiated');
 let js = report_json(body);
 assert(index(js, '"IMEI":"490154203237518"') >= 0 || index(js, '"IMEI": "490154203237518"') >= 0, 'report_json');
+let reported = json(report_json({ ...body, device_model: 'MP716', firmware_version: '1.0.22',
+	agent_version: '1.0.0', client_max: 0 }));
+assert(reported.device_model == 'MP716' && reported.firmware_version == '1.0.22' &&
+	reported.agent_version == '1.0.0' && reported.client_max === 0, 'reports_optional_metadata_and_explicit_unlimited');
+let unavailable = build_report({ ...body, firmware_version: 'unknown', agent_version: '', client_max: 2008 });
+assert(!('firmware_version' in unavailable) && !('agent_version' in unavailable) &&
+	!('client_max' in unavailable), 'omits_invalid_or_unavailable_metadata');
 rejects(() => build_report({}), 'IMEI', 'build_requires_imei');
 
 let resp = parse_response('{"status":0,"nexttime":60}\n');
@@ -151,6 +159,12 @@ assert(!vpn_connected({up:true,latestHandshake:0,handshakeAgeSec:-1}), 'up_witho
 assert(vpn_connected({up:true,latestHandshake:100,handshakeAgeSec:180}), 'recent_handshake_is_online');
 assert(!vpn_connected({up:true,latestHandshake:100,handshakeAgeSec:181}), 'stale_handshake_is_offline');
 assert(!vpn_connected({up:false,latestHandshake:100,handshakeAgeSec:1}), 'down_with_handshake_is_offline');
+assert(wg_plaintext_conf('[Interface]\nPrivateKey = x\n[Peer]\nPublicKey = y\nEndpoint = 1.2.3.4:5\n'), 'plain_wg_conf');
+assert(!wg_plaintext_conf(WG_ENC_PREFIX + 'abcd'), 'encrypted_is_not_plain');
+assert(wg_download_require_encrypted('shared-secret'), 'secret_requires_encryption');
+assert(!wg_download_require_encrypted(''), 'empty_secret_allows_plain');
+assert(wg_enc_payload_valid(WG_ENC_PREFIX + 'YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU2Nzg5QUJDREVGR0g='), 'wgenc_shape_ok');
+assert(!wg_enc_payload_valid(WG_ENC_PREFIX + 'bad/chars'), 'wgenc_rejects_bad_b64');
 let small = traffic_after_delta(default_state(), { ...WIRED, bytes: 0 }, BOOT_A);
 for (let total in [256,512,768,1024]) small = traffic_after_delta(small, { ...WIRED, bytes: total }, BOOT_A);
 assert(small.amound_end == 1 && small.traffic_remainder == 0, 'fractional_kb_is_not_lost');
