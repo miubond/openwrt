@@ -188,7 +188,7 @@ export function parse_response(raw, accept_commands) {
 export function wifi_key_reporting(authenticated, vpn_only, url, preference) {
 	return authenticated && (!vpn_only ||
 		(preference == null ? url == 'https://vpn.x.cloudlink.hk/api/v1/router/report' : preference == '1'));
-}
+};
 
 export function build_report(fields) {
 	let id = report_device_id(fields?.DeviceID);
