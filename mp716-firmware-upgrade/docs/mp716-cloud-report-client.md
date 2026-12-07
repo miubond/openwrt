@@ -38,8 +38,9 @@ TCP 周期上报本身承担心跳。每轮新建连接，发一行 JSON，读�
 
 ## 协议与指令
 
-- 请求使用大写 `DeviceID`、`MAC` 和 `IMEI`。`DeviceID` 是 Factory 分区偏移 `0x04` 的出厂 MAC，格式为 12 位大写十六进制，不带冒号。`IMEI` 必填，为通过 Luhn 校验的 15 位模组 IMEI。`amound_start/amound_end` 沿用原拼写。完整上报的 Wi-Fi key 为 Base64。
+- 请求使用大写 `DeviceID`、`MAC` 和 `IMEI`。`DeviceID` 是 Factory 分区偏移 `0x04` 的出厂 MAC，格式为 12 位大写十六进制，不带冒号。`IMEI` 必填，为通过 Luhn 校验的 15 位模组 IMEI。`amound_start/amound_end` 沿用原拼写。HTTPS 完整上报的 Wi-Fi `key` 使用 Base64 编码。在 `vpn_only=1` 的设备上，默认云端 HTTPS 地址接收 Wi-Fi `key`，自定义 HTTPS 地址可通过 `mp716_cloud.main.report_wifi_key=1` 启用，显式设为 `0` 可关闭此项 VPN 模式上报。VPN 账号密码仍省略，VPN 指令范围保持不变。HTTP 和 TCP 的 `key` 保持为空或省略。
 - `device_model` 上报 `MP716`。`firmware_version` 读取当前固件标识，`agent_version` 来自运行的 Agent 二进制。`client_max` 读取启用的无线 AP 的 `max_num_sta`，未配置上限时上报 `0`，没有启用的 AP 时省略。未携带的版本字段保留服务端上次观测值。
+- HTTPS 心跳在 WireGuard 已握手时通过 `tunnel_runtime_address` 上报接口当前地址及前缀，例如 `10.66.66.6/32`。VPN 未连接时上报空字符串，接口地址暂不可读时省略该字段。
 - `status != 0` 时按回执 `nexttime` 重试，不执行 command，也不推进成功应答序号和流量基线。`nexttime=0` 表示立即重试。
 - 白名单为 ssid、key、hidden、amound_end、limitspeed、client_max、server、port、vpn_file、vpn_account、vpn_key、vpn_status。未知字段仅记录名称；已知字段类型错误则拒绝。缺失字段不变更。
 - HTTPS 和可信网络 TCP 的 WiFi、流量、限速、VPN 指令按组串行，与 Web 共用配置锁。完成一组保存一次，失败组保留在 `pending_command`，约 30 秒后重试。上报地址由本机配置，服务端 `server` 和 `port` 字段不会迁移上报地址或凭据。

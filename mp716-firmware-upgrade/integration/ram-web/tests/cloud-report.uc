@@ -2,7 +2,7 @@
 import {
 	mac_ok, default_state, normalize_state, bind_cloud_identity, bind_device_identity, bind_command_endpoint, parse_response,
 	build_report, report_json, traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
-	filter_command, report_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected,
+	filter_command, report_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid, WG_ENC_PREFIX
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
@@ -16,6 +16,14 @@ function rejects(fn, needle, name) {
 	try { fn(); } catch (e) { message = e.message || sprintf('%s', e); }
 	assert(message != null && (!needle || index(message, needle) >= 0), name + (message ? '' : ' (accepted)'));
 }
+
+const fleet_report_url = 'https://vpn.x.cloudlink.hk/api/v1/router/report';
+assert(wifi_key_reporting(true, true, fleet_report_url, null), 'fleet_https_reports_wifi_key_in_vpn_mode');
+assert(!wifi_key_reporting(true, true, fleet_report_url, '0'), 'preserves_explicit_vpn_mode_opt_out');
+assert(!wifi_key_reporting(true, true, 'https://fixture.invalid/api/v1/router/report', null), 'other_service_uses_existing_vpn_mode_default');
+assert(wifi_key_reporting(true, true, 'https://fixture.invalid/api/v1/router/report', '1'), 'explicitly_enabled_https_reporting');
+assert(!wifi_key_reporting(false, false, 'tcp://10.2.3.4:9527', '1'), 'plaintext_transport_never_reports_wifi_key');
+assert(wifi_key_reporting(true, false, 'https://fixture.invalid/api/v1/router/report', null), 'https_full_report_retains_wifi_key');
 
 assert(mac_ok('00:1c:a3:36:3c:f8') && !mac_ok('001ca3363cf8') && !mac_ok(''), 'mac_ok');
 assert(report_device_id('001ca3363cf6') == '001CA3363CF6', 'valid_factory_mac');
@@ -100,6 +108,11 @@ let body = build_report({
 assert(body.IMEI == '490154203237518' && body.amound_end == 2 && body.hidden == 0, 'build_report');
 assert(!('command_ack' in body) && build_report({ ...body, command_ack: 0 }).command_ack == 0,
 	'ack_only_present_when_negotiated');
+assert(!('tunnel_runtime_address' in body), 'legacy_report_has_no_tunnel_address');
+assert(build_report({ ...body, vpn_status: 1, tunnel_runtime_address: '10.66.66.6/32' }).tunnel_runtime_address == '10.66.66.6/32',
+	'connected_report_preserves_runtime_prefix');
+assert(build_report({ ...body, tunnel_runtime_address: '' }).tunnel_runtime_address === '', 'disconnected_report_clears_runtime_prefix');
+assert(!('tunnel_runtime_address' in build_report({ ...body, tunnel_runtime_address: 'unknown' })), 'invalid_runtime_prefix_is_omitted');
 let js = report_json(body);
 assert(index(js, '"IMEI":"490154203237518"') >= 0 || index(js, '"IMEI": "490154203237518"') >= 0, 'report_json');
 let reported = json(report_json({ ...body, device_model: 'MP716', firmware_version: '1.0.22',

@@ -185,6 +185,11 @@ export function parse_response(raw, accept_commands) {
 	return { status, nexttime, command: command_obj, command_id };
 };
 
+export function wifi_key_reporting(authenticated, vpn_only, url, preference) {
+	return authenticated && (!vpn_only ||
+		(preference == null ? url == 'https://vpn.x.cloudlink.hk/api/v1/router/report' : preference == '1'));
+}
+
 export function build_report(fields) {
 	let id = report_device_id(fields?.DeviceID);
 	let imei = report_imei(fields?.IMEI, fields?.allow_factory_id === true ? id : null);
@@ -213,6 +218,9 @@ export function build_report(fields) {
 	}
 	if (type(fields.client_max) == 'int' && fields.client_max >= 0 && fields.client_max <= 2007)
 		body.client_max = fields.client_max;
+	let tunnel = fields.tunnel_runtime_address;
+	if (type(tunnel) == 'string' && (tunnel == '' || match(tunnel, /^[0-9a-fA-F:.]{1,45}\/[0-9]{1,3}$/)))
+		body.tunnel_runtime_address = tunnel;
 	if (fields.command_ack != null) body.command_ack = fields.command_ack;
 	return body;
 };
