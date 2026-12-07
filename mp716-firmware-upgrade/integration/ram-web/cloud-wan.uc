@@ -73,38 +73,66 @@ function mark_local_routes(ip, path, addresses, prune) {
 	}
 }
 
+function add_targets(targets, addresses) {
+	for (let address in addresses) {
+		let list = targets[sprintf('%d', address_family(address))];
+		if (list && length(list) < 16 && index(list, address) < 0) push(list, address);
+	}
+}
+
+function resolve_hosts(targets, hosts) {
+	let unresolved = [];
+	for (let host in hosts) {
+		let result = address_family(host) ? host : command('/usr/bin/resolveip -t 4 ' + host + ' 2>/dev/null').output;
+		let addresses = filter(split(trim(result || ''), /[ \t\r\n]+/), address_family);
+		if (!length(addresses)) push(unresolved, host);
+		add_targets(targets, addresses);
+	}
+	return unresolved;
+}
+
+function prime_resolvers(paths, dns) {
+	let targets = { '4': [], '6': [] };
+	add_targets(targets, dns);
+	for (let family in ['4', '6'])
+		if (paths[family] && length(targets[family]))
+			mark_local_routes('ip -' + family, paths[family], targets[family], false);
+}
+
 export function refresh_cloud_wan_routes(device, device6, client, hosts) {
 	let active = client?.enabled == true && client.routeMode == 'global';
 	let paths = {
 		'4': active ? wan_default(4, device) : null,
 		'6': active ? wan_default(6, device6 || device) : null,
 	};
-	let dns = [];
+	let targets = { '4': [], '6': [] };
 	if (paths['4'] || paths['6']) {
 		let result = command('/usr/bin/wg show ' + WG_CLIENT_IF + ' latest-handshakes 2>/dev/null');
 		let row = match(result.output || '', /\t([0-9]+)[ \t]*(\n|$)/);
 		let last = int(row?.[1] || 0);
-		dns = recovery_resolvers(readfile('/tmp/resolv.conf.d/resolv.conf.auto', 4096),
-			last > 0 && last <= time() && time() - last <= 180);
-	}
-	let targets = { '4': [], '6': [] };
-	for (let address in dns) push(targets[sprintf('%d', address_family(address))], address);
-	// Make DNS reachable before resolving the authenticated cloud endpoints.
-	for (let family in ['4', '6'])
-		if (paths[family] && length(targets[family]))
-			mark_local_routes('ip -' + family, paths[family], targets[family], false);
-	if (paths['4'] || paths['6']) {
+		let tunnel_ready = last > 0 && last <= time() && time() - last <= 180;
+		let resolv = readfile('/tmp/resolv.conf.d/resolv.conf.auto', 4096);
+		let dns = recovery_resolvers(resolv, tunnel_ready);
 		let visited = [];
 		for (let host in hosts) {
 			if ((!address_family(host || '') && !match(host || '', /^[A-Za-z0-9][A-Za-z0-9.-]*$/)) ||
 				index(visited, host) >= 0) continue;
 			push(visited, host);
-			let resolved = address_family(host) ? host : command('/usr/bin/resolveip -t 4 ' + host + ' 2>/dev/null').output;
-			for (let address in split(trim(resolved || ''), /[ \t\r\n]+/)) {
-				let list = targets[sprintf('%d', address_family(address))];
-				if (list && length(list) < 16 && index(list, address) < 0) push(list, address);
+		}
+		prime_resolvers(paths, dns);
+		let unresolved = resolve_hosts(targets, visited);
+		// A recent handshake shows the peer is reachable, but the resolver may
+		// still be unable to reply through the tunnel.
+		if (tunnel_ready && length(unresolved)) {
+			let recovery = recovery_resolvers(resolv, false);
+			let extra = filter(recovery, (address) => paths[sprintf('%d', address_family(address))] && index(dns, address) < 0);
+			if (length(extra)) {
+				prime_resolvers(paths, extra);
+				resolve_hosts(targets, unresolved);
+				dns = recovery;
 			}
 		}
+		add_targets(targets, dns);
 	}
 	for (let family in ['4', '6']) mark_local_routes('ip -' + family, paths[family], targets[family], true);
 };
