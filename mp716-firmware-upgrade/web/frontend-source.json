@@ -13,7 +13,7 @@
     "public/favicon.svg": "61bc9a161de58248288e6905425d7180f0624c2865007b97d763fdac12043a66",
     "scripts/package-native-web.py": "740074474e3a7b9339f7e8f65e3edf03e52e22e10ad8a5d602c098fdeadcc003",
     "src/App.vue": "0c6d72a8aaea2c6d12d883cc2d96900e0d56bfeec0d56525c86813625aaeec4a",
-    "src/api/adapters/device-adapter.ts": "b0373f0fb16f4a9580d20ee8d10f5e9078ac606d4b4eb6a506cca93f0d06f3da",
+    "src/api/adapters/device-adapter.ts": "0e54f30af2f7301ff0c4a43a7fa1153eb9bc3ad97bba47529a0dbf6289ef061a",
     "src/api/adapters/factory-cgi-adapter.ts": "39df48362480d7c1bb2faa8b5df701e9cecbd77fdae381b5527e8f6045202d71",
     "src/api/adapters/mock-adapter.prod-stub.ts": "ad389b9e33b01828af32e4759329b83c8ffa8eb01bbdba5d65653212819d8353",
     "src/api/adapters/mock-adapter.ts": "6a902cf10629f5b573fc717a46b03937c0cf58613073fd16080488e69fd576ae",
@@ -30,7 +30,7 @@
     "src/api/factory-endpoints.ts": "1aa695501f61b9e7d36b3b9f80e1b22ce7bcbf562344a11ceb728ec004287f22",
     "src/api/factory-hyid.ts": "282bf66b3ac73dc33f1d75012dcb36a244f89b9c79955e914d4051435dd75ba9",
     "src/api/factory/md5.ts": "2af3d0f590f97ce847468de9eaf1b6c9d9035254c75d2e9b96bd87e06390f234",
-    "src/api/firmware-verification.spec.ts": "e39dcc34138e17f43873f96a91dc23334b2d73d2e2d242816e79846c81d3aca7",
+    "src/api/firmware-verification.spec.ts": "c4f8e828baa2d994e86ce554ad3733a0bfe75aed50b4cecc2e4198e1c649f9b4",
     "src/api/firmware-verification.ts": "55f7c6a45fce8889201820dd018ca1bdb68b31efc258af2318625076537ca874",
     "src/api/http.ts": "67407cead9008325c8cc9f200d5a80ba714ff3df156dd02188d15e98e90b7ad4",
     "src/api/index.native.ts": "9e68dba0348219d2997e92004850c0481a8ea8d85e6baaf385a748a6fd4e2db0",
@@ -42,7 +42,7 @@
     "src/api/router-api.ts": "6b8785157a2f3e7081aa42280ecfb8f19fdf4df218580cd7a83de061a3be36b2",
     "src/api/session.spec.ts": "be644bad81b1efdd9a5fbf131b1adea414af0590980a66e44593f368c1be599a",
     "src/api/session.ts": "514b5c2223c105c87b1eba344496f8ec6cc1f47bc33f4c8050a9ade040e055e8",
-    "src/api/types.ts": "bef51b55b06f52f75a260390ceb7f46a6c6e5b310124ed68da81f3e91c84141c",
+    "src/api/types.ts": "f6fef08e60c9a4253832c6b50d510e8e8d59a4458338a1d22655c33d75f8a6e8",
     "src/api/unauthorized-redirect.spec.ts": "852cf536e17c13fb0e9e8426e7a1cb61afac8b39783326df868cc007209e499c",
     "src/api/validate.spec.ts": "ca06121d17b8b63259925bf4c34d17e80fa90fc67e98e7efbde941ff504234dc",
     "src/api/view-map.ts": "cefd9e4e4fa857a8351a7d820bc45a60e1ce41e6c07c8e84d7a1a47456bd2d8c",
@@ -186,8 +186,8 @@
     "vite.config.ts": "393a4ce70b0bd62c13969ee39c50fac67bec1ab93c103832cb81c574c84182f9"
   },
   "generated": true,
-  "source_commit": "869dde3e1f7d2f9ba99129fd485ce2390882a7d3",
+  "source_commit": "9c681dee3a2d062069257702b0d46332af48201f",
   "source_dirty": false,
   "source_project": "openwrt_system",
-  "source_tree_sha256": "0ec09d95787112adaca557be9862a4de146b4e86ff8876ac9e3f6b9e461de91b"
+  "source_tree_sha256": "057da8d63cca90ad23c68274fd2e4460f5d9d518f3f38c0e779939d469818ae6"
 }

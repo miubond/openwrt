@@ -843,6 +843,9 @@ export interface FirmwareV2UploadResult {
 
 export interface FirmwareV2Status {
   state: string
+  verification?: FirmwareVerificationReport | null
+  verificationError?: string | null
+  capacity?: unknown
   taskId?: string
   message?: string
   ts?: number
