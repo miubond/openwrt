@@ -19,7 +19,7 @@ import {
 import {
 	mac_ok, default_state, normalize_state, bind_device_identity, bind_command_endpoint, parse_response, report_json,
 	traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
-	filter_command, report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
+	filter_command, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	WG_ENC_PREFIX, WG_ENC_OVERHEAD, wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
@@ -92,7 +92,7 @@ function save_state(state) {
 };
 
 function cloud_cfg(c) {
-	let endpoint = report_endpoint(trim(c.get('mp716_cloud', 'main', 'report_url') || ''),
+	let endpoint = configured_report_endpoint(trim(c.get('mp716_cloud', 'main', 'report_url') || ''),
 		c.get('mp716_cloud', 'main', 'allow_trusted_tcp') == '1');
 	let imei = report_imei(c.get('mp716_cloud', 'main', 'imei'));
 	let authenticated = endpoint?.authenticated == true;
@@ -754,7 +754,8 @@ function cmd_wan_ready() {
 
 function cmd_endpoint() {
 	let cfg = cloud_cfg(cursor());
-	if (!cfg.enabled) return 1;
+	if (!cfg.report_url) return 2;
+	if (!cfg.enabled) return cfg.authenticated && !stat('/usr/share/mp716/strict-uclient-tls') ? 3 : 1;
 	if (cfg.transport == 'tcp')
 		print(sprintf('SERVER=%s\nPORT=%d\n', cfg.server, cfg.port));
 	else
@@ -883,7 +884,7 @@ function cmd_exchange() {
 function migrate_report_endpoint(target_url, command_id, cfg, state, bus) {
 	if (!cfg.authenticated || type(command_id) != 'int' || command_id <= 0) return false;
 	let c = cursor();
-	if (trim(c.get('mp716_cloud', 'main', 'report_url') || '') != cfg.report_url) return false;
+	if (cloud_cfg(c).report_url != cfg.report_url) return false;
 	let target = migration_endpoint(cfg.report_url, target_url, c.get('mp716_cloud', 'main', 'report_migration_url'));
 	if (!target) return false;
 	if (target.url == cfg.report_url) return true;

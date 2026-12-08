@@ -2,7 +2,7 @@
 import {
 	mac_ok, default_state, normalize_state, bind_cloud_identity, bind_device_identity, bind_command_endpoint, parse_response,
 	build_report, report_json, traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
-	filter_command, report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
+	filter_command, report_endpoint, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid, WG_ENC_PREFIX
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
@@ -20,6 +20,10 @@ function rejects(fn, needle, name) {
 const fleet_report_url = 'https://vpn.x.cloudlink.hk/api/v1/router/report';
 const same_host_port = 'https://vpn.x.cloudlink.hk:8443/api/v1/router/report';
 const other_report_url = 'https://backup.example.test:8443/api/v1/router/report';
+assert(configured_report_endpoint('tcp://vpn.x.cloudlink.hk:9527', false)?.url == fleet_report_url, 'legacy_fleet_config_uses_https');
+assert(configured_report_endpoint(other_report_url, false)?.url == other_report_url, 'custom_https_config_preserved');
+assert(!configured_report_endpoint('tcp://backup.example.test:9527', true), 'unrecognized_tcp_hostname_rejected');
+assert(configured_report_endpoint('tcp://10.0.0.2:9527', true)?.transport == 'tcp', 'private_trusted_tcp_preserved');
 assert(migration_endpoint(fleet_report_url, same_host_port, null)?.port == 8443, 'endpoint_migration_same_tls_host');
 assert(!migration_endpoint(fleet_report_url, other_report_url, null), 'endpoint_migration_rejects_unapproved_origin');
 assert(migration_endpoint(fleet_report_url, other_report_url, [other_report_url])?.port == 8443, 'endpoint_migration_accepts_local_allowlist');

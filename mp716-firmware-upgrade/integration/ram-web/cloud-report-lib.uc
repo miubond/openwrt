@@ -50,6 +50,13 @@ export function report_endpoint(url, allow_trusted_tcp) {
 	return { url, server, port, authenticated, transport: parts[1] };
 };
 
+// Resolve only the retired fleet endpoint saved by older firmware.
+export function configured_report_endpoint(url, allow_trusted_tcp) {
+	if (url == 'tcp://vpn.x.cloudlink.hk:9527')
+		url = 'https://vpn.x.cloudlink.hk/api/v1/router/report';
+	return report_endpoint(url, allow_trusted_tcp);
+};
+
 export function migration_endpoint(current, target, approved) {
 	let source = report_endpoint(current, false);
 	let destination = report_endpoint(target, false);
