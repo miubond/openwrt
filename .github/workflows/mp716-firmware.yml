@@ -160,6 +160,8 @@ jobs:
         id: images
         env:
           MP716_REQUIRE_UCODE_COMPILE: '1'
+          MP716_FACTORY_ROOT_PASSWORD_HASH: ${{ (inputs.production || inputs.offline_signing) && secrets.MP716_FACTORY_ROOT_PASSWORD_HASH || '' }}
+          MP716_FACTORY_WEB_PASSWORD_HASH: ${{ (inputs.production || inputs.offline_signing) && secrets.MP716_FACTORY_WEB_PASSWORD_HASH || '' }}
           MP716_EXPORT_IMAGEBUILDER: ${{ (inputs.export_imagebuilder && '1') || '0' }}
           CCACHE_COMPILERCHECK: content
           CCACHE_MAXSIZE: 512Mi

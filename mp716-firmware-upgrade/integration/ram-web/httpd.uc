@@ -5,7 +5,7 @@ import { connect } from 'ubus';
 import { popen, stdin, writefile, unlink, chmod, stat, readfile, mkdir } from 'fs';
 import { cursor } from 'uci';
 import { acquire, release } from '/usr/share/mp716/admin-state.uc';
-import { root_password_unset, setup_lan_client, setup_password_valid } from '/usr/share/mp716/auth-bootstrap.uc';
+import { root_password_unset, setup_lan_client, setup_password_valid, web_login_account } from '/usr/share/mp716/auth-bootstrap.uc';
 import { firmware_version, firmware_upload_date } from '/usr/share/mp716/build-meta.uc';
 import { FIRMWARE_MAX_BYTES, stream_firmware_upload, job_status_payload, reverify_job_image, job_get, job_mark_phase, firmware_capacity_check, job_clear_apply_result, with_job_lock, job_can_apply, firmware_boot_result } from '/usr/share/mp716/firmware-job.uc';
 import { firmware_verifier_present, firmware_flash_allowed, firmware_policy_payload, flash_gate_confirmed, upgrade_policy } from '/usr/share/mp716/upgrade-policy.uc';
@@ -70,7 +70,7 @@ function fail(status, code, message, details) {
 }
 
 function setup_visible(ubus) {
-	return ubus && root_password_unset(readfile('/etc/shadow')) &&
+	return ubus && web_login_account(cursor()) == 'root' && root_password_unset(readfile('/etc/shadow')) &&
 		setup_lan_client(ubus.call('network.interface.lan', 'status', {}),
 			getenv('SERVER_ADDR'), getenv('REMOTE_ADDR'));
 }
@@ -123,7 +123,7 @@ function login(ubus) {
 		return;
 	let session = ubus.call('session', 'login', {
 		scope: 'access',
-		username: 'root',
+		username: web_login_account(cursor()),
 		password: password,
 		timeout: 600,
 	});

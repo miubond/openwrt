@@ -4,6 +4,7 @@ import { connect } from 'ubus';
 import { readfile, writefile, mkdir, chmod, rename, unlink, rmdir, stat, popen } from 'fs';
 import { validate_openvpn } from '/usr/share/mp716/vpn-config.uc';
 import { prune_retired_vpn, saved_openvpn_enabled } from '/usr/share/mp716/vpn-retired.uc';
+import { save_web_password_hash, web_login_account, web_password_hash_valid } from '/usr/share/mp716/auth-bootstrap.uc';
 import { command, store, load, acquire, release, expire, pending, blocking_pending, dismiss_failed_pending, begin, applied, rollback, uptime, ensure_dirs } from '/usr/share/mp716/admin-state.uc';
 
 const ADMIN_RUNTIME = '/tmp/mp716-admin';
@@ -187,6 +188,12 @@ function backup() {
 	let shadow=readfile('/etc/shadow');
 	if(total+length(shadow || '')>1048576)die('配置备份超过 1 MiB 限制');
 	let document={format:'MP716-CONFIG',version:1,product:'MP716',files:files,absentConfigs:absent,vpnFiles:vpnFiles,rootShadow:shadow?b64enc(shadow):null};
+	let c = cursor();
+	if (web_login_account(c) == 'admin') {
+		let hash = c.get('rpcd', 'mp716_web', 'password');
+		if (!web_password_hash_valid(hash)) die('Web 管理员凭据无效');
+		document.webPasswordHash = hash;
+	}
 	return sprintf('%J',document);
 };
 function validate_shadow(value) {
@@ -243,6 +250,10 @@ function restore(c,owner,doc) {
 		shadow=b64dec(doc.rootShadow);if(type(shadow)!='string'||b64enc(shadow)!=doc.rootShadow)die('账号备份无效');
 		validate_shadow(shadow);total+=length(shadow);push(extras,'/etc/shadow');
 	}
+	if (doc.webPasswordHash != null) {
+		if (!web_password_hash_valid(doc.webPasswordHash)) die('Web 管理员凭据备份无效');
+		push(extras, '/etc/config/rpcd');
+	}
 	if(total>1048576 || !length(packages))die('配置备份大小无效');
 	let nonce=replace(trim(readfile('/proc/sys/kernel/random/uuid') || ''),/-/g,'');
 	if(!match(nonce,/^[a-f0-9]{32}$/))die('无法准备配置恢复');
@@ -290,6 +301,7 @@ function restore(c,owner,doc) {
 			chmod('/etc/shadow.mp716-new',0600);
 			if(!rename('/etc/shadow.mp716-new','/etc/shadow'))die('无法恢复管理员凭据');
 		}
+		if (doc.webPasswordHash != null) save_web_password_hash(c, doc.webPasswordHash);
 	},extras);
 	}catch(e){clean_restore(dir);die(e);}
 	clean_restore(dir);return result;
@@ -424,9 +436,21 @@ export function route_system(bus,method,path,body,owner) {
 		}
 		if(path=='system/password') {
 			validate_password_change(body);
-			let auth=bus.call('session','login',{username:'root',password:body.oldPassword,timeout:1});
+			let username = web_login_account(c);
+			let auth=bus.call('session','login',{username,password:body.oldPassword,timeout:1});
 			if(!auth?.ubus_rpc_session)die('原密码不正确');
 			bus.call('session','destroy',{ubus_rpc_session:auth.ubus_rpc_session});
+			if (username == 'admin') {
+				let hash_file = ADMIN_RUNTIME + '/web-password.sha512';
+				let hasher = popen('/bin/busybox cryptpw -m sha512 -P 0 > ' + hash_file + ' 2>/dev/null', 'w');
+				if (!hasher) die('无法启动 Web 管理员密码修改');
+				try {
+					hasher.write(body.newPassword + '\n');
+					if (hasher.close() != 0) die('无法生成 Web 管理员密码哈希');
+					save_web_password_hash(c, trim(readfile(hash_file, 257) || ''));
+				} finally { unlink(hash_file); }
+				return {data:null};
+			}
 			let process=popen('/bin/busybox passwd root >/dev/null 2>&1','w');if(!process)die('无法启动密码修改');
 			process.write(body.newPassword+'\n'+body.newPassword+'\n');if(process.close()!=0)die('无法修改密码');
 			return {data:null};

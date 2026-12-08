@@ -50,6 +50,19 @@ export function report_endpoint(url, allow_trusted_tcp) {
 	return { url, server, port, authenticated, transport: parts[1] };
 };
 
+export function migration_endpoint(current, target, approved) {
+	let source = report_endpoint(current, false);
+	let destination = report_endpoint(target, false);
+	if (!source?.authenticated || !destination?.authenticated) return null;
+	if (source.server == destination.server) return destination;
+	for (let url in (type(approved) == 'array' ? approved : [approved])) {
+		let entry = report_endpoint(url, false);
+		if (entry?.authenticated && entry.server == destination.server && entry.port == destination.port)
+			return destination;
+	}
+	return null;
+};
+
 export function default_state() {
 	return {
 		amound_end: 0,
@@ -65,6 +78,7 @@ export function default_state() {
 		pending_command: {},
 		command_ack: 0,
 		command_ack_endpoint: '',
+		endpoint_failed: 0,
 		vpn_status: 0,
 		vpn_account: '',
 		vpn_key: '',
@@ -97,6 +111,8 @@ export function normalize_state(doc) {
 	base.serial_num = int(base.serial_num || 0);
 	if (type(base.pending_command) != 'object') base.pending_command = {};
 	if (type(base.command_ack) != 'int' || base.command_ack < 0) base.command_ack = 0;
+	if (type(base.endpoint_failed) != 'int' || base.endpoint_failed != base.command_ack)
+		base.endpoint_failed = 0;
 	if (type(base.command_ack_endpoint) != 'string' || length(base.command_ack_endpoint) > 512)
 		base.command_ack_endpoint = '';
 	if (type(base.vpn_account) != 'string') base.vpn_account = '';
@@ -150,6 +166,7 @@ export function bind_command_endpoint(state, endpoint) {
 	if (state.command_ack_endpoint == endpoint) return false;
 	state.pending_command = {};
 	state.command_ack = 0;
+	state.endpoint_failed = 0;
 	state.command_ack_endpoint = endpoint;
 	return true;
 };
@@ -222,6 +239,9 @@ export function build_report(fields) {
 	if (type(tunnel) == 'string' && (tunnel == '' || match(tunnel, /^[0-9a-fA-F:.]{1,45}\/[0-9]{1,3}$/)))
 		body.tunnel_runtime_address = tunnel;
 	if (fields.command_ack != null) body.command_ack = fields.command_ack;
+	if (fields.endpoint_failed > 0 && fields.endpoint_failed == fields.command_ack)
+		body.endpoint_failed = fields.endpoint_failed;
+	if (report_endpoint(fields.report_url, false)?.authenticated) body.report_url = fields.report_url;
 	return body;
 };
 
@@ -267,7 +287,7 @@ export function boot_reset_serial(state) {
 };
 
 const COMMAND_FIELDS = ['ssid','key','hidden','amound_end','limitspeed','client_max',
-	'server','port','vpn_file','vpn_account','vpn_key','vpn_status'];
+	'server','port','report_url','vpn_file','vpn_account','vpn_key','vpn_status'];
 
 export function filter_command(command_obj, unknown) {
 	if (type(command_obj) != 'object') die('command 无效');
@@ -275,7 +295,9 @@ export function filter_command(command_obj, unknown) {
 	for (let k in keys(command_obj)) {
 		if (index(COMMAND_FIELDS, k) < 0) { if (unknown) unknown(k); continue; }
 		let v = command_obj[k];
-		if (index(['ssid','key','server','vpn_file','vpn_account','vpn_key'], k) >= 0) {
+		if (k == 'report_url') {
+			if (!report_endpoint(v, false)?.authenticated) die('report_url 无效');
+		} else if (index(['ssid','key','server','vpn_file','vpn_account','vpn_key'], k) >= 0) {
 			if (type(v) != 'string' || length(v) > (k == 'vpn_file' ? 2048 : 256) || index(v, '\x00') >= 0)
 				die('command 字符串无效: ' + k);
 		} else if (type(v) != 'int' || v < 0 || v > 9007199254740991) die('command 数值无效: ' + k);

@@ -2,7 +2,7 @@
 import {
 	mac_ok, default_state, normalize_state, bind_cloud_identity, bind_device_identity, bind_command_endpoint, parse_response,
 	build_report, report_json, traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
-	filter_command, report_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
+	filter_command, report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid, WG_ENC_PREFIX
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
@@ -18,6 +18,17 @@ function rejects(fn, needle, name) {
 }
 
 const fleet_report_url = 'https://vpn.x.cloudlink.hk/api/v1/router/report';
+const same_host_port = 'https://vpn.x.cloudlink.hk:8443/api/v1/router/report';
+const other_report_url = 'https://backup.example.test:8443/api/v1/router/report';
+assert(migration_endpoint(fleet_report_url, same_host_port, null)?.port == 8443, 'endpoint_migration_same_tls_host');
+assert(!migration_endpoint(fleet_report_url, other_report_url, null), 'endpoint_migration_rejects_unapproved_origin');
+assert(migration_endpoint(fleet_report_url, other_report_url, [other_report_url])?.port == 8443, 'endpoint_migration_accepts_local_allowlist');
+assert(!migration_endpoint(fleet_report_url, 'http://backup.example.test/api/v1/router/telemetry', [other_report_url]), 'endpoint_migration_rejects_plaintext');
+assert(!migration_endpoint(fleet_report_url, 'https://backup.example.test/api/v1/router/report', [other_report_url]), 'endpoint_migration_checks_port');
+assert(filter_command({ report_url: same_host_port }).report_url == same_host_port, 'report_url_command_is_validated');
+rejects(() => filter_command({ report_url: 'https://vpn.x.cloudlink.hk/redirect' }), 'report_url', 'endpoint_migration_requires_report_path');
+assert(build_report({ DeviceID: '001CA3363CF6', IMEI: '490154203237518', report_url: fleet_report_url }).report_url == fleet_report_url,
+	'heartbeat_advertises_active_https_endpoint');
 assert(wifi_key_reporting(true, true, fleet_report_url, null), 'fleet_https_reports_wifi_key_in_vpn_mode');
 assert(!wifi_key_reporting(true, true, fleet_report_url, '0'), 'preserves_explicit_vpn_mode_opt_out');
 assert(!wifi_key_reporting(true, true, 'https://fixture.invalid/api/v1/router/report', null), 'other_service_uses_existing_vpn_mode_default');
