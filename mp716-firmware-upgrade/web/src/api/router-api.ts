@@ -62,7 +62,7 @@ import type {
 
 /** 全站唯一设备能力接口；页面禁止直接 fetch ubus */
 export interface RouterAPI {
-  getPreLoginConfig(): Promise<ApiResponse<PreLoginConfig>>
+  getPreLoginConfig(includeUpgradeServices?: boolean): Promise<ApiResponse<PreLoginConfig>>
   login(params: LoginParams): Promise<ApiResponse<LoginResult>>
   logout(): Promise<ApiResponse<null>>
   getQuickSetting(): Promise<ApiResponse<QuickSettingState>>

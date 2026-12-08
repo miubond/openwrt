@@ -421,6 +421,7 @@ class SysupgradeAdapterTests(unittest.TestCase):
                 self.assertEqual(set(filtered.getnames()), {
                     "etc/config/firewall", "etc/config/network", "etc/config/wireless",
                     "etc/mp716-vpn/client.ovpn", "etc/shadow", "etc/mp716-upgrade/sysupgrade.pending",
+                    "etc/mp716-upgrade/wireless-restored",
                 })
                 self.assertEqual(filtered.extractfile("etc/mp716-upgrade/sysupgrade.pending").read(), pending.read_bytes())
 

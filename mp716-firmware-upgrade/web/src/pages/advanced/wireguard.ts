@@ -100,17 +100,92 @@ export function runtimeBadge(kind: WgRuntimeKind): { status: WgBadgeStatus; labe
     case 'missing':
       return { status: 'down', labelKey: 'wg.stateMissing' }
     case 'iface-error':
-      return { status: 'down', labelKey: 'wg.stateError' }
+      return { status: 'down', labelKey: 'wg.connDisconnected' }
     case 'iface-down':
-      return { status: 'down', labelKey: 'wg.stateIfaceDown' }
+      // 产品只读页：已启用但未连上，统一显示「未连接」
+      return { status: 'down', labelKey: 'wg.connDisconnected' }
     case 'handshaking':
-      return { status: 'warn', labelKey: 'wg.stateWaiting' }
+      return { status: 'warn', labelKey: 'wg.connReconnecting' }
     case 'handshake-recent':
-      return { status: 'up', labelKey: 'wg.stateHandshakeRecent' }
+      return { status: 'up', labelKey: 'wg.connConnected' }
     case 'handshake-stale':
-      return { status: 'warn', labelKey: 'wg.stateHandshakeStale' }
+      return { status: 'warn', labelKey: 'wg.connReconnecting' }
     case 'probe-fail':
-      return { status: 'down', labelKey: 'wg.stateProbeFail' }
+      return { status: 'down', labelKey: 'wg.connDisconnected' }
+  }
+}
+
+/**
+ * 硬件产品页：仅「启用状态 + 启用后连接状态」。
+ * 启用但未握手成功时统一视为自动重连中（断线由设备侧重连，Web 不可控）。
+ */
+export type WgConnectionKind = 'idle' | 'connected' | 'reconnecting' | 'disconnected' | 'unavailable'
+
+export function connectionKind(kind: WgRuntimeKind): WgConnectionKind {
+  switch (kind) {
+    case 'disabled':
+      return 'idle'
+    case 'handshake-recent':
+      return 'connected'
+    case 'handshaking':
+    case 'handshake-stale':
+      return 'reconnecting'
+    case 'iface-down':
+    case 'iface-error':
+    case 'probe-fail':
+      return 'disconnected'
+    case 'missing':
+      return 'unavailable'
+  }
+}
+
+/**
+ * 智能加速产品状态。只有近期握手才是已连接；接口 up 本身不算连上。
+ * 未启用优先于地址、流量等已保存或残留的运行字段。
+ */
+export type WgProductState =
+  | 'disabled'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'config-error'
+  | 'conn-error'
+  | 'unknown'
+
+export function productState(
+  status: WireGuardStatus | null | undefined,
+  client: WireGuardClientStatus | null | undefined,
+): WgProductState {
+  if (!status || !client) return 'unknown'
+  if (status.available === false) return 'config-error'
+  if (!client.enabled) return 'disabled'
+  if (client.error || client.ifaceState === 'error') return 'config-error'
+  if (!client.up || client.ifaceState === 'down' || client.ifaceState === 'disabled') return 'conn-error'
+  if (client.probe?.state === 'fail') return 'conn-error'
+
+  const hs = client.handshakeState
+  const age = client.handshakeAgeSec
+  const ageKnown = typeof age === 'number' && Number.isFinite(age)
+  const recentByAge = ageKnown && age >= 0 && age <= WG_HANDSHAKE_STALE_SEC
+  const recent = hs === 'recent' ? !ageKnown || recentByAge : hs !== 'stale' && hs !== 'none' && recentByAge
+  if (recent) return 'connected'
+  if (hs === 'stale' || (ageKnown && age > WG_HANDSHAKE_STALE_SEC)) return 'reconnecting'
+  if (hs === 'none' || (ageKnown && age < 0)) return 'connecting'
+  return 'unknown'
+}
+
+export function connectionBadge(kind: WgRuntimeKind): { status: WgBadgeStatus; labelKey: string } | null {
+  switch (connectionKind(kind)) {
+    case 'idle':
+      return null
+    case 'connected':
+      return { status: 'up', labelKey: 'wg.connConnected' }
+    case 'reconnecting':
+      return { status: 'warn', labelKey: 'wg.connReconnecting' }
+    case 'disconnected':
+      return { status: 'down', labelKey: 'wg.connDisconnected' }
+    case 'unavailable':
+      return { status: 'down', labelKey: 'wg.connUnavailable' }
   }
 }
 

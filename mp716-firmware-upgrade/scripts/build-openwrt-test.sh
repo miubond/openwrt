@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build a TEST image from a dedicated Linux checkout. This script only touches build files.
 set -euo pipefail
+umask 022
 
 project=$(cd "$(dirname "$0")/.." && pwd -P)
 pin=$(cat "$project/config/openwrt.commit")
@@ -223,6 +224,7 @@ CONFIG_BUSYBOX_CONFIG_TRACEROUTE=y
 CONFIG_BUSYBOX_CONFIG_NSLOOKUP=y
 CONFIG_BUSYBOX_CONFIG_NC=y
 CONFIG_BUSYBOX_CONFIG_BASE64=y
+CONFIG_BUSYBOX_CONFIG_CRYPTPW=y
 CONFIG_PACKAGE_ppp=y
 CONFIG_PACKAGE_ppp-mod-pppoe=y
 CONFIG_PACKAGE_openvpn-mbedtls=y
@@ -281,7 +283,7 @@ if [ -n "$web_input" ]; then
 		CONFIG_PACKAGE_ucode-mod-uclient CONFIG_PACKAGE_ucode-mod-uloop CONFIG_PACKAGE_libustream-mbedtls
 		CONFIG_BUSYBOX_CONFIG_SETSID CONFIG_BUSYBOX_CONFIG_TIMEOUT CONFIG_BUSYBOX_CONFIG_TRACEROUTE
 		CONFIG_BUSYBOX_CONFIG_PING CONFIG_BUSYBOX_CONFIG_FEATURE_FANCY_PING CONFIG_BUSYBOX_CONFIG_NSLOOKUP
-		CONFIG_BUSYBOX_CONFIG_NC CONFIG_BUSYBOX_CONFIG_BASE64
+		CONFIG_BUSYBOX_CONFIG_NC CONFIG_BUSYBOX_CONFIG_BASE64 CONFIG_BUSYBOX_CONFIG_CRYPTPW
 		CONFIG_PACKAGE_ppp CONFIG_PACKAGE_ppp-mod-pppoe CONFIG_PACKAGE_openvpn-mbedtls
 		CONFIG_PACKAGE_kmod-ppp CONFIG_PACKAGE_kmod-pppoe CONFIG_PACKAGE_kmod-tun
 		CONFIG_PACKAGE_kmod-wireguard CONFIG_PACKAGE_wireguard-tools
@@ -372,6 +374,8 @@ if [ "$serial_rx" -eq 1 ]; then
 		# CPIO implementations may prefix relative entries with ./.
 		sed 's@^\./@@' "$output/initramfs-files.txt" > "$output/native-rootfs-files.txt"
 		check_native_rootfs "$output/native-rootfs-files.txt" ''
+		staging_dir/host/bin/cpio -itv < "${archives[0]}" > "$output/native-rootfs-modes.txt"
+		check_native_rootfs_access "$output/native-rootfs-modes.txt" ''
 		if [ "${MP716_REQUIRE_UCODE_COMPILE:-0}" = 1 ]; then
 			bash "$project/scripts/check-target-ucode.sh" initramfs staging_dir/host/bin/cpio "${archives[0]}" \
 				2>&1 | tee "$output/ucode-compile.log"
@@ -430,6 +434,8 @@ grep -Eq '^squashfs-root/lib/modules/[^/]+/mt7603e\.ko(\.(xz|zst|gz))?$' "$outpu
 if [ "$lan_candidate" -eq 1 ]; then
 	entries+=(usr/share/mp716/strict-uclient-tls)
 	check_native_rootfs "$output/rootfs-files.txt" 'squashfs-root/'
+	"$unsquashfs" -offset "$offset" -ll "${sysupgrade[0]}" > "$output/native-rootfs-modes.txt"
+	check_native_rootfs_access "$output/native-rootfs-modes.txt" 'squashfs-root/'
 	if [ -n "${MP716_WEB_RELEASE_REPORT:-}" ]; then
 		python3 "$project/scripts/verify-joint-image.py" "${sysupgrade[0]}" "$unsquashfs" \
 			--web-report "$MP716_WEB_RELEASE_REPORT" --staged-root "$tree/files" \

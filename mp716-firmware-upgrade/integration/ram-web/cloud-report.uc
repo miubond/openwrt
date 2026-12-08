@@ -19,7 +19,7 @@ import {
 import {
 	mac_ok, default_state, normalize_state, bind_device_identity, bind_command_endpoint, parse_response, report_json,
 	traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
-	filter_command, report_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected,
+	filter_command, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	WG_ENC_PREFIX, WG_ENC_OVERHEAD, wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
@@ -92,7 +92,7 @@ function save_state(state) {
 };
 
 function cloud_cfg(c) {
-	let endpoint = report_endpoint(trim(c.get('mp716_cloud', 'main', 'report_url') || ''),
+	let endpoint = configured_report_endpoint(trim(c.get('mp716_cloud', 'main', 'report_url') || ''),
 		c.get('mp716_cloud', 'main', 'allow_trusted_tcp') == '1');
 	let imei = report_imei(c.get('mp716_cloud', 'main', 'imei'));
 	let authenticated = endpoint?.authenticated == true;
@@ -109,6 +109,7 @@ function cloud_cfg(c) {
 		secret: authenticated ? trim(c.get('mp716_cloud', 'main', 'secret') || '') : '',
 		factory_imei_fallback: authenticated && c.get('mp716_cloud', 'main', 'factory_imei_fallback') == '1',
 		vpn_only: authenticated && c.get('mp716_cloud', 'main', 'vpn_only') == '1',
+		report_wifi_key: c.get('mp716_cloud', 'main', 'report_wifi_key'),
 		wg_split_host: trim(c.get('mp716_cloud', 'main', 'wg_split_host') || ''),
 		imei,
 		imei_at_port: trim(c.get('mp716_cloud', 'main', 'imei_at_port') || ''),
@@ -523,7 +524,10 @@ function apply_command(cmd, state, cfg, bus, command_id) {
 		delete cmd.port;
 	}
 	state.pending_command = cmd;
-	if (command_id != null) state.command_ack = command_id;
+	if (command_id != null) {
+		state.command_ack = command_id;
+		state.endpoint_failed = 0;
+	}
 	save_state(state);
 	let queue = [];
 	if (cmd.ssid != null || cmd.key != null || cmd.hidden != null || cmd.client_max != null)
@@ -559,6 +563,18 @@ function apply_command(cmd, state, cfg, bus, command_id) {
 function actual_vpn_status(bus) {
 	try { return vpn_connected(wg_status(bus, wg_models(cursor()))?.client) ? 1 : 0; }
 	catch (e) { return 0; }
+}
+
+function actual_vpn_address(bus) {
+	try {
+		let iface = bus.call('network.interface.' + WG_CLIENT_IF, 'status', {});
+		if (iface?.up !== true) return null;
+		let ipv4 = iface['ipv4-address']?.[0];
+		let address = ipv4 || iface['ipv6-address']?.[0];
+		if (type(address?.address) != 'string' || type(address.mask) != 'int' ||
+		    address.mask < 0 || address.mask > (ipv4 ? 32 : 128)) return null;
+		return sprintf('%s/%d', address.address, address.mask);
+	} catch (e) { return null; }
 }
 
 function apply_client_max(value) {
@@ -738,7 +754,8 @@ function cmd_wan_ready() {
 
 function cmd_endpoint() {
 	let cfg = cloud_cfg(cursor());
-	if (!cfg.enabled) return 1;
+	if (!cfg.report_url) return 2;
+	if (!cfg.enabled) return cfg.authenticated && !stat('/usr/share/mp716/strict-uclient-tls') ? 3 : 1;
 	if (cfg.transport == 'tcp')
 		print(sprintf('SERVER=%s\nPORT=%d\n', cfg.server, cfg.port));
 	else
@@ -794,8 +811,9 @@ function cmd_prepare(tcp_target) {
 	let mac = lan_mac(c, bus);
 	save_state(state);
 	let include_credentials = cfg.authenticated && !cfg.vpn_only;
-	let wifi = wifi_fields(c, include_credentials);
+	let wifi = wifi_fields(c, wifi_key_reporting(cfg.authenticated, cfg.vpn_only, cfg.report_url, cfg.report_wifi_key));
 	let agent_version = command('/usr/sbin/mp716-cloud-agent --version 2>/dev/null');
+	let vpn_status = actual_vpn_status(bus);
 	let body = report_json({
 		DeviceID: id,
 		IMEI: imei,
@@ -814,10 +832,13 @@ function cmd_prepare(tcp_target) {
 		gateway_ipaddr: lan_ip(c),
 		limitspeed: state.limitspeed,
 		serial_num: state.serial_num,
+		report_url: cfg.authenticated ? cfg.report_url : null,
 		command_ack: cfg.authenticated ? (state.command_ack_endpoint == cfg.report_url ? state.command_ack : 0) : null,
+		endpoint_failed: cfg.authenticated && state.command_ack_endpoint == cfg.report_url ? state.endpoint_failed : null,
 		vpn_account: include_credentials ? state.vpn_account : '',
 		vpn_key: include_credentials ? state.vpn_key : '',
-		vpn_status: actual_vpn_status(bus),
+		vpn_status,
+		tunnel_runtime_address: cfg.authenticated ? (vpn_status ? actual_vpn_address(bus) : '') : null,
 	});
 	mkdir('/tmp/mp716-cloud', 0700);
 	unlink(REPORT_ENDPOINT_FILE);
@@ -860,6 +881,42 @@ function cmd_exchange() {
 	return 0;
 }
 
+function migrate_report_endpoint(target_url, command_id, cfg, state, bus) {
+	if (!cfg.authenticated || type(command_id) != 'int' || command_id <= 0) return false;
+	let c = cursor();
+	if (cloud_cfg(c).report_url != cfg.report_url) return false;
+	let target = migration_endpoint(cfg.report_url, target_url, c.get('mp716_cloud', 'main', 'report_migration_url'));
+	if (!target) return false;
+	if (target.url == cfg.report_url) return true;
+	let headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+	if (cfg.secret) headers['X-Router-Secret'] = cfg.secret;
+	try {
+		if (cfg.server != target.server) {
+			let uplink = wan_uplink(bus);
+			let wan6;
+			try { wan6 = bus.call('network.interface.wan6', 'status', {}); } catch (e) {}
+			try {
+				refresh_cloud_wan_routes(uplink?.device, wan6?.up ? wan6.l3_device : null,
+					wg_models(c).wgclient, [cfg.server, cfg.wg_download_host, target.server]);
+			} catch (e) { logmsg('候选上报地址的 WAN 路由刷新失败'); }
+		}
+		let reply = json(https_request(target.url, {
+			method: 'POST', headers, timeout_ms: 8000, max_bytes: 1024,
+			body: sprintf('%J', { DeviceID: state.device_id, IMEI: state.device_imei,
+				report_url: target.url, endpoint_check: command_id }),
+		}));
+		if (reply?.status !== 0 || reply.endpoint_check !== command_id) return false;
+		if (!c.get('mp716_cloud', 'main', 'wg_download_host') && cfg.server != target.server &&
+		    !c.set('mp716_cloud', 'main', 'wg_download_host', cfg.wg_download_host))
+			return false;
+		if (cfg.server == target.server && cfg.vpn_only && cfg.report_wifi_key == null &&
+		    wifi_key_reporting(true, true, cfg.report_url, null) &&
+		    !c.set('mp716_cloud', 'main', 'report_wifi_key', '1'))
+			return false;
+		return c.set('mp716_cloud', 'main', 'report_url', target.url) && c.commit('mp716_cloud');
+	} catch (e) { return false; }
+}
+
 /** Validate response file, apply command, bump serial, print NEXT=. */
 function cmd_handle(path) {
 	let c = cursor();
@@ -877,12 +934,29 @@ function cmd_handle(path) {
 		die('应答对应的设备身份无效或已变更');
 	let duplicate = resp.command_id != null && state.command_ack_endpoint == cfg.report_url &&
 		resp.command_id <= state.command_ack;
+	let next = resp.nexttime;
 	if (cfg.commands && resp.command && !duplicate) {
 		if (!acquire()) die('配置忙，请重试');
 		try {
 			expire();
 			if (blocking_pending()) die('Web 配置等待确认');
-			state = apply_command(resp.command, state, cfg, connect(), resp.command_id);
+			let bus = connect();
+			let target = resp.command.report_url;
+			delete resp.command.report_url;
+			if (target != null && cfg.authenticated) {
+				if (length(keys(resp.command)) || length(keys(state.pending_command)))
+					state = apply_command(resp.command, state, cfg, bus, null);
+				if (resp.command_id != null && !length(keys(state.pending_command))) {
+					let migrated = migrate_report_endpoint(target, resp.command_id, cfg, state, bus);
+					bind_command_endpoint(state, migrated ? target : cfg.report_url);
+					state.command_ack = resp.command_id;
+					state.endpoint_failed = migrated ? 0 : resp.command_id;
+					if (!migrated) logmsg('上报端点切换失败，继续使用原地址');
+					next = 0;
+				}
+			} else {
+				state = apply_command(resp.command, state, cfg, bus, resp.command_id);
+			}
 		} catch (e) { release(); die(e); }
 		release();
 	}
@@ -891,7 +965,7 @@ function cmd_handle(path) {
 	save_state(state);
 	if (cfg.commands && !cfg.vpn_only && state.client_max > 0)
 		enforce_client_max(state.client_max);
-	print(sprintf('NEXT=%d\n', resp.nexttime));
+	print(sprintf('NEXT=%d\n', next));
 	return 0;
 };
 

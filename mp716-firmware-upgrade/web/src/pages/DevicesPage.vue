@@ -5,8 +5,7 @@ import UiCard from '@/components/UiCard.vue'
 import UiIcon from '@/components/UiIcon.vue'
 import LoadingState from '@/components/LoadingState.vue'
 import EmptyState from '@/components/EmptyState.vue'
-import { formatApiError, getRouterApi, unwrap } from '@/api'
-import { DeviceRouterAdapter } from '@/api/adapters/device-adapter'
+import { formatApiError, getApiMode, getRouterApi, unwrap } from '@/api'
 import { toDeviceView, type DeviceView } from '@/api/view-map'
 import { useToastStore } from '@/stores/toast'
 import type { DeviceAclEntry } from '@/api/types'
@@ -38,7 +37,8 @@ async function loadAcl() {
 
 async function loadHostsData() {
   const api = getRouterApi()
-  if (api instanceof DeviceRouterAdapter) {
+  // 勿 import DeviceRouterAdapter，避免 factory 生产包打入 /cgi-bin/mp716
+  if (getApiMode() === 'device' && api.getHostsOverview) {
     const overview = unwrap(await api.getHostsOverview())
     devices.value = overview.connected.map((d) => toDeviceView(d))
     aclEntries.value = overview.acl

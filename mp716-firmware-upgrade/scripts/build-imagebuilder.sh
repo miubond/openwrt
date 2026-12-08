@@ -1,6 +1,7 @@
 #!/bin/bash
 # Rebuild the complete sysupgrade payload without compiling a kernel or toolchain.
 set -euo pipefail
+umask 022
 project=$(cd "$(dirname "$0")/.." && pwd -P)
 inputs=$(realpath -e "${1:?Image Builder artifact directory required}")
 expected=${2:?Image Builder manifest SHA256 required}
@@ -90,6 +91,8 @@ offset=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["squash
 "$unsquashfs" -offset "$offset" -ls "$image" > "$output/rootfs-files.txt"
 source scripts/check-native-rootfs.sh
 check_native_rootfs "$output/rootfs-files.txt" 'squashfs-root/'
+"$unsquashfs" -offset "$offset" -ll "$image" > "$output/native-rootfs-modes.txt"
+check_native_rootfs_access "$output/native-rootfs-modes.txt" 'squashfs-root/'
 python3 scripts/check-native-vpn-plugin.py --openvpn-wireguard --openwrt-tree "$tree" --output "$output" --image-type sysupgrade \
   --report "$output/vpn-plugin-abi-report.json"
 python3 scripts/check-native-vpn-crypto.py --openvpn-wireguard "$config" "$output/rootfs-files.txt" --report "$output/vpn-crypto-report.json"

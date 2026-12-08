@@ -172,7 +172,9 @@ grep -qxF /etc/mp716-upgrade/router-report.secret /lib/upgrade/keep.d/mp716-admi
   echo /etc/mp716-upgrade/router-report.secret >> /lib/upgrade/keep.d/mp716-admin
 '@
 }
-ssh "root@$RouterHost" 'sh /usr/share/mp716/mp716-cloud-bootstrap.sh 2>/dev/null; /etc/init.d/mp716-cloud-report restart 2>/dev/null; true'
+Push-RawFile -LocalPath (Join-Path $RamWeb 'mp716-cloud-report.init') -RemotePath '/etc/init.d/mp716-cloud-report' -Mode '755' -Text
+ssh "root@$RouterHost" 'sh /usr/share/mp716/mp716-cloud-bootstrap.sh && /etc/init.d/mp716-cloud-report restart && /etc/init.d/mp716-cloud-report running'
+if ($LASTEXITCODE -ne 0) { throw "Cloud Agent failed to start on $RouterHost" }
 
 ssh "root@$RouterHost" 'rm -rf /tmp/mp716-api-cache; echo DEPLOY_ADMIN_OK'
 $flashNote = if ($KeepLaboratoryPolicy) { 'laboratory+allow-flash' } elseif ($ClosedFlash) { 'production closed-flash' } else { 'production flash-open' }

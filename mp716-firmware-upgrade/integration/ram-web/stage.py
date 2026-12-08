@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 BUILD_STAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$")
+FACTORY_ROOT_HASH = re.compile(r"\$6\$(?:rounds=[0-9]{4,9}\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}")
 
 
 def firmware_build_stamp() -> str:
@@ -35,6 +36,12 @@ def stage(
     test_public_key: Path | None = None,
     production_public_key: Path | None = None,
 ) -> None:
+    factory_root_hash = os.environ.get("MP716_FACTORY_ROOT_PASSWORD_HASH", "").strip()
+    if factory_root_hash and not FACTORY_ROOT_HASH.fullmatch(factory_root_hash):
+        raise SystemExit("MP716_FACTORY_ROOT_PASSWORD_HASH must be a SHA-512 crypt hash")
+    factory_web_hash = os.environ.get("MP716_FACTORY_WEB_PASSWORD_HASH", "").strip()
+    if factory_web_hash and (not factory_root_hash or not FACTORY_ROOT_HASH.fullmatch(factory_web_hash)):
+        raise SystemExit("MP716_FACTORY_WEB_PASSWORD_HASH requires a SHA-512 crypt hash and a factory SSH password hash")
     key_destination = "etc/mp716-upgrade/upgrade.pub"
     public_key = None
     if test_public_key is not None or production_public_key is not None:
@@ -230,6 +237,25 @@ def stage(
     ):
         destination.write_bytes((migration / source).read_bytes().replace(b"\r\n", b"\n"))
         destination.chmod(mode)
+    factory_hash = root / "etc/mp716-upgrade/factory-root.sha512"
+    factory_init = root / "etc/uci-defaults/96-mp716-factory-root"
+    if factory_root_hash:
+        factory_hash.parent.mkdir(parents=True, exist_ok=True)
+        factory_hash.touch(mode=0o600, exist_ok=True)
+        factory_hash.chmod(0o600)
+        factory_hash.write_text(factory_root_hash + "\n", encoding="ascii")
+        factory_init.write_bytes(Path(__file__).with_name(factory_init.name).read_bytes().replace(b"\r\n", b"\n"))
+        factory_init.chmod(0o755)
+    else:
+        factory_hash.unlink(missing_ok=True)
+        factory_init.unlink(missing_ok=True)
+    factory_web = root / "etc/mp716-upgrade/factory-web.sha512"
+    if factory_web_hash:
+        factory_web.touch(mode=0o600, exist_ok=True)
+        factory_web.chmod(0o600)
+        factory_web.write_text(factory_web_hash + "\n", encoding="ascii")
+    else:
+        factory_web.unlink(missing_ok=True)
     defaults = root / "etc/uci-defaults/98-mp716-admin"
     defaults.parent.mkdir(parents=True, exist_ok=True)
     defaults.write_text(

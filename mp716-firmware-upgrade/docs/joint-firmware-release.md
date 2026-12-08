@@ -52,6 +52,8 @@ OpenWrt Image Builder 不打包编译进内核的 initramfs。需要同版本的
 
 ## 配置保留和真机验收
 
+1.0.28 候选的 SHA256、单机 Wi-Fi 结果和双入口待验收项见 [版本验收记录](mp716-1.0.28-release-and-acceptance.md)。无线验收需用客户端主动扫描 SSID、核对 BSSID、获取 DHCP 地址并访问管理页。
+
 升级白名单位于 `integration/ram-web/mp716-config.allow`。保留 Wi-Fi、LAN、WAN、DHCP、管理员登录、VPN 和已有生产登记等配置。旧 Web、CGI、ucode、运行状态和 `sysupgrade.conf` 不进入升级归档。从旧版本升级时，新固件的 preinit 同样过滤旧适配器生成的归档。
 
 使用独立 MP716 验收机，保存可恢复的配置和恢复路径后验证以下场景。每项核对 Web 首页、登录、Native API、固件页和声明支持的 VPN 功能。记录升级包的 SHA256 和实际设备版本。
@@ -62,6 +64,8 @@ OpenWrt Image Builder 不打包编译进内核的 initramfs。需要同版本的
 | 不保留配置升级 | 配置回到镜像默认值；从有线 LAN 获取默认地址后可以打开新版 Web。升级结果能确认启动的是新版本。 |
 | 恢复出厂设置 | 配置清空后重启仍能通过有线 LAN 访问新版 Web 和 Native API。无需安装 Web Package。 |
 
-不保留配置或恢复出厂后，首次从有线 LAN 访问时在 Web 中创建管理员密码。初始化期间无线保持默认关闭。已有管理员密码时仍按现有流程登录。
+未配置初始密码的镜像在不保留配置升级或恢复出厂后，从有线 LAN 进入 Web 创建管理员密码。初始化期间无线保持默认关闭。
+
+生产构建可通过 `MP716_FACTORY_ROOT_PASSWORD_HASH` 和 `MP716_FACTORY_WEB_PASSWORD_HASH` 分别提供 SSH root 和 Web 管理员的 SHA-512 crypt 哈希。本地构建从环境变量取值，GitHub 正式构建与离线签名构建从同名 Actions Secrets 取值。固件在全新安装、清除配置升级或恢复出厂时初始化尚未设置的凭据。配置了独立 Web 密码的设备，从后台修改管理员密码会更新 Web 凭据。保留配置升级或原厂 014 迁移成功后，沿用设备已有的登录凭据。初始密码镜像按私有部署管理。
 
 正式签名与设备刷写放行是独立检查。未登记的设备使用镜像的默认校验模式。保留配置时保留已有设备登记。不保留配置或恢复出厂后，若需启用设备刷写，按现行设备登记流程处理。自动构建将真机状态记录为 `UNVERIFIED`。

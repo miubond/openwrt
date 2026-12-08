@@ -25,6 +25,7 @@ const t = (key: string) => key
 
 it.each([
   [409, 'DEVICE_BUSY', 'DEVICE_BUSY', 'upgrade.busyRejected'],
+  [502, undefined, 'NETWORK', 'errors.network'],
   [507, 'LOW_MEMORY', 'VALIDATION', 'upgrade.memoryRejected'],
   [507, 'LOW_TMP', 'VALIDATION', 'upgrade.noSpace'],
 ] as const)('preserves HTTP %i %s when verifying a firmware upload', async (status, code, errorCode, key) => {
@@ -50,7 +51,7 @@ it('preserves native version rejection and valid-signature evidence without clai
     expect(result.details).toEqual(versionRejection)
     expect(isSignedVersionRejection(readVerificationReport(result.details))).toBe(true)
   }
-  expect(fetch.mock.calls[0]?.[0]).toBe('/cgi-bin/mp716/system/firmware-package/verify')
+  expect(fetch.mock.calls[0]?.[0]).toBe('/cgi-bin/mp716/system/firmware-package/verify?async=1')
 })
 
 it('never treats invalid signatures or a reported flash write as a harmless version rejection', () => {
@@ -123,7 +124,35 @@ it('maps verify failures to Chinese i18n keys and never returns English detail',
 it('gates package file names before upload', () => {
   expect(firmwarePackageNameHint('MP716-1.0.18.mp716upd')).toBeNull()
   expect(firmwarePackageNameHint('factory.mp7fw')).toBeNull()
-  expect(firmwarePackageNameHint('MP716-1.0.20.bin')).toBeNull()
+  expect(firmwarePackageNameHint('MP716-1.0.21.bin')).toBeNull()
   expect(firmwarePackageNameHint('web.tar.gz')).toBe('upgrade.formatWrongExtension')
   expect(firmwarePackageNameHint('mystery.dat')).toBe('upgrade.formatPreferMp716upd')
+})
+
+const job = '6e3a4b2985d0ac17'
+
+it('uploads once and waits for the signed verification result from the same job', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ ok: true, data: { job_id: job, state: 'QUEUED', flash_write: false } }))
+    .mockResolvedValueOnce(Response.json({ ok: true, data: {
+      taskId: job, state: 'VERIFIED', verification: { ok: true, code: 0, signature_checked: true, flash_write: false },
+    } }))
+  vi.stubGlobal('fetch', fetch)
+  const result = await new DeviceRouterAdapter(() => 'test-session').uploadFirmware(new Blob(['package']))
+  expect(result).toMatchObject({ ok: true, data: { jobId: job, validated: true, flashWrite: false } })
+  expect(fetch.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+    ['/cgi-bin/mp716/system/firmware-package/verify?async=1', 'POST'],
+    [`/cgi-bin/mp716/system/firmware-v2/status?job_id=${job}`, 'GET'],
+  ])
+})
+
+it('preserves the background worker failure details', async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ ok: true, data: { job_id: job, state: 'QUEUED', flash_write: false } }))
+    .mockResolvedValueOnce(Response.json({ ok: true, data: {
+      taskId: job, state: 'FAILED', verificationError: 'LOW_MEMORY', capacity: { memAvailableKb: 4000 },
+    } }))
+  vi.stubGlobal('fetch', fetch)
+  const result = await new DeviceRouterAdapter(() => 'test-session').uploadFirmware(new Blob(['package']))
+  expect(result).toMatchObject({ ok: false, messageKey: 'upgrade.memoryRejected', details: { memAvailableKb: 4000 } })
 })

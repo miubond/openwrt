@@ -38,11 +38,13 @@ TCP 周期上报本身承担心跳。每轮新建连接，发一行 JSON，读�
 
 ## 协议与指令
 
-- 请求使用大写 `DeviceID`、`MAC` 和 `IMEI`。`DeviceID` 是 Factory 分区偏移 `0x04` 的出厂 MAC，格式为 12 位大写十六进制，不带冒号。`IMEI` 必填，为通过 Luhn 校验的 15 位模组 IMEI。`amound_start/amound_end` 沿用原拼写。完整上报的 Wi-Fi key 为 Base64。
+- 请求使用大写 `DeviceID`、`MAC` 和 `IMEI`。`DeviceID` 是 Factory 分区偏移 `0x04` 的出厂 MAC，格式为 12 位大写十六进制，不带冒号。`IMEI` 必填，为通过 Luhn 校验的 15 位模组 IMEI。`amound_start/amound_end` 沿用原拼写。HTTPS 完整上报的 Wi-Fi `key` 使用 Base64 编码。在 `vpn_only=1` 的设备上，默认云端 HTTPS 地址接收 Wi-Fi `key`，自定义 HTTPS 地址可通过 `mp716_cloud.main.report_wifi_key=1` 启用，显式设为 `0` 可关闭此项 VPN 模式上报。VPN 账号密码仍省略，VPN 指令范围保持不变。HTTP 和 TCP 的 `key` 保持为空或省略。
 - `device_model` 上报 `MP716`。`firmware_version` 读取当前固件标识，`agent_version` 来自运行的 Agent 二进制。`client_max` 读取启用的无线 AP 的 `max_num_sta`，未配置上限时上报 `0`，没有启用的 AP 时省略。未携带的版本字段保留服务端上次观测值。
+- HTTPS 心跳在 WireGuard 已握手时通过 `tunnel_runtime_address` 上报接口当前地址及前缀，例如 `10.66.66.6/32`。VPN 未连接时上报空字符串，接口地址暂不可读时省略该字段。
 - `status != 0` 时按回执 `nexttime` 重试，不执行 command，也不推进成功应答序号和流量基线。`nexttime=0` 表示立即重试。
 - 白名单为 ssid、key、hidden、amound_end、limitspeed、client_max、server、port、vpn_file、vpn_account、vpn_key、vpn_status。未知字段仅记录名称；已知字段类型错误则拒绝。缺失字段不变更。
-- HTTPS 和可信网络 TCP 的 WiFi、流量、限速、VPN 指令按组串行，与 Web 共用配置锁。完成一组保存一次，失败组保留在 `pending_command`，约 30 秒后重试。上报地址由本机配置，服务端 `server` 和 `port` 字段不会迁移上报地址或凭据。
+- HTTPS 和可信网络 TCP 的 Wi-Fi、流量、限速、VPN 指令按组串行，与 Web 共用配置锁。完成一组保存一次，失败组保留在 `pending_command`，约 30 秒后重试。
+- 支持改址的 Agent 在 HTTPS 心跳中携带当前 `report_url`。后台「下发指令」提交修改过的 `server` 或 `port`，云端合成目标 `command.report_url`，并保留 `https://…/api/v1/router/report` 路径。旧版 `server` 和 `port` 应答保持原有兼容行为。
 - 首版 TCP 上报沿用 `status`、`nexttime` 和可选 `command`，不发送 `command_ack`。HTTPS 完整上报保留已有确认扩展，指令和确认编号一起落盘，随后用 `command_ack` 确认同一上报地址的指令批次。
 - `client_max` 写 `max_num_sta` 并清理超额关联；0 清除限制。
 - `limitspeed=0` 清理本模块 SQM/nft 规则；1 仅放行 LAN 到服务器 TCP 端口，丢弃其他出网（包含已有连接）。路由器自身的上报、DNS、下载和 WG UDP 不受该转发规则限制。
@@ -63,6 +65,10 @@ TCP 周期上报本身承担心跳。每轮新建连接，发一行 JSON，读�
 新建的 `/etc/config/mp716_cloud` 默认 `enabled=1`，`report_url` 为 `https://vpn.x.cloudlink.hk/api/v1/router/report`，`factory_imei_fallback=1`（无蜂窝模组时用 Factory Device ID 作 IMEI）。共享密钥不写进镜像：在 `/etc/mp716-upgrade/router-report.secret` 放单行 `RouterReport.SharedSecret`（0600，列入 keep），`99-mp716-cloud-report` 或 `/usr/share/mp716/mp716-cloud-bootstrap.sh` 在 `main.secret` 为空时自动导入。部署实验室机可设环境变量 `ROUTER_REPORT_SECRET` 后执行 `deploy-admin.ps1`（见脚本内云配置段）。保留配置升级沿用设备已保存的 UCI。已安装的旧机如仍为 `enabled=0` 或地址为空，按下列命令设置。
 
 ### 设置上报地址
+
+后台可在设备首次上报 `report_url` 之后修改上报地址和端口。目标需使用有效的 HTTPS 证书，并由同一云端指令队列处理。云端将新增入口登记到 `RouterReport.MigrationTargets`，值为完整的 HTTPS 上报 URL 列表。改用其他域名时，设备配置还需预先登记 `mp716_cloud.main.report_migration_url`，可使用 UCI 列表登记多个完整 URL。
+
+设备先向目标提交 `endpoint_check`。目标验证设备身份和待确认的指令编号后原样回传编号。探测请求体只携带身份、目标 URL 和编号，不计入流量或在线记录。设备写入新地址后，从新端点上报并确认该指令。探测或保存失败时，设备继续向原地址上报，指令记录显示「切换失败」，可在修正地址后再次下发。
 
 通过路由器 LAN SSH 执行以下命令。`report_url` 填完整的上报 URL，包括接口路径。以下使用当前项目的 HTTPS 上报入口：
 

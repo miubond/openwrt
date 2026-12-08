@@ -364,6 +364,22 @@ export interface WireGuardStatus {
   available: boolean
   missing: string[]
   client: WireGuardClientStatus
+  /** 设备上报的总开关，缺省时以 client.enabled 为准 */
+  enabled?: boolean
+  cloudManaged?: boolean
+  webCanToggle?: boolean
+  webEditable?: boolean
+  controlSource?: 'local' | 'cloud' | string
+  display?: {
+    enabled?: boolean
+    connected?: boolean
+    ifaceState?: string
+    handshakeState?: string
+    endpoint?: string
+    address?: string
+    rxBytes?: number
+    txBytes?: number
+  }
 }
 
 export interface WireGuardImportResult extends ConfigApplyResult {
@@ -584,6 +600,7 @@ export interface FirmwareVerificationReport {
   code: number
   signature_checked: boolean
   flash_write: boolean
+  firmware_version?: string
   bytes_programmed?: number
   erased?: boolean
   detail?: string
@@ -642,6 +659,14 @@ export interface QosConfig {
   uploadKbps: number
 }
 
+export type FirmwareServiceState = 'ready' | 'waiting' | 'disabled'
+
+export interface FirmwareServices {
+  wifi: FirmwareServiceState
+  ssh: FirmwareServiceState
+  agent: FirmwareServiceState
+}
+
 export interface PreLoginConfig {
   /** 1 表示仍在首次向导流程 */
   firstBoot: number
@@ -649,6 +674,9 @@ export interface PreLoginConfig {
   needAuthorized: number
   companyName?: string
   sysMode?: number
+  firmwareVersion?: string
+  firmwareBoot?: { state: string; expectedVersion: string }
+  firmwareServices?: FirmwareServices
 }
 
 export interface LoginParams {
@@ -827,6 +855,9 @@ export interface FirmwareV2UploadResult {
 
 export interface FirmwareV2Status {
   state: string
+  verification?: FirmwareVerificationReport | null
+  verificationError?: string | null
+  capacity?: unknown
   taskId?: string
   message?: string
   ts?: number

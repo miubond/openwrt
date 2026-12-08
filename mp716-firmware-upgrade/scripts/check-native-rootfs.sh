@@ -69,6 +69,76 @@ check_native_rootfs() {
 		echo 'Removed PPTP, L2TP or IPsec runtime is present in the native image.' >&2; return 2
 	fi
 }
+
+check_native_rootfs_access() {
+	local listing="$1" prefix="$2"
+	local directories='bin etc etc/config etc/init.d etc/rc.d lib sbin usr usr/bin usr/sbin usr/share usr/share/mp716 var www www/cgi-bin www/mp716'
+	local public_traverse='bin etc etc/config lib sbin usr var www www/cgi-bin www/mp716'
+	local executables='bin/busybox usr/bin/ucode usr/sbin/wpad usr/sbin/dnsmasq usr/sbin/uhttpd usr/sbin/mp716-cloud-agent www/cgi-bin/mp716'
+	local readable='www/index.html www/mp716/index.html usr/share/mp716/cloud-report.uc etc/mp716-build.version'
+	awk -v prefix="$prefix" -v directories="$directories" -v public_traverse="$public_traverse" \
+		-v executables="$executables" -v readable="$readable" '
+		function expect(paths, kind, n, i, path) {
+			n = split(paths, path, " ")
+			for (i = 1; i <= n; i++) required[prefix path[i]] = kind
+		}
+		BEGIN {
+			expect(directories, "dx")
+			expect(executables, "-x")
+			expect(readable, "-r")
+			if (prefix != "") required[substr(prefix, 1, length(prefix) - 1)] = "dx"
+		}
+		function mark_public(name, mode) {
+			split(public_traverse, paths, " ")
+			for (i = 1; i <= length(paths); i++) {
+				if (name == prefix paths[i]) {
+					public_seen[name] = mode
+				}
+			}
+			if (prefix != "" && name == substr(prefix, 1, length(prefix) - 1)) {
+				public_seen[name] = mode
+			}
+			if (prefix == "" && name == ".") {
+				public_seen[name] = mode
+			}
+		}
+		BEGIN {
+			split(public_traverse, paths, " ")
+			for (i = 1; i <= length(paths); i++) public_required[prefix paths[i]] = 1
+			if (prefix != "") public_required[substr(prefix, 1, length(prefix) - 1)] = 1
+			else public_required["."] = 1
+		}
+		{
+			name = $NF
+			sub(/^\.\//, "", name)
+			if (substr($1, 1, 1) == "d") mark_public(name, $1)
+			if (!(name in required) || substr($1, 1, 1) != substr(required[name], 1, 1)) next
+			bit = substr(required[name], 2, 1)
+			if (substr($1, bit == "x" ? 10 : 8, 1) == bit) valid[name] = 1
+		}
+		END {
+			failed = 0
+			for (name in required) {
+				if (name in valid) continue
+				print "Native rootfs path inaccessible to services: " name > "/dev/stderr"
+				failed = 1
+			}
+			for (name in public_required) {
+				if (!(name in public_seen)) {
+					print "Native rootfs public directory missing from listing: " name > "/dev/stderr"
+					failed = 1
+					continue
+				}
+				mode = public_seen[name]
+				if (substr(mode, 1, 1) != "d" || substr(mode, 10, 1) != "x") {
+					print "Native rootfs directory lacks world traverse (other+x): " name " (" mode ")" > "/dev/stderr"
+					failed = 1
+				}
+			}
+			exit failed
+		}
+	' "$listing"
+}
 # END NATIVE ROOTFS CLOSURE
 # RAM-only WireGuard bundle for a running image of the same kernel: insmod and
 # overlay mounts under /tmp via scripts/wg-ram-overlay.sh, never written to flash.
