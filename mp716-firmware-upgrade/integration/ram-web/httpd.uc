@@ -7,7 +7,7 @@ import { cursor } from 'uci';
 import { acquire, release } from '/usr/share/mp716/admin-state.uc';
 import { root_password_unset, setup_lan_client, setup_password_valid, web_login_account } from '/usr/share/mp716/auth-bootstrap.uc';
 import { firmware_version, firmware_upload_date } from '/usr/share/mp716/build-meta.uc';
-import { FIRMWARE_MAX_BYTES, stream_firmware_upload, job_status_payload, reverify_job_image, job_get, job_mark_phase, firmware_capacity_check, job_clear_apply_result, with_job_lock, job_can_apply, firmware_boot_result } from '/usr/share/mp716/firmware-job.uc';
+import { FIRMWARE_MAX_BYTES, stream_firmware_upload, job_status_payload, reverify_job_image, job_get, job_mark_phase, firmware_capacity_check, job_clear_apply_result, with_job_lock, job_can_apply, firmware_boot_result, firmware_service_status } from '/usr/share/mp716/firmware-job.uc';
 import { firmware_verifier_present, firmware_flash_allowed, firmware_policy_payload, flash_gate_confirmed, upgrade_policy } from '/usr/share/mp716/upgrade-policy.uc';
 import { route_native } from '/usr/share/mp716/dispatch.uc';
 import { system_action_status } from '/usr/share/mp716/system-admin.uc';
@@ -431,6 +431,7 @@ function main() {
 			firstBoot: firstBoot, needAuthorized: 1, setupRequired: setupRequired,
 			bootId: trim(readfile('/proc/sys/kernel/random/boot_id') || ''),
 			firmwareVersion: firmware_version(), firmwareBoot: firmware_boot_result(),
+			...(query_value('upgrade') == '1' ? { firmwareServices: firmware_service_status(c) } : {}),
 			...system_action_status(),
 		});
 	}

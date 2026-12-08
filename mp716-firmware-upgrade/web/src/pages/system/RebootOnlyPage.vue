@@ -5,6 +5,7 @@ import { useRoute } from 'vue-router'
 import UiCard from '@/components/UiCard.vue'
 import UiButton from '@/components/UiButton.vue'
 import UiModal from '@/components/UiModal.vue'
+import FirmwareServicesStatus from '@/components/FirmwareServicesStatus.vue'
 import { formatApiError, getRouterApi, unwrap } from '@/api'
 import { useDeviceRebootWait } from '@/composables/useDeviceRebootWait'
 import { useToastStore } from '@/stores/toast'
@@ -12,7 +13,9 @@ import { useToastStore } from '@/stores/toast'
 const { t } = useI18n()
 const route = useRoute()
 const toast = useToastStore()
-const { phase, waiting, elapsedText, startWaiting, goLogin } = useDeviceRebootWait()
+const upgrade = route.query.upgrade === '1'
+const expectedVersion = typeof route.query.version === 'string' ? route.query.version : ''
+const { phase, waiting, elapsedText, firmwareServices, startWaiting, goLogin } = useDeviceRebootWait(upgrade, expectedVersion)
 const rebootOpen = ref(false)
 const rebooting = ref(false)
 
@@ -45,13 +48,16 @@ onMounted(() => {
     </UiCard>
     <UiCard v-else :subtitle="t('sysReboot.waitTitle')">
       <div class="wait">
-        <div v-if="phase !== 'timeout'" class="spinner" aria-hidden="true" />
+        <div v-if="phase === 'down'" class="spinner" aria-hidden="true" />
         <p class="wait-main">
-          {{ phase === 'back' ? t('sysReboot.waitBack') : phase === 'timeout' ? t('sysReboot.waitTimeout') : t('sysReboot.waitDown') }}
+          {{ phase === 'back' ? t(upgrade ? 'sysReboot.upgradeBooted' : 'sysReboot.waitBack')
+            : phase === 'failed' ? t('sysReboot.upgradeFailed')
+            : phase === 'timeout' ? t('sysReboot.waitTimeout') : t('sysReboot.waitDown') }}
         </p>
+        <FirmwareServicesStatus v-if="upgrade && firmwareServices" :services="firmwareServices" />
         <p class="wait-elapsed">{{ t('sysReboot.waitElapsed', { time: elapsedText }) }}</p>
         <p class="wait-hint">{{ t('sysReboot.waitHint') }}</p>
-        <UiButton v-if="phase === 'timeout'" variant="secondary" @click="goLogin">
+        <UiButton v-if="phase === 'timeout' || phase === 'failed' || (upgrade && phase === 'back')" variant="secondary" @click="goLogin">
           {{ t('sysReboot.waitGoLogin') }}
         </UiButton>
       </div>

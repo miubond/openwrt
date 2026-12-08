@@ -90,6 +90,13 @@ mp716_filter_backup() (
 		fi
 		printf '%s\n' "$target" >> "$work/selected"
 	done
+	# Mark only wireless settings that passed the native archive filter.
+	if [ -z "$kind" ] && [ -f "$work/files/etc/config/wireless" ]; then
+		marker=etc/mp716-upgrade/wireless-restored
+		mkdir -p "$work/files/${marker%/*}" || exit 1
+		: > "$work/files/$marker" || exit 1
+		printf '%s\n' "$marker" >> "$work/selected" || exit 1
+	fi
 	tar "-c${format}f" "$archive.mp716-filtered" -C "$work/files" -T "$work/selected" &&
 		mv -f "$archive.mp716-filtered" "$archive"
 )

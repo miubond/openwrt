@@ -72,6 +72,37 @@ export function firmware_boot_result() {
 	return { state: result.state || '', expectedVersion: result.expected_custom_firmware || '' };
 };
 
+export function firmware_service_status(config) {
+	let wifi_disabled = config.get('wireless', 'radio0', 'disabled') == '1' ||
+		config.get('wireless', 'default_radio0', 'disabled') == '1';
+	let wifi_up = trim(readfile('/sys/class/net/phy0-ap0/carrier', 8) || '') == '1';
+	let ssh_listening = false;
+	for (let path in ['/proc/net/tcp', '/proc/net/tcp6']) {
+		let listeners = readfile(path, 8192) || '';
+		if (match(listeners, /(^|\n)[ \t]*[0-9]+:[ \t]+[0-9A-Fa-f]+:0016[ \t]+[0-9A-Fa-f]+:[0-9A-Fa-f]+[ \t]+0A[ \t]/)) {
+			ssh_listening = true;
+			break;
+		}
+	}
+	let agent_enabled = config.get('mp716_cloud', 'main', 'enabled') == '1';
+	let agent_reported = false;
+	let response_path = '/tmp/mp716-cloud/response.json';
+	let response_stat = agent_enabled ? stat(response_path) : null;
+	if (response_stat) {
+		try {
+			let response = json(readfile(response_path, 65536) || '{}');
+			let age = time() - response_stat.mtime;
+			let interval = type(response?.nexttime) == 'int' ? response.nexttime : 0;
+			agent_reported = response?.status === 0 && age >= 0 && age <= max(30, 3 * interval);
+		} catch (e) { }
+	}
+	return {
+		wifi: wifi_disabled ? 'disabled' : (wifi_up ? 'ready' : 'waiting'),
+		ssh: ssh_listening ? 'ready' : 'waiting',
+		agent: !agent_enabled ? 'disabled' : (agent_reported ? 'ready' : 'waiting'),
+	};
+};
+
 function mem_available_kb() {
 	let field = match(readfile('/proc/meminfo') || '', /(^|\n)MemAvailable:[ \t]+([0-9]+)/);
 	return field ? int(field[2]) : 0;

@@ -602,6 +602,16 @@ export default {
     waitElapsed: '已等待 {time}',
     waitHint: '通常需要 3～5 分钟。期间 WiFi 可能断开又重连，使用 WiFi 时请重新连接到本设备热点，本页会自动检测。',
     waitGoLogin: '前往登录页',
+    upgradeBooted: '新固件已启动',
+    upgradeFailed: '设备报告升级未生效，请登录查看此次升级结果。',
+    services: {
+      wifi: 'Wi‑Fi 接口',
+      ssh: 'SSH 监听端口',
+      agent: 'Agent 上报回执',
+      ready: '已就绪',
+      waiting: '等待恢复',
+      disabled: '已关闭',
+    },
   },
   sysReset: {
     subtitle: '所有配置将恢复为出厂默认设置，请谨慎操作。',

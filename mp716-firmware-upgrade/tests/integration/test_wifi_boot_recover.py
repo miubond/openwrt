@@ -1,6 +1,8 @@
 import os
+import shlex
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -46,6 +48,20 @@ BEACON_ERROR = 'hostapd: nl80211: nl80211_recv_beacons->nl_recvmsgs failed: -5'
 
 @unittest.skipUnless(SHELL, 'Wi-Fi boot recovery needs a POSIX shell')
 class WifiBootRecoverTests(unittest.TestCase):
+    def test_native_upgrade_does_not_reset_wireless_defaults(self):
+        defaults = SCRIPT.with_name('97-mp716-wireless-defaults').read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / 'wireless-restored'
+            marker.touch()
+            script = defaults.replace('. /lib/functions.sh', 'board_name() { echo yunxm,mp716; }')
+            script = script.replace('/etc/mp716-upgrade/wireless-restored', shlex.quote(marker.as_posix()))
+            script = script.replace('uci ', 'unexpected_uci ').replace('/sbin/wifi', 'unexpected_wifi')
+            trap = 'unexpected_uci() { printf "unexpected uci\n" >&2; }; unexpected_wifi() { printf "unexpected wifi\n" >&2; }'
+            result = subprocess.run([SHELL], input=(trap + '\n' + script).encode(), capture_output=True, check=True)
+            self.assertEqual(result.stderr, b'')
+            self.assertFalse(marker.exists())
+
     def test_only_the_failed_idle_ap_is_restarted(self):
         failing_boot = '\n'.join([START_FAILURE, AP_ENABLED, BEACON_ERROR])
         cases = {
