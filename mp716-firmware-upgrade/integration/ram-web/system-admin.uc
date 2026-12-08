@@ -444,11 +444,17 @@ export function route_system(bus,method,path,body,owner) {
 				let hash_file = ADMIN_RUNTIME + '/web-password.sha512';
 				let hasher = popen('/bin/busybox cryptpw -m sha512 -P 0 > ' + hash_file + ' 2>/dev/null', 'w');
 				if (!hasher) die('无法启动 Web 管理员密码修改');
+				let hash;
 				try {
 					hasher.write(body.newPassword + '\n');
 					if (hasher.close() != 0) die('无法生成 Web 管理员密码哈希');
-					save_web_password_hash(c, trim(readfile(hash_file, 257) || ''));
-				} finally { unlink(hash_file); }
+					hash = trim(readfile(hash_file, 257) || '');
+				} catch (e) {
+					unlink(hash_file);
+					die(e);
+				}
+				unlink(hash_file);
+				save_web_password_hash(c, hash);
 				return {data:null};
 			}
 			let process=popen('/bin/busybox passwd root >/dev/null 2>&1','w');if(!process)die('无法启动密码修改');
