@@ -641,7 +641,12 @@ export function route_admin(bus, method, path, body, token) {
 		if (path == 'hosts/connected') return { data:hosts_cached(bus,c) };
 		if (path == 'hosts/device-acl') return { data:access_list() };
 		if (path == 'hosts/overview') return { data:{ connected:hosts_cached(bus,c), acl:access_list() } };
-		if (path == 'home/dashboard') return { data: home_dashboard_cached(bus, c) };
+		if (path == 'home/dashboard') {
+			let data = home_dashboard_cached(bus, c);
+			// Read the active cutoff outside the snapshot cache so policy changes appear on the next refresh.
+			data.terminalInternetRestricted = command('nft list chain inet mp716_cloud_limit forward >/dev/null 2>&1').code == 0;
+			return { data };
+		}
 		if (path == 'home/physical-ports') return { data:physical_ports_cached(command, load_mapping()) };
 		if (path == 'system/logs') return { data:{enabled:true,content:command('logread -l 100').output} };
 		if (path == 'system/config-task/active') {

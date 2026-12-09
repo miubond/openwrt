@@ -348,6 +348,7 @@ export default {
     physicalMappingUnverified: 'Port roles are unverified; P0–P4 are switch port indices',
     topology: 'Network Topology',
     runningOk: 'Network is healthy',
+    terminalInternetRestricted: 'Client internet access is restricted',
     diagnose: 'Diagnose',
     internet: 'Internet',
     router: 'MP716 Router',

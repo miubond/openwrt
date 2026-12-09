@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import DashboardPage from './DashboardPage.vue'
 import type { PhysicalPortStatus } from '../api/types'
 const api = vi.hoisted(() => ({
+  getHomeDashboard: undefined as ReturnType<typeof vi.fn> | undefined,
   getSystemInfo: vi.fn(),
   getWanStatus: vi.fn(),
   getWifiStatus: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock('@/api', () => ({
 let wrapper: ReturnType<typeof mount>
 afterEach(() => {
   wrapper?.unmount()
+  api.getHomeDashboard = undefined
   vi.resetAllMocks()
 })
 async function open(
@@ -89,6 +91,32 @@ async function open(
   wrapper = mount(DashboardPage, { global: { plugins: [createPinia()] } })
   await flushPromises()
 }
+it('shows the applied client cutoff and returns to normal while WAN stays connected', async () => {
+  await open(true)
+  const data = {
+    system: (await api.getSystemInfo()).data,
+    wan: (await api.getWanStatus()).data,
+    wifi: (await api.getWifiStatus()).data,
+    physicalPorts: [],
+    devices: [],
+  }
+  api.getHomeDashboard = vi.fn()
+    .mockResolvedValueOnce({ data: { ...data, terminalInternetRestricted: true } })
+    .mockResolvedValueOnce({ data: { ...data, terminalInternetRestricted: false } })
+
+  wrapper.unmount()
+  wrapper = mount(DashboardPage, { global: { plugins: [createPinia()] } })
+  await flushPromises()
+  expect(wrapper.get('.topo-status.warn').text()).toBe('dashboard.terminalInternetRestricted')
+  expect(wrapper.get('.topo .node .pill').text()).toBe('common.connected')
+
+  wrapper.unmount()
+  wrapper = mount(DashboardPage, { global: { plugins: [createPinia()] } })
+  await flushPromises()
+  expect(wrapper.get('.topo-status.ok').text()).toBe('dashboard.runningOk')
+  expect(wrapper.get('.topo .node .pill').text()).toBe('common.connected')
+})
+
 it('leaves the loading slots unlabeled and renders the chassis order from the response', async () => {
   let reportPorts!: (result: { data: PhysicalPortStatus[] }) => void
   const pending = new Promise<{ data: PhysicalPortStatus[] }>((resolve) => { reportPorts = resolve })

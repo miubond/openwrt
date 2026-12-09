@@ -407,6 +407,7 @@ export interface WifiStatus {
 
 /** 原生首页快照：一次 HTTP 往返，避免重复 hosts() / stations() */
 export interface HomeDashboard {
+  terminalInternetRestricted?: boolean
   system: SystemInfo
   wan: WanStatus
   wifi: WifiStatus

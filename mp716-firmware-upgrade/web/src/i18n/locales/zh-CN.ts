@@ -345,6 +345,7 @@ export default {
     physicalMappingUnverified: '端口角色待核验；P0–P4 为交换机编号',
     topology: '网络拓扑',
     runningOk: '当前网络运行正常',
+    terminalInternetRestricted: '终端已限制上网',
     diagnose: '网络诊断',
     internet: 'Internet',
     router: 'MP716 路由器',

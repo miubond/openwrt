@@ -342,6 +342,7 @@ export default {
     physicalMappingUnverified: '連接埠角色待驗證；P0–P4 為交換器編號',
     topology: '網路拓撲',
     runningOk: '目前網路運行正常',
+    terminalInternetRestricted: '終端已限制上網',
     diagnose: '網路診斷',
     internet: 'Internet',
     router: 'MP716 路由器',

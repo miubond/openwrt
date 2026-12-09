@@ -32,6 +32,7 @@ const bootFailed = ref(false)
 const devicesLoading = ref(false)
 const system = ref<SystemStatusView | null>(null)
 const wan = ref<WanStatusView | null>(null)
+const terminalInternetRestricted = ref(false)
 const wifi = ref<WifiStatusView | null>(null)
 const physicalPorts = ref<PhysicalPortStatus[]>([])
 const devices = ref<DeviceView[]>([])
@@ -153,6 +154,7 @@ async function load(quiet = false) {
       }
       system.value = toSystemStatusView(data.system, st)
       wan.value = toWanStatusView(data.wan)
+      terminalInternetRestricted.value = data.terminalInternetRestricted === true
       wifi.value = toWifiStatusView(data.wifi)
       physicalPorts.value = data.physicalPorts
       devices.value = data.devices.map(toDeviceView)
@@ -175,6 +177,9 @@ async function load(quiet = false) {
       /* 仅旧固件无 home/dashboard 时回退多请求 */
     }
   }
+
+  if (seq !== loadSeq) return
+  terminalInternetRestricted.value = false
 
   /** 各接口独立落地：谁先返回谁先填卡片，不再整页等齐 */
   const infoTask = api.getSystemInfo().then((res) => {
@@ -289,7 +294,9 @@ onUnmounted(() => {
     <template v-else-if="showShell">
       <UiCard class="mb topo-card" icon="network" :title="t('dashboard.topology')">
         <template #extra>
-          <span v-if="ready" class="pill ok topo-status">{{ t('dashboard.runningOk') }}</span>
+          <span v-if="ready" class="pill topo-status" :class="terminalInternetRestricted ? 'warn' : 'ok'" role="status">
+            {{ t(terminalInternetRestricted ? 'dashboard.terminalInternetRestricted' : 'dashboard.runningOk') }}
+          </span>
           <span v-else class="skel skel-pill" aria-hidden="true" />
         </template>
         <template #actions>
