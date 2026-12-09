@@ -60,7 +60,14 @@ def verify(image, unsquashfs, web_report, staged_root):
         # Compare the delivered API, CGI and policy byte for byte with staging.
         for name in sorted(paths):
             result = root / name
-            if result.is_symlink() or digest(result) != digest(staged_root / name):
+            staged = staged_root / name
+            if name == "etc/rc.d/S12mp716-kmodloader-ram":
+                expected = Path("../init.d/mp716-kmodloader-ram")
+                if (staged.is_symlink() and result.is_symlink()
+                        and staged.readlink() == result.readlink() == expected):
+                    continue
+                raise ValueError(f"Invalid module-loader startup link in SquashFS: {name}")
+            if result.is_symlink() or digest(result) != digest(staged):
                 raise ValueError(f"Overlay mismatch in SquashFS: {name}")
         return {
             "image_sha256": digest(image),
