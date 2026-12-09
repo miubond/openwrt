@@ -600,7 +600,6 @@ export interface FirmwareVerificationReport {
   code: number
   signature_checked: boolean
   flash_write: boolean
-  firmware_version?: string
   bytes_programmed?: number
   erased?: boolean
   detail?: string
@@ -659,14 +658,6 @@ export interface QosConfig {
   uploadKbps: number
 }
 
-export type FirmwareServiceState = 'ready' | 'waiting' | 'disabled'
-
-export interface FirmwareServices {
-  wifi: FirmwareServiceState
-  ssh: FirmwareServiceState
-  agent: FirmwareServiceState
-}
-
 export interface PreLoginConfig {
   /** 1 表示仍在首次向导流程 */
   firstBoot: number
@@ -674,9 +665,6 @@ export interface PreLoginConfig {
   needAuthorized: number
   companyName?: string
   sysMode?: number
-  firmwareVersion?: string
-  firmwareBoot?: { state: string; expectedVersion: string }
-  firmwareServices?: FirmwareServices
 }
 
 export interface LoginParams {

@@ -10,6 +10,7 @@ native_entries=(usr/sbin/uhttpd sbin/rpcd usr/bin/ucode usr/bin/jsonfilter
 	etc/init.d/mp716-admin etc/init.d/mp716-vpn etc/init.d/mp716-timefix etc/init.d/mp716-cloud-report
 	etc/rc.d/S18mp716-admin etc/rc.d/S59mp716-vpn etc/rc.d/S99mp716-timefix etc/rc.d/S99mp716-cloud-report
 	etc/init.d/mp716-wifi-recover etc/rc.d/S98mp716-wifi-recover usr/share/mp716/wifi-recover.sh
+	etc/init.d/mp716-kmodloader-ram etc/rc.d/S12mp716-kmodloader-ram
 	etc/config/mp716_cloud etc/uci-defaults/99-mp716-cloud-report
 	etc/config/dropbear etc/init.d/dropbear etc/rc.d/S19dropbear usr/sbin/dropbear
 	etc/uci-defaults/95-mp716-ssh-lan

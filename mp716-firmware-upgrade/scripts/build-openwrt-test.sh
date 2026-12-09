@@ -169,6 +169,15 @@ sed -i 's/\r$//' "$package/Makefile" "$package/files/usr/sbin/mp716-sysupgrade" 
 export MP716_SOURCE_DIR="$project"
 export MP716_IMAGE_PROFILE="$profile"
 
+# Build the MP716-specific onboard-PHY fix into wifi-scripts. An exported
+# Image Builder then carries the same wifi-scripts package as the full build.
+mac80211_source=package/network/config/wifi-scripts/files-ucode/lib/netifd/wireless/mac80211.sh
+if ! grep -Fq '// MP716 onboard PHY initialization' "$mac80211_source"; then
+	python3 "$project/scripts/patch-mp716-wifi-init.py" "$mac80211_source" "$mac80211_source.mp716"
+	chmod --reference="$mac80211_source" "$mac80211_source.mp716"
+	mv "$mac80211_source.mp716" "$mac80211_source"
+fi
+
 cat > .config <<'CONFIG'
 CONFIG_DEVEL=y
 CONFIG_BROKEN=y
@@ -198,7 +207,7 @@ CONFIG_BUSYBOX_CUSTOM=y
 CONFIG_BUSYBOX_CONFIG_RX=y
 CONFIG
 else
-	echo CONFIG_TARGET_ROOTFS_SQUASHFS=y >> .config
+	printf '%s\n' CONFIG_TARGET_ROOTFS_SQUASHFS=y CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256 >> .config
 fi
 if [ -n "$web_input" ]; then
 	cat >> .config <<'CONFIG'
@@ -272,6 +281,7 @@ if [ "$serial_rx" -eq 1 ]; then
 	grep -Fxq '# CONFIG_TARGET_ROOTFS_SQUASHFS is not set' .config
 else
 	required_config+=(CONFIG_TARGET_ROOTFS_SQUASHFS)
+	grep -Fxq CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256 .config
 fi
 if [ -n "$web_input" ]; then
 	grep -Fxq '# CONFIG_PACKAGE_MAC80211_DEBUGFS is not set' .config || {

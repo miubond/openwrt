@@ -21,6 +21,10 @@ tree=${trees[0]%/}
 config="$inputs/openwrt.config"
 grep -Fxq 'CONFIG_TARGET_ramips_mt76x8_DEVICE_yunxm_mp716=y' "$config"
 grep -Fxq 'CONFIG_IB_STANDALONE=y' "$config"
+grep -Fxq 'CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=256' "$config" || {
+  echo 'Use an MP716 Image Builder exported with 256 KiB SquashFS blocks.' >&2
+  exit 1
+}
 if grep -Eq '^CONFIG_PACKAGE_(strongswan([^=]*)|xl2tpd|pptpd|ppp-mod-(pptp|pppol2tp))=y$' "$config"; then
   echo 'This Image Builder uses the old VPN profile; use a builder for the OpenVPN/WireGuard image.' >&2
   exit 1

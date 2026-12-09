@@ -25,6 +25,7 @@ uci() {
     esac
 }
 ubus() {
+    if [ "$3" = list ]; then echo hostapd; return; fi
     case "$4.$5" in
         hostapd.phy0-ap0.get_status) echo "$AP_STATUS" ;;
         hostapd.phy0-ap0.get_clients) echo "$AP_CLIENTS" ;;
@@ -34,7 +35,9 @@ ubus() {
 }
 jsonfilter() {
     case "$4" in
-        @.radio0.up) echo true ;;
+        @.radio0.up) echo "$RADIO_UP" ;;
+        @.radio0.retry_setup_failed) echo "$SETUP_FAILED" ;;
+        @.radio0.pending) echo false ;;
         @.status|@.clients) printf '%s\n' "$2" ;;
     esac
 }
@@ -62,26 +65,31 @@ class WifiBootRecoverTests(unittest.TestCase):
             self.assertEqual(result.stderr, b'')
             self.assertFalse(marker.exists())
 
-    def test_only_the_failed_idle_ap_is_restarted(self):
-        failing_boot = '\n'.join([START_FAILURE, AP_ENABLED, BEACON_ERROR])
+    def test_retries_only_a_current_setup_failure(self):
+        stale_log = "\n".join([START_FAILURE, AP_ENABLED, BEACON_ERROR])
         cases = {
-            'failure': (failing_boot, '{}', 'ENABLED', '0', ['down radio0', 'up radio0']),
-            'healthy': (AP_ENABLED, '{}', 'ENABLED', '0', []),
-            'beacon_error_only': (AP_ENABLED + '\n' + BEACON_ERROR, '{}', 'ENABLED', '0', []),
-            'has_clients': (failing_boot, '{"client":{}}', 'ENABLED', '0', []),
-            'clients_unknown': (failing_boot, '', 'ENABLED', '0', []),
-            'still_starting': (failing_boot, '{}', 'COUNTRY_UPDATE', '0', []),
-            'disabled': (failing_boot, '{}', 'ENABLED', '1', []),
+            "recovered": ("true", "true", "ENABLED", "0", []),
+            "still_starting": ("true", "true", "COUNTRY_UPDATE", "0", []),
+            "current_failure": ("false", "true", "", "0", ["up radio0", "up radio0"]),
+            "no_setup_failure": ("false", "false", "", "0", []),
+            "disabled": ("false", "true", "", "1", []),
         }
-        script = SCRIPT.read_text().replace('/sbin/wifi', 'wifi').replace('"$poll" -lt 84', '"$poll" -lt 8').replace(
-            '$(awk -F:', '$(mock_root -F:', 1
-        )
-        script = (DEVICES + '\nmock_root() { echo configured; }\n' + script).encode()
-        for name, (log, clients, status, disabled, expected) in cases.items():
-            with self.subTest(name=name):
-                result = subprocess.run(
-                    [SHELL], input=script, capture_output=True, check=True, timeout=20,
-                    env={**os.environ, 'BOOT_LOG': log, 'AP_CLIENTS': clients,
-                         'AP_STATUS': status, 'RADIO_DISABLED': disabled},
-                )
-                self.assertEqual(result.stdout.decode().splitlines(), expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            phy = Path(tmp) / "index"
+            phy.touch()
+            script = SCRIPT.read_text().replace("/sbin/wifi", "wifi")
+            script = script.replace('"$poll" -lt 84', '"$poll" -lt 8')
+            script = script.replace("/sys/class/ieee80211/phy0/index", shlex.quote(phy.as_posix()))
+            script = script.replace("$(awk -F:", "$(mock_root -F:", 1)
+            stubs = DEVICES + "\nmock_root() { echo configured; }\nsleep() { :; }\n"
+            for name, (up, failed, ap, disabled, expected) in cases.items():
+                with self.subTest(name=name):
+                    proc = subprocess.run(
+                        [SHELL], input=(stubs + script).encode(), capture_output=True,
+                        timeout=20,
+                        env={**os.environ, "BOOT_LOG": stale_log, "RADIO_UP": up,
+                             "SETUP_FAILED": failed, "AP_STATUS": ap,
+                             "RADIO_DISABLED": disabled},
+                    )
+                    self.assertEqual(proc.returncode, 1 if name == "current_failure" else 0)
+                    self.assertEqual(proc.stdout.decode().splitlines(), expected)

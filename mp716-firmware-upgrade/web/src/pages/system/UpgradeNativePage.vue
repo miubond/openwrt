@@ -6,10 +6,8 @@ import UiCard from '@/components/UiCard.vue'
 import UiButton from '@/components/UiButton.vue'
 import UiModal from '@/components/UiModal.vue'
 import LoadingState from '@/components/LoadingState.vue'
-import FirmwareServicesStatus from '@/components/FirmwareServicesStatus.vue'
 import { ApiCallError, formatApiError, getRouterApi, unwrap } from '@/api'
 import type { FirmwareInfo, FirmwareVerificationReport } from '@/api'
-import type { FirmwareServices } from '@/api/types'
 import {
   readVerificationReport,
   isSignedVersionRejection,
@@ -26,7 +24,6 @@ const uploading = ref(false)
 const applying = ref(false)
 const keepSettings = ref(true)
 const info = ref<FirmwareInfo | null>(null)
-const bootServices = ref<FirmwareServices>()
 const file = ref<File | null>(null)
 const fileName = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -61,15 +58,8 @@ function show(value?: string) {
 
 async function load() {
   loading.value = true
-  const api = getRouterApi()
-  void api.getPreLoginConfig(true).then((result) => {
-    if (!result.ok) return
-    const { firmwareBoot, firmwareVersion, firmwareServices } = result.data
-    if (firmwareBoot?.state === 'SUCCESS' && firmwareVersion === firmwareBoot.expectedVersion)
-      bootServices.value = firmwareServices
-  }).catch(() => {})
   try {
-    info.value = unwrap(await api.getFirmwareInfo())
+    info.value = unwrap(await getRouterApi().getFirmwareInfo())
   } catch (e) {
     toast.error(formatApiError(e, t))
   } finally {
@@ -173,7 +163,6 @@ async function runVerify() {
 async function runApply() {
   confirmOpen.value = false
   if (!jobId.value) return
-  const expectedVersion = verification.value?.firmware_version
   applying.value = true
   try {
     const result = unwrap(
@@ -186,7 +175,7 @@ async function runApply() {
     if (result.flashWrite) {
       outcome.value = t('upgrade.applySubmitted')
       toast.success(outcome.value)
-      await router.push({ name: 'sys-reboot', query: { wait: '1', upgrade: '1', version: expectedVersion } })
+      await router.push({ name: 'sys-reboot', query: { wait: '1' } })
       return
     }
     toast.error(result.message || t('upgrade.checkRejected'))
@@ -211,10 +200,6 @@ onMounted(() => void load())
   <div>
     <LoadingState v-if="loading" />
     <UiCard v-else :title="t('upgrade.cardTitle')">
-      <section v-if="bootServices" class="upgrade-boot-services">
-        <p>{{ t('sysReboot.upgradeBooted') }}</p>
-        <FirmwareServicesStatus :services="bootServices" />
-      </section>
       <div class="upgrade-form">
         <div class="row">
           <div class="label">{{ t('upgrade.model') }}</div>
@@ -325,15 +310,6 @@ onMounted(() => void load())
 </template>
 
 <style scoped>
-.upgrade-boot-services {
-  margin-bottom: 16px;
-}
-
-.upgrade-boot-services p {
-  margin: 0 0 4px;
-  font-weight: 500;
-}
-
 .upgrade-form {
   max-width: 720px;
 }

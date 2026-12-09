@@ -177,8 +177,8 @@ export class DeviceRouterAdapter implements RouterAPI {
     return this.call<HomeDashboard>('home/dashboard', undefined, 'GET', { timeoutMs: 28_000 })
   }
 
-  getPreLoginConfig(includeUpgradeServices = false) {
-    return this.call<PreLoginConfig>(includeUpgradeServices ? 'auth/prelogin?upgrade=1' : 'auth/prelogin')
+  getPreLoginConfig() {
+    return this.call<PreLoginConfig>('auth/prelogin')
   }
   login(params: LoginParams) {
     return this.call<LoginResult>('auth/login', params)

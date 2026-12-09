@@ -219,6 +219,7 @@ def stage(
     for source, destination, mode in (
         ("dropbear.config", "etc/config/dropbear", 0o600),
         ("95-mp716-ssh-lan", "etc/uci-defaults/95-mp716-ssh-lan", 0o755),
+        ("mp716-kmodloader-ram.init", "etc/init.d/mp716-kmodloader-ram", 0o755),
         ("mp716-wifi-recover.init", "etc/init.d/mp716-wifi-recover", 0o755),
         ("wifi-recover.sh", "usr/share/mp716/wifi-recover.sh", 0o755),
     ):
@@ -226,6 +227,10 @@ def stage(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(Path(__file__).with_name(source).read_bytes().replace(b"\r\n", b"\n"))
         path.chmod(mode)
+    ram_loader_start = root / "etc/rc.d/S12mp716-kmodloader-ram"
+    ram_loader_start.parent.mkdir(parents=True, exist_ok=True)
+    ram_loader_start.unlink(missing_ok=True)
+    ram_loader_start.symlink_to("../init.d/mp716-kmodloader-ram")
     wireless_defaults = root / "etc/uci-defaults/97-mp716-wireless-defaults"
     wireless_defaults.write_bytes(Path(__file__).with_name(wireless_defaults.name).read_bytes().replace(b"\r\n", b"\n"))
     wireless_defaults.chmod(0o755)

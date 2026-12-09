@@ -1,0 +1,41 @@
+#!/bin/sh /etc/rc.common
+
+START=12
+
+loader=/sbin/kmodloader
+ram_dir=/tmp/mp716-kmodloader-ram
+
+ram_loader_mounted() {
+	awk -v target="$loader" -v source="${ram_dir#/tmp}/kmodloader" '
+		$4 == source && $5 == target { found = 1 }
+		END { exit !found }
+	' /proc/self/mountinfo
+}
+
+start() {
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = yunxm,mp716 ] || return 0
+	ram_loader_mounted && return 0
+	[ "$(readlink /sbin/modprobe)" = "$loader" ] || return 1
+	if awk -v target="$loader" '$5 == target { found = 1 } END { exit !found }' /proc/self/mountinfo; then
+		return 1
+	fi
+
+	(umask 077 && mkdir "$ram_dir") || return 1
+	if cp "$loader" "$ram_dir/kmodloader" &&
+		chmod 0755 "$ram_dir/kmodloader" &&
+		cmp -s "$loader" "$ram_dir/kmodloader" &&
+		mount -o bind "$ram_dir/kmodloader" "$loader"; then
+		logger -t mp716-kmodloader-ram 'Using a RAM copy of the existing module loader'
+	else
+		rm -f "$ram_dir/kmodloader"
+		rmdir "$ram_dir"
+		return 1
+	fi
+}
+
+stop() {
+	ram_loader_mounted || return 0
+	umount "$loader" || return 1
+	rm -f "$ram_dir/kmodloader"
+	rmdir "$ram_dir"
+}

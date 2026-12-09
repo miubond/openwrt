@@ -605,16 +605,6 @@ export default {
     waitElapsed: 'Elapsed {time}',
     waitHint: 'Usually 3–5 minutes. Wi-Fi may drop and return; reconnect to this device’s Wi-Fi if needed. This page checks automatically.',
     waitGoLogin: 'Go to login',
-    upgradeBooted: 'The new firmware has started',
-    upgradeFailed: 'The device reports that the upgrade did not take effect. Sign in to see the result.',
-    services: {
-      wifi: 'Wi-Fi interface',
-      ssh: 'SSH listening port',
-      agent: 'Agent report receipt',
-      ready: 'Ready',
-      waiting: 'Waiting',
-      disabled: 'Disabled',
-    },
   },
   sysReset: {
     subtitle: 'All settings will be restored to factory defaults. Proceed with caution.',

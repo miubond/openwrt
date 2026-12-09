@@ -599,16 +599,6 @@ export default {
     waitElapsed: '已等待 {time}',
     waitHint: '通常需要 3～5 分鐘。期間 WiFi 可能斷開又重連，使用 WiFi 時請重新連線到本裝置熱點，本頁會自動偵測。',
     waitGoLogin: '前往登入頁',
-    upgradeBooted: '新韌體已啟動',
-    upgradeFailed: '裝置回報升級未生效，請登入查看這次升級結果。',
-    services: {
-      wifi: 'Wi‑Fi 介面',
-      ssh: 'SSH 監聽連接埠',
-      agent: 'Agent 回報回應',
-      ready: '已就緒',
-      waiting: '等待恢復',
-      disabled: '已關閉',
-    },
   },
   sysReset: {
     subtitle: '所有設定將還原為出廠預設值，請謹慎操作。',
