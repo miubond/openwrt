@@ -97,6 +97,11 @@ def stage(
         if web_root.exists():
             shutil.rmtree(web_root)
         shutil.copytree(web_dist, web_root)
+        # The frontend serves static files as an unprivileged user. Node
+        # output may inherit a restrictive umask from the build runner.
+        web_root.chmod(0o755)
+        for asset in web_root.rglob("*"):
+            asset.chmod(0o755 if asset.is_dir() else 0o644)
     # Serve the same entry at both the management IP and /mp716/.
     shutil.copyfile(root / "www/mp716/index.html", root / "www/index.html")
     gateway = root / "usr/share/mp716/httpd.uc"
