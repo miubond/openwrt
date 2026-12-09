@@ -2,7 +2,7 @@
 import {
 	mac_ok, default_state, normalize_state, bind_cloud_identity, bind_device_identity, bind_command_endpoint, parse_response,
 	build_report, report_json, traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
-	filter_command, report_endpoint, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
+	filter_command, filter_vpn_only_command, report_endpoint, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid, WG_ENC_PREFIX
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
@@ -30,6 +30,11 @@ assert(migration_endpoint(fleet_report_url, other_report_url, [other_report_url]
 assert(!migration_endpoint(fleet_report_url, 'http://backup.example.test/api/v1/router/telemetry', [other_report_url]), 'endpoint_migration_rejects_plaintext');
 assert(!migration_endpoint(fleet_report_url, 'https://backup.example.test/api/v1/router/report', [other_report_url]), 'endpoint_migration_checks_port');
 assert(filter_command({ report_url: same_host_port }).report_url == same_host_port, 'report_url_command_is_validated');
+let vpn_cutoff = filter_vpn_only_command(filter_command({ limitspeed: 1, vpn_status: 0, ssid: 'other', client_max: 10 }));
+assert(vpn_cutoff.limitspeed == 1 && vpn_cutoff.vpn_status == 0 && length(keys(vpn_cutoff)) == 2, 'vpn_only_allows_cutoff_and_vpn_disable');
+let vpn_restore = filter_vpn_only_command(filter_command({ limitspeed: 0, vpn_status: 1 }));
+assert(vpn_restore.limitspeed === 0 && vpn_restore.vpn_status == 1, 'vpn_only_allows_restore_and_vpn_enable');
+assert(length(keys(filter_vpn_only_command(filter_command({ limitspeed: 512 })))) == 0, 'vpn_only_still_rejects_rate_limiting');
 rejects(() => filter_command({ report_url: 'https://vpn.x.cloudlink.hk/redirect' }), 'report_url', 'endpoint_migration_requires_report_path');
 assert(build_report({ DeviceID: '001CA3363CF6', IMEI: '490154203237518', report_url: fleet_report_url }).report_url == fleet_report_url,
 	'heartbeat_advertises_active_https_endpoint');

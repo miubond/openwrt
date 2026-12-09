@@ -19,7 +19,7 @@ import {
 import {
 	mac_ok, default_state, normalize_state, bind_device_identity, bind_command_endpoint, parse_response, report_json,
 	traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
-	filter_command, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
+	filter_command, filter_vpn_only_command, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	WG_ENC_PREFIX, WG_ENC_OVERHEAD, wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
@@ -321,7 +321,7 @@ function enforce_client_max(max) {
 	}
 }
 
-function apply_limitspeed(value, server, port, device) {
+function apply_limitspeed(value, device) {
 	value = int(value);
 	let c = cursor();
 	if (value <= 1) {
@@ -331,24 +331,20 @@ function apply_limitspeed(value, server, port, device) {
 			if (command('/etc/init.d/sqm restart >/dev/null 2>&1').code != 0) die('无法清理限速');
 		}
 		if (value == 0) {
-			command('nft delete table inet mp716_cloud_limit 2>/dev/null || true');
+			if (command('nft list table inet mp716_cloud_limit >/dev/null 2>&1').code == 0 &&
+			    command('nft delete table inet mp716_cloud_limit').code != 0)
+				die('无法解除断网策略');
 			return;
 		}
 	}
 	if (value == 1) {
-		let resolve = command('resolveip -t 5 ' + quote(server) + ' 2>/dev/null');
-		let ips = filter(split(trim(resolve.output || ''), '\n'), (ip) => !!match(ip, /^[0-9A-Fa-f:.]+$/));
-		if (!length(ips)) die('无法解析限速服务器');
 		let rules = command('nft list table inet mp716_cloud_limit >/dev/null 2>&1').code == 0 ? 'delete table inet mp716_cloud_limit\n' : '';
 		rules += 'table inet mp716_cloud_limit {\n  chain forward {\n'
-			+ '    type filter hook forward priority -10; policy accept;\n';
-		for (let ip in ips)
-			rules += sprintf('    iifname "br-lan" %s daddr %s tcp dport %d accept\n', index(ip, ':') >= 0 ? 'ip6' : 'ip', ip, port);
-		// Drop existing as well as new LAN internet flows; router OUTPUT (TCP,
-		// DNS, WG UDP and config download) remains available to the agent.
-		rules += '    iifname "br-lan" oifname != "br-lan" drop\n';
-		rules += '  }\n}\n';
-		writefile('/tmp/mp716-cloud/limit.nft', rules);
+			+ '    type filter hook forward priority -10; policy accept;\n'
+			+ '    iifname "br-lan" oifname != "br-lan" counter drop\n'
+			+ '  }\n}\n';
+		// The agent uses router-local OUTPUT, so the cutoff needs no DNS or LAN exception.
+		if (writefile('/tmp/mp716-cloud/limit.nft', rules) != length(rules)) die('无法暂存断网策略');
 		if (command('nft -f /tmp/mp716-cloud/limit.nft').code != 0) die('断网策略应用失败');
 		return;
 	}
@@ -515,9 +511,7 @@ function apply_command(cmd, state, cfg, bus, command_id) {
 	}
 	bind_command_endpoint(state, cfg.report_url);
 	cmd = { ...state.pending_command, ...cmd };
-	if (cfg.vpn_only)
-		for (let k in keys(cmd))
-			if (index(['vpn_status', 'vpn_file', 'vpn_account', 'vpn_key'], k) < 0) delete cmd[k];
+	if (cfg.vpn_only) cmd = filter_vpn_only_command(cmd);
 	if (cmd.server != null || cmd.port != null) {
 		logmsg('report endpoint changes require local configuration');
 		delete cmd.server;
@@ -541,8 +535,8 @@ function apply_command(cmd, state, cfg, bus, command_id) {
 	} });
 	if (cmd.limitspeed != null)
 		push(queue, { name: 'qos', run: () => {
-			let value = cmd.limitspeed ?? state.limitspeed;
-			apply_limitspeed(value, cfg.server, cfg.port); state.limitspeed = value;
+			apply_limitspeed(cmd.limitspeed);
+			state.limitspeed = cmd.limitspeed;
 		} });
 	if (vpn_fields_present(cmd)) push(queue, { name: 'vpn', run: () => apply_vpn(cmd, state, bus) });
 	// One task per subsystem, serialized with the Web configuration lock.
@@ -599,7 +593,7 @@ function clear_identity_policy(state, cfg, bus) {
 		if (stat(path) && !unlink(path)) die('无法清理旧 WireGuard 配置');
 	}
 	if (state.identity_cleanup.qos) {
-		apply_limitspeed(0, cfg.server, cfg.port);
+		apply_limitspeed(0);
 		if (command('nft list table inet mp716_cloud_limit >/dev/null 2>&1').code == 0)
 			die('无法清理旧身份的限速规则');
 	}
@@ -658,7 +652,7 @@ function reconcile_limitspeed(state, cfg, uplink) {
 		}
 	}
 	unlink(QOS_STAMP);
-	apply_limitspeed(value, cfg.server, cfg.port, uplink?.device);
+	apply_limitspeed(value, uplink?.device);
 	writefile(QOS_STAMP, stamp);
 }
 
@@ -706,10 +700,12 @@ function cmd_health(cfg, id, imei, bus, uplink, force) {
 			if (id == state.device_id && !state.identity_cleanup) {
 				if (bind_command_endpoint(state, cfg.report_url)) save_state(state);
 				if (length(keys(state.pending_command))) state = apply_command(state.pending_command, state, cfg, bus);
-				if (!cfg.vpn_only) {
+				if (!cfg.vpn_only || state.limitspeed == 1) {
 					try { reconcile_limitspeed(state, cfg, uplink); }
 					catch (e) { logmsg('health limitspeed reconciliation failed'); }
-					try { if (state.client_max > 0) apply_client_max(state.client_max); }
+				}
+				if (!cfg.vpn_only && state.client_max > 0) {
+					try { apply_client_max(state.client_max); }
 					catch (e) { logmsg('health client_max reconciliation failed'); }
 				}
 				vpn_reconnect_if_needed(state, bus);

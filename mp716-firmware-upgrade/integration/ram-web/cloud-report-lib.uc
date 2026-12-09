@@ -319,6 +319,16 @@ export function filter_command(command_obj, unknown) {
 	return out;
 };
 
+export function filter_vpn_only_command(cmd) {
+	let out = {};
+	for (let key in ['vpn_status', 'vpn_file', 'vpn_account', 'vpn_key']) {
+		if (cmd[key] != null) out[key] = cmd[key];
+	}
+	if (cmd.limitspeed === 0 || cmd.limitspeed === 1)
+		out.limitspeed = cmd.limitspeed;
+	return out;
+};
+
 // Do not follow redirects: a trusted URL must not redirect to another host.
 export function vpn_url_allowed(url, server) {
 	if (type(url) != 'string' || index(url, '\x00') >= 0 || match(url, /[[:cntrl:][:space:]]/)) return false;
