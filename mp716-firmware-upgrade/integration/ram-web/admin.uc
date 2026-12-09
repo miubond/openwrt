@@ -7,6 +7,7 @@ import { physical_ports, load_mapping } from '/usr/share/mp716/physical-ports.uc
 import { command, ensure_dirs, acquire, release, expire, pending, blocking_pending, dismiss_failed_pending,
 	begin, applied, rollback, get_task, task_view, access_list, apply_access, store, STATE } from '/usr/share/mp716/admin-state.uc';
 import { firmware_version, webui_version } from '/usr/share/mp716/build-meta.uc';
+import { terminal_cutoff_active } from '/usr/share/mp716/cloud-report-lib.uc';
 
 function reject(message, code) { return { error: code || 'VALIDATION', message: message }; }
 function string(value) { return sprintf('%s', value); }
@@ -644,7 +645,7 @@ export function route_admin(bus, method, path, body, token) {
 		if (path == 'home/dashboard') {
 			let data = home_dashboard_cached(bus, c);
 			// Read the active cutoff outside the snapshot cache so policy changes appear on the next refresh.
-			data.terminalInternetRestricted = command('nft list chain inet mp716_cloud_limit forward >/dev/null 2>&1').code == 0;
+			data.terminalInternetRestricted = terminal_cutoff_active(command);
 			return { data };
 		}
 		if (path == 'home/physical-ports') return { data:physical_ports_cached(command, load_mapping()) };

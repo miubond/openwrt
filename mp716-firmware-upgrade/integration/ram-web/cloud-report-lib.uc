@@ -84,6 +84,7 @@ export function default_state() {
 		identity_cleanup: null,
 		pending_command: {},
 		command_ack: 0,
+		pending_qos_ack: 0,
 		command_ack_endpoint: '',
 		endpoint_failed: 0,
 		vpn_status: 0,
@@ -118,6 +119,9 @@ export function normalize_state(doc) {
 	base.serial_num = int(base.serial_num || 0);
 	if (type(base.pending_command) != 'object') base.pending_command = {};
 	if (type(base.command_ack) != 'int' || base.command_ack < 0) base.command_ack = 0;
+	if (type(base.pending_qos_ack) != 'int' || base.pending_qos_ack <= base.command_ack ||
+	    base.pending_command.limitspeed == null)
+		base.pending_qos_ack = 0;
 	if (type(base.endpoint_failed) != 'int' || base.endpoint_failed != base.command_ack)
 		base.endpoint_failed = 0;
 	if (type(base.command_ack_endpoint) != 'string' || length(base.command_ack_endpoint) > 512)
@@ -173,9 +177,43 @@ export function bind_command_endpoint(state, endpoint) {
 	if (state.command_ack_endpoint == endpoint) return false;
 	state.pending_command = {};
 	state.command_ack = 0;
+	state.pending_qos_ack = 0;
 	state.endpoint_failed = 0;
 	state.command_ack_endpoint = endpoint;
 	return true;
+};
+
+export function stage_command_ack(state, command_id) {
+	if (command_id == null) return;
+	if (state.pending_command.limitspeed != null) {
+		state.pending_qos_ack = command_id;
+		return;
+	}
+	state.command_ack = command_id;
+	state.endpoint_failed = 0;
+};
+
+export function apply_pending_qos(state, apply) {
+	let value = state.pending_command.limitspeed;
+	apply(value);
+	state.limitspeed = value;
+	if (state.pending_qos_ack > 0) {
+		state.command_ack = state.pending_qos_ack;
+		state.pending_qos_ack = 0;
+		state.endpoint_failed = 0;
+	}
+};
+
+export function terminal_cutoff_active(run) {
+	let rule = run('nft -n -y list chain inet mp716_cloud_limit forward 2>/dev/null');
+	if (rule.code != 0) return false;
+	let lines = filter(map(split(rule.output, '\n'), (line) => trim(line)), (line) => length(line));
+	return length(lines) == 7 &&
+		lines[0] == 'table inet mp716_cloud_limit {' && lines[1] == 'chain forward {' &&
+		lines[2] == 'type filter hook forward priority -10; policy accept;' &&
+		!!match(lines[3], /^iifname "br-lan" oifname != "br-lan" counter packets [0-9]+ bytes [0-9]+ drop$/) &&
+		!!match(lines[4], /^iifname != "br-lan" oifname "br-lan" counter packets [0-9]+ bytes [0-9]+ drop$/) &&
+		lines[5] == '}' && lines[6] == '}';
 };
 
 export function parse_response(raw, accept_commands) {

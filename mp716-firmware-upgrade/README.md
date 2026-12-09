@@ -4,7 +4,7 @@
 
 正式固件将 OpenWrt、Vue、Native API 和 VPN 打入同一个升级包。生产签名、Image Builder 快速构建和设备验收见 [固件与 Web 联合发布](docs/joint-firmware-release.md)。
 
-3CF6 的 1.0.34 保留配置升级、终端断网、恢复联网与首页提示实测见 [1.0.34 真机验收记录](docs/mp716-1.0.34-device-test.md)。
+3CF6 的 1.0.34 保留配置升级，以及纳入 1.0.35 的断网回执和首页状态修复，见 [3CF6 真机验收记录](docs/mp716-1.0.34-device-test.md)。
 
 ## 构建测试镜像
 
