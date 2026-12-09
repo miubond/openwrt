@@ -4,6 +4,8 @@
 
 正式固件将 OpenWrt、Vue、Native API 和 VPN 打入同一个升级包。生产签名、Image Builder 快速构建和设备验收见 [固件与 Web 联合发布](docs/joint-firmware-release.md)。
 
+3CF6 的 1.0.33 保留配置升级及各项冷启动恢复时间见 [1.0.33 真机验收记录](docs/mp716-1.0.33-device-test.md)。
+
 ## 构建测试镜像
 
 在有 OpenWrt 构建依赖的 Linux 主机上使用下列命令。Vue 构建按 `web/package-lock.json` 安装依赖，需 Node.js 22.12 或更新的 LTS。
