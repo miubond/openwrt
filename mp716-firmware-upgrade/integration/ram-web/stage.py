@@ -242,7 +242,7 @@ def stage(
     migration = Path(__file__).resolve().parents[1] / "migration"
     stock_web_rpcd = root / "usr/share/mp716/mp716-stock-web-rpcd.sh"
     stock_web_rpcd.write_bytes(Path(__file__).with_name("mp716-stock-web-rpcd.sh").read_bytes().replace(b"\r\n", b"\n"))
-    stock_web_rpcd.chmod(0o644)
+    stock_web_rpcd.chmod(0o755)
     for source, destination, mode in (
         ("99-mp716-stock-014", root / "etc/uci-defaults/98-mp716-014-migration", 0o755),
         ("stock-014-migration.uc", gateway.with_name("stock-014-migration.uc"), 0o644),
