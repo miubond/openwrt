@@ -95,6 +95,8 @@ export function default_state() {
 		command_ack: 0,
 		pending_qos_ack: 0,
 		pending_access_ack: 0,
+		command_rejected: 0,
+		command_reject_reason: '',
 		command_ack_endpoint: '',
 		endpoint_failed: 0,
 		vpn_status: 0,
@@ -134,6 +136,12 @@ export function normalize_state(doc) {
 		base.pending_qos_ack = 0;
 	if (type(base.pending_access_ack) != 'int' || base.pending_access_ack <= base.command_ack)
 		base.pending_access_ack = 0;
+	if (type(base.command_rejected) != 'int' || base.command_rejected <= base.command_ack)
+		base.command_rejected = 0;
+	if (type(base.command_reject_reason) != 'string' ||
+	    (base.command_reject_reason != 'access_unsupported' && base.command_reject_reason != 'access_apply_failed'))
+		base.command_reject_reason = '';
+	if (base.command_rejected == 0) base.command_reject_reason = '';
 	if (type(base.endpoint_failed) != 'int' || base.endpoint_failed != base.command_ack)
 		base.endpoint_failed = 0;
 	if (type(base.command_ack_endpoint) != 'string' || length(base.command_ack_endpoint) > 512)
@@ -191,13 +199,35 @@ export function bind_command_endpoint(state, endpoint) {
 	state.command_ack = 0;
 	state.pending_qos_ack = 0;
 	state.pending_access_ack = 0;
+	state.command_rejected = 0;
+	state.command_reject_reason = '';
 	state.endpoint_failed = 0;
 	state.command_ack_endpoint = endpoint;
 	return true;
 };
 
+/** Negative acknowledgement for a remote-access batch that cannot be applied. */
+export function reject_access_command(state, command_id, reason) {
+	if (command_id == null || command_id <= state.command_ack || command_id <= state.command_rejected)
+		return false;
+	if (reason != 'access_unsupported' && reason != 'access_apply_failed')
+		return false;
+	state.command_rejected = command_id;
+	state.command_reject_reason = reason;
+	if (state.pending_access_ack == command_id) {
+		state.pending_access_ack = 0;
+		for (let key in ACCESS_COMMAND_FIELDS)
+			delete state.pending_command[key];
+	}
+	return true;
+};
+
 export function stage_command_ack(state, command_id) {
 	if (command_id == null) return;
+	if (command_id > state.command_rejected) {
+		state.command_rejected = 0;
+		state.command_reject_reason = '';
+	}
 	if (state.pending_access_ack > 0 || access_fields_present(state.pending_command)) {
 		state.pending_access_ack = max(state.pending_access_ack, command_id);
 		state.pending_qos_ack = 0;
@@ -215,6 +245,8 @@ export function complete_access_ack(state) {
 	if (!state.pending_access_ack || length(keys(state.pending_command))) return false;
 	state.command_ack = state.pending_access_ack;
 	state.pending_access_ack = 0;
+	state.command_rejected = 0;
+	state.command_reject_reason = '';
 	state.endpoint_failed = 0;
 	return true;
 };
@@ -443,8 +475,14 @@ export function build_report(fields) {
 	if (type(tunnel) == 'string' && (tunnel == '' || match(tunnel, /^[0-9a-fA-F:.]{1,45}\/[0-9]{1,3}$/)))
 		body.tunnel_runtime_address = tunnel;
 	if (fields.command_ack != null) body.command_ack = fields.command_ack;
+	if (fields.command_rejected > 0 && fields.command_rejected > (fields.command_ack || 0)) {
+		body.command_rejected = fields.command_rejected;
+		if (fields.command_reject_reason == 'access_unsupported' || fields.command_reject_reason == 'access_apply_failed')
+			body.command_reject_reason = fields.command_reject_reason;
+	}
 	if (fields.endpoint_failed > 0 && fields.endpoint_failed == fields.command_ack)
 		body.endpoint_failed = fields.endpoint_failed;
+	if (fields.remote_access_commands === true) body.remote_access_commands = true;
 	if (report_endpoint(fields.report_url, false)?.authenticated) body.report_url = fields.report_url;
 	return body;
 };

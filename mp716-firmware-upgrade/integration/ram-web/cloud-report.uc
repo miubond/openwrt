@@ -20,7 +20,7 @@ import {
 	mac_ok, default_state, normalize_state, bind_device_identity, bind_command_endpoint, parse_response, report_json,
 	traffic_after_delta, limitspeed_scope, vpn_fields_present, vpn_observation,
 	filter_command, filter_vpn_only_command, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
-	stage_command_ack, complete_access_ack, apply_pending_qos, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints,
+	stage_command_ack, complete_access_ack, reject_access_command, apply_pending_qos, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints,
 	access_fields_present, wan_web_ports, root_password_set, shadow_with_root_hash,
 	WG_ENC_PREFIX, WG_ENC_OVERHEAD, wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid
 } from '/usr/share/mp716/cloud-report-lib.uc';
@@ -1060,7 +1060,11 @@ function cmd_prepare(tcp_target) {
 		limitspeed: state.limitspeed,
 		serial_num: state.serial_num,
 		report_url: cfg.authenticated ? cfg.report_url : null,
+		remote_access_commands: cfg.authenticated || null,
 		command_ack: cfg.acknowledge ? (state.command_ack_endpoint == cfg.report_url ? state.command_ack : 0) : null,
+		command_rejected: cfg.acknowledge && state.command_ack_endpoint == cfg.report_url ? state.command_rejected : null,
+		command_reject_reason: cfg.acknowledge && state.command_rejected > state.command_ack ?
+			state.command_reject_reason : null,
 		endpoint_failed: cfg.authenticated && state.command_ack_endpoint == cfg.report_url ? state.endpoint_failed : null,
 		vpn_account: include_credentials ? state.vpn_account : '',
 		vpn_key: include_credentials ? state.vpn_key : '',
@@ -1161,7 +1165,7 @@ function cmd_handle(path) {
 	if (!id || sent_report?.DeviceID != id || sent_report.IMEI !== state.device_imei)
 		die('应答对应的设备身份无效或已变更');
 	let duplicate = resp.command_id != null && state.command_ack_endpoint == cfg.report_url &&
-		resp.command_id <= state.command_ack;
+		resp.command_id <= max(state.command_ack, state.command_rejected);
 	let next = resp.nexttime;
 	if (cfg.commands && resp.command && !duplicate) {
 		if (!acquire()) die('配置忙，请重试');
@@ -1185,7 +1189,15 @@ function cmd_handle(path) {
 			} else {
 				state = apply_command(resp.command, state, cfg, bus, resp.command_id);
 			}
-		} catch (e) { release(); die(e); }
+		} catch (e) {
+			let message = e?.message || e;
+			if (resp.command_id != null && access_fields_present(resp.command) &&
+			    (message == '当前通道不允许远程管理指令' || index(message, '远程管理') >= 0))
+				reject_access_command(state, resp.command_id, 'access_unsupported');
+			release();
+			save_state(state);
+			die(e);
+		}
 		release();
 	}
 	state.amound_start = state.amound_end;

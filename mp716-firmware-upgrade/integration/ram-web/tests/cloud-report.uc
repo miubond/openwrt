@@ -4,7 +4,7 @@ import {
 	build_report, report_json, traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
 	filter_command, filter_vpn_only_command, report_endpoint, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid, WG_ENC_PREFIX,
-	stage_command_ack, complete_access_ack, apply_pending_qos, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints, vpn_observation,
+	stage_command_ack, complete_access_ack, reject_access_command, apply_pending_qos, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints, vpn_observation,
 	ACCESS_COMMAND_FIELDS, wan_web_ports, root_password_set, shadow_with_root_hash
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
@@ -86,6 +86,14 @@ assert(!access_state.pending_access_ack && !complete_access_ack(access_state), '
 rejects(() => filter_command({ report_url: 'https://vpn.x.cloudlink.hk/redirect' }), 'report_url', 'endpoint_migration_requires_report_path');
 assert(build_report({ DeviceID: '001CA3363CF6', IMEI: '490154203237518', report_url: fleet_report_url }).report_url == fleet_report_url,
 	'heartbeat_advertises_active_https_endpoint');
+assert(build_report({ DeviceID: '001CA3363CF6', remote_access_commands: true }).remote_access_commands === true,
+	'https_agent_advertises_remote_access_support');
+let rejected = build_report({ DeviceID: '001CA3363CF6', command_ack: 14, command_rejected: 15, command_reject_reason: 'access_apply_failed' });
+assert(rejected.command_ack == 14 && rejected.command_rejected == 15 && rejected.command_reject_reason == 'access_apply_failed',
+	'rejection_is_separate_from_last_ack');
+let access_reject = { ...default_state(), pending_access_ack: 18, pending_command: { wan_ssh: 1 } };
+assert(reject_access_command(access_reject, 18, 'access_apply_failed') && access_reject.command_rejected == 18 &&
+	!access_reject.pending_access_ack && access_reject.pending_command.wan_ssh == null, 'reject_access_clears_pending_batch');
 assert(wifi_key_reporting(true, true, fleet_report_url, null), 'fleet_https_reports_wifi_key_in_vpn_mode');
 assert(!wifi_key_reporting(true, true, fleet_report_url, '0'), 'preserves_explicit_vpn_mode_opt_out');
 assert(!wifi_key_reporting(true, true, 'https://fixture.invalid/api/v1/router/report', null), 'other_service_uses_existing_vpn_mode_default');
