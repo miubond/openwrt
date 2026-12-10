@@ -4,7 +4,7 @@ import {
 	build_report, report_json, traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
 	filter_command, filter_vpn_only_command, report_endpoint, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid, WG_ENC_PREFIX,
-	stage_command_batch, complete_command_batch, can_apply_vpn_command, sqm_rate, cake_rate_matches, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints, vpn_observation
+	stage_command_batch, complete_command_batch, can_apply_vpn_command, reject_access_batch, wan_web_ports, sqm_rate, cake_rate_matches, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints, vpn_observation
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
 let passed = [];
@@ -31,6 +31,29 @@ assert(migration_endpoint(fleet_report_url, other_report_url, [other_report_url]
 assert(!migration_endpoint(fleet_report_url, 'http://backup.example.test/api/v1/router/telemetry', [other_report_url]), 'endpoint_migration_rejects_plaintext');
 assert(!migration_endpoint(fleet_report_url, 'https://backup.example.test/api/v1/router/report', [other_report_url]), 'endpoint_migration_checks_port');
 assert(filter_command({ report_url: same_host_port }).report_url == same_host_port, 'report_url_command_is_validated');
+let access_batch = default_state();
+stage_command_batch(access_batch, filter_command({ wan_management: 1, wan_ssh: 0 }), 41);
+assert(!complete_command_batch(access_batch), 'access_ack_waits_for_all_operations');
+access_batch.pending_access_failures = 2;
+access_batch = normalize_state(access_batch);
+assert(access_batch.pending_access_failures == 2, 'access_retry_budget_survives_restart');
+reject_access_batch(access_batch, 'access_apply_failed');
+let rejected_access = build_report({ DeviceID: '001CA3363CF6', command_ack: 40, command_rejected: access_batch.command_rejected,
+	command_reject_reason: access_batch.command_reject_reason, remote_access_commands: true });
+assert(rejected_access.command_rejected == 41 && rejected_access.command_reject_reason == 'access_apply_failed' &&
+	rejected_access.remote_access_commands === true && !length(keys(access_batch.pending_command)),
+	'access_failure_is_reported_without_success_ack_or_pending_work');
+assert(build_report({ DeviceID: '001CA3363CF6', remote_access_commands: false }).remote_access_commands === false,
+	'policy_restriction_is_reported_as_an_explicit_false_capability');
+stage_command_batch(access_batch, filter_command({ wan_ssh: 0 }), 42);
+delete access_batch.pending_command.wan_ssh;
+assert(complete_command_batch(access_batch) && access_batch.command_ack == 42 &&
+	!access_batch.command_rejected && !access_batch.command_reject_reason,
+	'next_access_batch_can_complete_after_rejection');
+assert(join(',', wan_web_ports([{ listen_http: '80', listen_https: '[::]:443' }])) == '443' &&
+	!length(wan_web_ports([{ listen_http: '443', listen_https: '[::]:443' }])),
+	'https_ports_exclude_http_and_collisions');
+
 let vpn_cutoff = filter_vpn_only_command(filter_command({ limitspeed: 1, vpn_status: 0, ssid: 'other', client_max: 10 }));
 assert(vpn_cutoff.limitspeed == 1 && vpn_cutoff.vpn_status == 0 && length(keys(vpn_cutoff)) == 2, 'vpn_only_allows_cutoff_and_vpn_disable');
 let vpn_restore = filter_vpn_only_command(filter_command({ limitspeed: 0, vpn_status: 1 }));

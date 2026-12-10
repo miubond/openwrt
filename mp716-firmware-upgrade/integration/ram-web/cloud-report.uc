@@ -3,8 +3,9 @@
  * Report via HTTPS, HTTP telemetry, or TCP on a trusted local network.
  * IMEI: read the modem, or use the hardware IMEI configured by the operator.
  */
-import { readfile, writefile, mkdir, chmod, stat, rename, unlink, glob } from 'fs';
+import { readfile, writefile, mkdir, mkdtemp, chmod, stat, rename, unlink, rmdir, glob } from 'fs';
 import { cursor } from 'uci';
+import { save_web_password_hash, web_login_account, web_password_hash_valid } from '/usr/share/mp716/auth-bootstrap.uc';
 import { connect } from 'ubus';
 import { command, acquire, release, expire, blocking_pending } from '/usr/share/mp716/admin-state.uc';
 import { active_wan_device, active_wan_status } from '/usr/share/mp716/network-values.uc';
@@ -22,6 +23,7 @@ import {
 	filter_command, filter_vpn_only_command, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	stage_command_batch, complete_command_batch, can_apply_vpn_command, sqm_rate, cake_rate_matches, terminal_cutoff_active,
 	wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints,
+	ACCESS_COMMAND_FIELDS, access_fields_present, wan_web_ports, root_password_set, shadow_with_root_hash, reject_access_batch,
 	WG_ENC_PREFIX, WG_ENC_OVERHEAD, wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
@@ -34,6 +36,12 @@ const RESPONSE_FILE = '/tmp/mp716-cloud/response.json';
 const QOS_STAMP = '/tmp/mp716-cloud/limitspeed.scope';
 const CLIENT_MAX_RELOAD = '/tmp/mp716-cloud/client-max.reload';
 const HEALTH_UPLINK = '/tmp/mp716-cloud/health.uplink';
+const WAN_WEB_RULE = 'mp716_wan_web';
+const WAN_SSH_RULE = 'mp716_wan_ssh';
+const STOCK_WEB_RULE = 'mp716_stock_http';
+const WAN_WEB_LABEL = 'MP716-WAN-Web';
+const WAN_SSH_LABEL = 'MP716-WAN-SSH';
+const STOCK_WEB_LABEL = 'Stock-014-HTTP-management';
 const FRAME_MAX = 65536;
 
 function quote(s) {
@@ -614,8 +622,227 @@ function apply_vpn(cmd, state, bus) {
 	save_state(state);
 }
 
+function web_password_set(c) {
+	if (web_login_account(c) == 'admin') return web_password_hash_valid(c.get('rpcd', 'mp716_web', 'password'));
+	return root_password_set(readfile('/etc/shadow'));
+}
+
+function apply_admin_password(hash) {
+	let c = cursor();
+	let separate_web = web_login_account(c) == 'admin';
+	let original = readfile('/etc/shadow');
+	let shadow = shadow_with_root_hash(original, hash);
+	if (shadow == null) die('账号文件中的 root 记录无效');
+	let rpcd = separate_web ? readfile('/etc/config/rpcd') : null;
+	if (separate_web && !rpcd) die('无法读取原 Web 凭据配置');
+	let work = mkdtemp('/etc/.mp716-cloud-password.XXXXXX');
+	if (!work) die('无法创建凭据暂存目录');
+	let root_changed = false, web_attempted = false, keep_backup = false, failure;
+	let staged = work + '/shadow.new', old_root = work + '/shadow.old', old_web = work + '/rpcd.old';
+	try {
+		for (let entry in [[staged, shadow], [old_root, original], ...(separate_web ? [[old_web, rpcd]] : [])]) {
+			if (writefile(entry[0], entry[1]) != length(entry[1]) || !chmod(entry[0], 0600))
+				die('无法暂存管理员凭据');
+		}
+		if (!rename(staged, '/etc/shadow')) die('无法保存 root 密码');
+		root_changed = true;
+		if (separate_web) {
+			web_attempted = true;
+			save_web_password_hash(c, hash);
+		}
+		if (command('/etc/init.d/rpcd restart >/dev/null 2>&1').code != 0)
+			die('无法使旧 Web 会话失效');
+	} catch (e) {
+		failure = e;
+		if (web_attempted && !rename(old_web, '/etc/config/rpcd')) keep_backup = true;
+		if (root_changed && !rename(old_root, '/etc/shadow')) keep_backup = true;
+		if (root_changed) command('/etc/init.d/rpcd restart >/dev/null 2>&1');
+		if (keep_backup) logmsg('password rollback incomplete; preserved ' + work);
+	}
+	unlink(staged);
+	if (!keep_backup) {
+		unlink(old_root);
+		unlink(old_web);
+		rmdir(work);
+	}
+	if (failure) die(failure);
+}
+
+function set_wan_rule(c, name, label, ports) {
+	if (!ports) {
+		if (c.get('firewall', name) && !c.delete('firewall', name))
+			die('无法删除 WAN 放行规则');
+		return;
+	}
+	if (!c.set('firewall', name, 'rule') || !c.set('firewall', name, 'name', label) ||
+		!c.set('firewall', name, 'src', 'wan') || !c.set('firewall', name, 'proto', 'tcp') ||
+		!c.set('firewall', name, 'dest_port', ports) || !c.set('firewall', name, 'target', 'ACCEPT'))
+		die('无法写入 WAN 放行规则');
+	c.delete('firewall', name, 'enabled');
+}
+
+function commit_firewall(c) {
+	if (!c.commit('firewall')) die('无法提交防火墙配置');
+	if (wg_reload_firewall().code != 0) die('防火墙重载失败');
+}
+
+function verify_wan_rule(label, enabled) {
+	let chain = command('nft -n list chain inet fw4 input_wan 2>/dev/null');
+	if (chain.code != 0 || (index(chain.output, '"!fw4: ' + label + '"') >= 0) != enabled)
+		die('运行中的 WAN 放行规则与指令不一致');
+}
+
+function verify_wan_web_state(c, bus, enable) {
+	let addresses = [''];
+	for (let name in ['wan', 'wan_usb', 'wan6']) {
+		let status;
+		try { status = bus.call('network.interface.' + name, 'status', {}); } catch (e) {}
+		if (!status?.up) continue;
+		for (let field in ['ipv4-address', 'ipv6-address'])
+			for (let item in status[field] || [])
+				if (type(item.address) == 'string' && item.address) push(addresses, item.address);
+	}
+	let accessible = false;
+	for (let address in addresses) {
+		let state = wan_management_state(c, address);
+		if (state.web == null) die('无法读取 WAN Web 规则');
+		if (enable && length(filter(state.endpoints, (e) => e.protocol == 'http')))
+			die('已有 WAN 规则放行 HTTP 管理');
+		accessible = accessible || state.web;
+	}
+	if (accessible !== enable)
+		die('WAN Web 管理状态与指令不一致');
+}
+
+// Check the local HTTPS service without credentials. Local certificates may be self-signed.
+function wan_https_ready(ports) {
+	for (let port in ports) {
+		let ready = false;
+		for (let host in ['127.0.0.1', '[::1]']) {
+			let url = sprintf('https://%s:%d/cgi-bin/mp716/auth/prelogin', host, int(port));
+			let response = command('uclient-fetch -q -Y off -T 2 -O - --no-check-certificate ' + quote(url) + ' 2>/dev/null');
+			if (response.code != 0) continue;
+			try {
+				if (json(response.output)?.data?.firmwareVersion == firmware_version()) {
+					ready = true;
+					break;
+				}
+			} catch (e) {}
+		}
+		if (!ready) return false;
+	}
+	return true;
+}
+
+function apply_wan_management(enable, bus) {
+	let c = cursor();
+	let ports = null;
+	if (enable) {
+		if (!web_password_set(c)) die('管理员密码未设置，不能开放 WAN 管理');
+		let sections = [];
+		c.foreach('uhttpd', 'uhttpd', (section) => push(sections, section));
+		ports = wan_web_ports(sections);
+		if (!length(ports)) die('Web 服务没有可单独放行的 HTTPS 监听端口');
+		if (!wan_https_ready(ports)) die('HTTPS 管理服务未就绪');
+	}
+	set_wan_rule(c, STOCK_WEB_RULE, STOCK_WEB_LABEL, null);
+	set_wan_rule(c, WAN_WEB_RULE, WAN_WEB_LABEL, ports);
+	if (enable) verify_wan_web_state(c, bus, true);
+	commit_firewall(c);
+	verify_wan_rule(STOCK_WEB_LABEL, false);
+	verify_wan_rule(WAN_WEB_LABEL, enable);
+	verify_wan_web_state(cursor(), bus, enable);
+}
+
+function dropbear_primary(c) {
+	let primary = c.get('dropbear', 'main') == 'dropbear' ? 'main' : null;
+	if (!primary) c.foreach('dropbear', 'dropbear', (s) => { if (!primary && s.enable != '0') primary = s['.name']; });
+	if (!primary) die('SSH 服务未配置');
+	return primary;
+}
+
+function apply_wan_ssh(enable) {
+	let c = cursor();
+	if (enable && !root_password_set(readfile('/etc/shadow'))) die('root 密码未设置，不能开放 WAN SSH');
+	let primary = dropbear_primary(c);
+	let port = c.get('dropbear', primary, 'Port') || '22';
+	if (enable && (!match(port, /^[0-9]{1,5}$/) || int(port) < 1 || int(port) > 65535)) die('SSH 端口无效');
+	if (!enable) {
+		set_wan_rule(c, WAN_SSH_RULE, WAN_SSH_LABEL, null);
+		commit_firewall(c);
+		verify_wan_rule(WAN_SSH_LABEL, false);
+	}
+	// LAN SSH stays on in both states; 95-mp716-ssh-lan keeps this choice across upgrades.
+	if (enable) {
+		c.delete('dropbear', primary, 'DirectInterface');
+		c.delete('dropbear', primary, 'Interface');
+		if (!c.set('dropbear', primary, 'mp716_wan_ssh', '1')) die('无法记录 WAN SSH 配置');
+	} else {
+		if (!c.set('dropbear', primary, 'DirectInterface', 'lan')) die('无法恢复 LAN SSH 监听');
+		c.delete('dropbear', primary, 'mp716_wan_ssh');
+	}
+	if (!c.commit('dropbear')) die('无法提交 SSH 配置');
+	if (command('/etc/init.d/dropbear reload >/dev/null 2>&1 && /etc/init.d/dropbear running').code != 0)
+		die('SSH 服务重载失败');
+	if (enable) {
+		set_wan_rule(c, WAN_SSH_RULE, WAN_SSH_LABEL, [sprintf('%d', int(port))]);
+		commit_firewall(c);
+		verify_wan_rule(WAN_SSH_LABEL, true);
+	}
+	if (wan_management_state(cursor()).ssh !== enable) die('WAN SSH 状态与指令不一致');
+}
+
+function access_command_allowed(cfg) {
+	return cfg.authenticated && !cfg.vpn_only;
+}
+
+function apply_access_batch(state, cfg, bus) {
+	let cmd = state.pending_command;
+	if (!access_command_allowed(cfg)) {
+		reject_access_batch(state, 'access_unsupported');
+		save_state(state);
+		return false;
+	}
+	try {
+		if (cmd.admin_password_hash != null) {
+			apply_admin_password(cmd.admin_password_hash);
+			delete cmd.admin_password_hash;
+			save_state(state);
+		}
+		if (cmd.wan_management != null) {
+			apply_wan_management(cmd.wan_management == 1, bus);
+			delete cmd.wan_management;
+			save_state(state);
+		}
+		if (cmd.wan_ssh != null) {
+			apply_wan_ssh(cmd.wan_ssh == 1);
+			delete cmd.wan_ssh;
+		}
+	} catch (e) {
+		state.pending_access_failures++;
+		logmsg('remote access task failed');
+		if (state.pending_access_failures >= 3) reject_access_batch(state, 'access_apply_failed');
+	}
+	complete_command_batch(state);
+	save_state(state);
+	return false;
+}
+
 function validate_command(cmd, cfg, command_id) {
 	cmd = filter_command(cmd, () => die('不支持的指令字段'));
+	if (access_fields_present(cmd)) {
+		if (!access_command_allowed(cfg) || !command_id || length(filter(keys(cmd), (key) => index(ACCESS_COMMAND_FIELDS, key) < 0)))
+			die('远程管理需要独立的 HTTPS 指令批次');
+		let c = cursor();
+		if (cmd.wan_management === 1) {
+			let sections = [];
+			c.foreach('uhttpd', 'uhttpd', (section) => push(sections, section));
+			if (!length(wan_web_ports(sections))) die('未配置可用的 WAN HTTPS 管理端口');
+			if (cmd.admin_password_hash == null && !web_password_set(c)) die('管理员密码不可用');
+		}
+		if (cmd.wan_ssh === 1 && cmd.admin_password_hash == null && !root_password_set(readfile('/etc/shadow')))
+			die('root 密码不可用');
+	}
 	if (cmd.key != null) {
 		let plain = b64_decode(cmd.key);
 		if (length(plain) < 8 || length(plain) > 63 || index(plain, '\x00') >= 0 || match(plain, /[\r\n]/)) die('WiFi 密码无效');
@@ -711,6 +938,7 @@ function migrate_report_endpoint(target_url, command_id, cfg, state, bus) {
 
 function apply_pending_command(state, cfg, bus) {
 	let cmd = state.pending_command;
+	if (access_fields_present(cmd)) return apply_access_batch(state, cfg, bus);
 	if (cfg.vpn_only &&
 	    length(keys(filter_vpn_only_command(cmd, cfg.allow_wifi_commands, cfg.allow_qos_commands))) != length(keys(cmd))) {
 		logmsg('待执行指令受当前设备策略限制');
@@ -802,6 +1030,7 @@ function accept_command(incoming, state, cfg, bus, id) {
 		logmsg('拒绝不支持或无效的云控指令');
 		if (cfg.acknowledge && id > 0) {
 			state.command_rejected = id;
+			state.command_reject_reason = access_fields_present(incoming) ? 'access_unsupported' : '';
 			save_state(state);
 		}
 		return false;
@@ -844,6 +1073,11 @@ function clear_identity_policy(state, cfg, bus) {
 			die('无法清理旧身份的限速规则');
 	}
 	if (state.identity_cleanup.client_max || stat(CLIENT_MAX_RELOAD)) apply_client_max(0);
+	let c = cursor();
+	if (c.get('firewall', WAN_WEB_RULE)) apply_wan_management(false, bus);
+	let wan_ssh = !!c.get('firewall', WAN_SSH_RULE);
+	c.foreach('dropbear', 'dropbear', (section) => { if (section.mp716_wan_ssh == '1') wan_ssh = true; });
+	if (wan_ssh) apply_wan_ssh(false);
 	for (let path in [QOS_STAMP, HEALTH_UPLINK, '/tmp/mp716-cloud/last-health', '/tmp/mp716-cloud/last-vpn-attempt'])
 		unlink(path);
 }
@@ -1075,6 +1309,7 @@ function cmd_prepare(tcp_target) {
 		client_max: wifi.client_max,
 		gateway_ipaddr: lan_ip(c),
 		wan_ipaddr,
+		remote_access_commands: access_command_allowed(cfg),
 		wan_management_enabled: management.web,
 		wan_management_protocol: web?.protocol,
 		wan_management_port: web?.port,
@@ -1087,6 +1322,7 @@ function cmd_prepare(tcp_target) {
 		report_url: cfg.authenticated ? cfg.report_url : null,
 		command_ack: cfg.acknowledge ? (state.command_ack_endpoint == cfg.report_url ? state.command_ack : 0) : null,
 		command_rejected: cfg.acknowledge && state.command_ack_endpoint == cfg.report_url ? state.command_rejected : null,
+		command_reject_reason: state.command_reject_reason,
 		endpoint_failed: cfg.authenticated && state.command_ack_endpoint == cfg.report_url ? state.endpoint_failed : null,
 		vpn_account: include_credentials ? state.vpn_account : '',
 		vpn_key: include_credentials ? state.vpn_key : '',

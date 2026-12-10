@@ -1,5 +1,11 @@
 # 云上报 C Agent（OpenWrt + WireGuard）
 
+## 远程管理指令
+
+Agent 心跳用 `remote_access_commands` 声明当前 HTTPS 通道允许远程管理。无此字段、显式关闭或使用 TCP 的设备，云端跳过远程管理指令。WAN Web、WAN SSH 和改密独立下发，和 VPN、限速等批次分别确认。
+
+启用 WAN Web 前，Agent 只选择 HTTPS 端口，并在本机探测 HTTPS 登录接口。关闭时移除旧版迁移保留的 HTTP 放行。整批操作成功后发送 `command_ack`。策略不允许时，设备立即拒绝该批次。运行时失败最多尝试三次，随后通过 `command_rejected` 和 `command_reject_reason` 回报结果，云端继续处理后续指令。
+
 实现两份附件协议。常驻进程为 C；配置执行复用本工程的 ucode/libuci/ubus 模块，共用现有 WireGuard 网络、防火墙和 DNS 逻辑。
 
 新装和旧配置恢复后都需要由管理员配置 `main.report_url` 并启用。HTTPS 使用 `/api/v1/router/report` 完整上报和接收配置。HTTP 使用独立的 `/api/v1/router/telemetry` 更新设备在线快照。此 HTTP 入口需要服务端部署并显式启用，仅供受控网络使用。可信局域网可显式开启兼容 TCP 9527 上报和接收配置。

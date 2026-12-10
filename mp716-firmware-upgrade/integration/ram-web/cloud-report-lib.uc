@@ -1,6 +1,15 @@
 'use strict';
 /** Pure helpers for cloud report (host-testable without ubus/vpn). */
 
+const SHA512_CRYPT = /^\$6\$(rounds=[0-9]{4,9}\$)?[.\/0-9A-Za-z]{1,16}\$[.\/0-9A-Za-z]{86}$/;
+export const ACCESS_COMMAND_FIELDS = ['wan_management', 'wan_ssh', 'admin_password_hash'];
+
+export function access_fields_present(cmd) {
+	for (let key in ACCESS_COMMAND_FIELDS)
+		if (cmd?.[key] != null) return true;
+	return false;
+};
+
 export function mac_ok(value) {
 	return type(value) == 'string' && !!match(lc(value), /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/);
 };
@@ -88,6 +97,8 @@ export function default_state() {
 		pending_wifi_applied: false,
 		pending_vpn_applied: false,
 		command_rejected: 0,
+		command_reject_reason: '',
+		pending_access_failures: 0,
 		command_ack_endpoint: '',
 		endpoint_failed: 0,
 		vpn_status: 0,
@@ -138,6 +149,11 @@ export function normalize_state(doc) {
 		 base.pending_command.key != null || base.pending_command.client_max != null);
 	if (type(base.command_rejected) != 'int' || base.command_rejected <= base.command_ack)
 		base.command_rejected = 0;
+	if (!base.command_rejected || index(['access_unsupported', 'access_apply_failed'], base.command_reject_reason) < 0)
+		base.command_reject_reason = '';
+	if (!base.pending_command_id || !access_fields_present(base.pending_command) ||
+	    type(base.pending_access_failures) != 'int' || base.pending_access_failures < 0)
+		base.pending_access_failures = 0;
 	if (type(base.endpoint_failed) != 'int' || base.endpoint_failed != base.command_ack)
 		base.endpoint_failed = 0;
 	if (type(base.command_ack_endpoint) != 'string' || length(base.command_ack_endpoint) > 512)
@@ -195,6 +211,8 @@ export function bind_command_endpoint(state, endpoint) {
 	state.pending_wifi_applied = false;
 	state.pending_vpn_applied = false;
 	state.command_rejected = 0;
+	state.command_reject_reason = '';
+	state.pending_access_failures = 0;
 	state.endpoint_failed = 0;
 	state.command_ack_endpoint = endpoint;
 	return true;
@@ -205,7 +223,11 @@ export function stage_command_batch(state, cmd, command_id) {
 	state.pending_command_id = command_id || 0;
 	state.pending_wifi_applied = false;
 	state.pending_vpn_applied = false;
-	if (command_id > state.command_rejected) state.command_rejected = 0;
+	state.pending_access_failures = 0;
+	if (command_id > state.command_rejected) {
+		state.command_rejected = 0;
+		state.command_reject_reason = '';
+	}
 };
 
 export function complete_command_batch(state) {
@@ -213,8 +235,19 @@ export function complete_command_batch(state) {
 	state.command_ack = state.pending_command_id;
 	state.pending_command_id = 0;
 	state.command_rejected = 0;
+	state.command_reject_reason = '';
+	state.pending_access_failures = 0;
 	state.endpoint_failed = 0;
 	return true;
+};
+
+export function reject_access_batch(state, reason) {
+	state.command_rejected = state.pending_command_id;
+	state.command_reject_reason = reason;
+	state.pending_command = {};
+	state.pending_command_id = 0;
+	state.pending_access_failures = 0;
+	state.endpoint_failed = 0;
 };
 
 export function can_apply_vpn_command(cmd, cutoff_applied) {
@@ -307,22 +340,61 @@ export function wan_tcp_input_allowed(rule, port, address) {
 		(index(protocols, 'tcp') >= 0 || index(protocols, 'all') >= 0);
 };
 
-export function wan_web_endpoints(section, addresses) {
+export function wan_web_endpoints(section, addresses, include_bound) {
 	let endpoints = [];
 	for (let protocol in ['https', 'http']) {
 		let raw = section['listen_' + protocol];
 		let sockets = type(raw) == 'array' ? raw : split(raw || '', /\s+/);
 		for (let socket in sockets) {
-			let row = match(socket, /^(.*):([0-9]{1,5})$/);
+			let row = match(socket, /^((.*):)?([0-9]{1,5})$/);
 			if (!row) continue;
-			let host = replace(row[1], /^\[|\]$/g, ''), port = int(row[2]);
+			let host = replace(row[2] || '', /^\[|\]$/g, ''), port = int(row[3]);
 			let wildcard = host == '' || (index(['0.0.0.0', '::'], host) >= 0 &&
 				(!length(addresses) || length(filter(addresses, (address) => (index(address, ':') >= 0) == (host == '::'))) > 0));
-			if (port > 0 && port <= 65535 && (wildcard || index(addresses, host) >= 0))
+			if (port > 0 && port <= 65535 && (include_bound || wildcard || index(addresses, host) >= 0))
 				push(endpoints, { protocol, port });
 		}
 	}
 	return endpoints;
+};
+
+// WAN port rules are independent of the listener address and address family.
+export function wan_web_ports(sections) {
+	let ports = [], plaintext = [];
+	for (let section in sections || [])
+		for (let endpoint in wan_web_endpoints(section, [], true))
+			if (endpoint.protocol == 'http') push(plaintext, endpoint.port);
+	for (let section in sections || []) {
+		for (let endpoint in wan_web_endpoints(section, [])) {
+			if (endpoint.protocol != 'https' || index(plaintext, endpoint.port) >= 0) continue;
+			let port = sprintf('%d', endpoint.port);
+			if (index(ports, port) < 0) push(ports, port);
+		}
+	}
+	return sort(ports, (a, b) => int(a) - int(b));
+};
+
+export function root_password_set(shadow) {
+	for (let row in split(shadow || '', '\n')) {
+		let fields = split(row, ':');
+		if (fields[0] == 'root') return !!match(fields[1] || '', /^\$[0-9A-Za-z]+\$.+$/);
+	}
+	return false;
+};
+
+// Returns null unless the file has exactly one root record.
+export function shadow_with_root_hash(shadow, hash) {
+	if (type(shadow) != 'string' || type(hash) != 'string' || !match(hash, SHA512_CRYPT)) return null;
+	let rows = split(shadow, '\n'), roots = 0;
+	for (let i = 0; i < length(rows); i++) {
+		let fields = split(rows[i], ':');
+		if (fields[0] != 'root') continue;
+		if (length(fields) < 2) return null;
+		fields[1] = hash;
+		rows[i] = join(':', fields);
+		roots++;
+	}
+	return roots == 1 ? join('\n', rows) : null;
 };
 
 export function wan_ssh_port(section) {
@@ -389,7 +461,7 @@ export function build_report(fields) {
 	if (type(fields.vpn_last_handshake) == 'int' && fields.vpn_last_handshake >= 0)
 		body.vpn_last_handshake = fields.vpn_last_handshake;
 	if (type(fields.wan_ipaddr) == 'string') body.wan_ipaddr = fields.wan_ipaddr;
-	for (let field in ['wan_management_enabled', 'wan_ssh_management_enabled'])
+	for (let field in ['wan_management_enabled', 'wan_ssh_management_enabled', 'remote_access_commands'])
 		if (type(fields[field]) == 'bool') body[field] = fields[field];
 	if (type(fields.vpn_probe_state) == 'string' && match(fields.vpn_probe_state, /^(ok|fail|skipped)$/))
 		body.vpn_probe_state = fields.vpn_probe_state;
@@ -416,8 +488,10 @@ export function build_report(fields) {
 	if (type(tunnel) == 'string' && (tunnel == '' || match(tunnel, /^[0-9a-fA-F:.]{1,45}\/[0-9]{1,3}$/)))
 		body.tunnel_runtime_address = tunnel;
 	if (fields.command_ack != null) body.command_ack = fields.command_ack;
-	if (fields.command_rejected > 0 && fields.command_rejected > (fields.command_ack || 0))
+	if (fields.command_rejected > 0 && fields.command_rejected > (fields.command_ack || 0)) {
 		body.command_rejected = fields.command_rejected;
+		if (fields.command_reject_reason) body.command_reject_reason = fields.command_reject_reason;
+	}
 	if (fields.endpoint_failed > 0 && fields.endpoint_failed == fields.command_ack)
 		body.endpoint_failed = fields.endpoint_failed;
 	if (report_endpoint(fields.report_url, false)?.authenticated) body.report_url = fields.report_url;
@@ -466,7 +540,7 @@ export function boot_reset_serial(state) {
 };
 
 const COMMAND_FIELDS = ['ssid','key','hidden','amound_end','limitspeed','client_max',
-	'server','port','report_url','vpn_file','vpn_account','vpn_key','vpn_status'];
+	'server','port','report_url','vpn_file','vpn_account','vpn_key','vpn_status', ...ACCESS_COMMAND_FIELDS];
 
 export function filter_command(command_obj, unknown) {
 	if (type(command_obj) != 'object') die('command 无效');
@@ -476,11 +550,13 @@ export function filter_command(command_obj, unknown) {
 		let v = command_obj[k];
 		if (k == 'report_url') {
 			if (!report_endpoint(v, false)?.authenticated) die('report_url 无效');
+		} else if (k == 'admin_password_hash') {
+			if (type(v) != 'string' || !match(v, SHA512_CRYPT)) die('admin_password_hash 无效');
 		} else if (index(['ssid','key','server','vpn_file','vpn_account','vpn_key'], k) >= 0) {
 			if (type(v) != 'string' || length(v) > (k == 'vpn_file' ? 2048 : 256) || index(v, '\x00') >= 0)
 				die('command 字符串无效: ' + k);
 		} else if (type(v) != 'int' || v < 0 || v > 9007199254740991) die('command 数值无效: ' + k);
-		if ((k == 'hidden' || k == 'vpn_status') && v != 0 && v != 1) die('command 开关无效');
+		if (index(['hidden', 'vpn_status', 'wan_management', 'wan_ssh'], k) >= 0 && v != 0 && v != 1) die('command 开关无效');
 		if (k == 'ssid' && (length(v) < 1 || length(v) > 32)) die('ssid 无效');
 		if (k == 'server' && (!length(v) || length(v) > 253 || !match(v, /^[A-Za-z0-9.:\-]+$/))) die('server 无效');
 		if (k == 'port' && (v < 1 || v > 65535)) die('port 无效');
