@@ -2,8 +2,9 @@
 import {
 	mac_ok, default_state, normalize_state, bind_cloud_identity, bind_device_identity, bind_command_endpoint, parse_response,
 	build_report, report_json, traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
-	filter_command, report_endpoint, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
-	wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid, WG_ENC_PREFIX
+	filter_command, filter_vpn_only_command, report_endpoint, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
+	wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid, WG_ENC_PREFIX,
+	stage_command_ack, apply_pending_qos, terminal_cutoff_active
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
 let passed = [];
@@ -30,6 +31,38 @@ assert(migration_endpoint(fleet_report_url, other_report_url, [other_report_url]
 assert(!migration_endpoint(fleet_report_url, 'http://backup.example.test/api/v1/router/telemetry', [other_report_url]), 'endpoint_migration_rejects_plaintext');
 assert(!migration_endpoint(fleet_report_url, 'https://backup.example.test/api/v1/router/report', [other_report_url]), 'endpoint_migration_checks_port');
 assert(filter_command({ report_url: same_host_port }).report_url == same_host_port, 'report_url_command_is_validated');
+let vpn_cutoff = filter_vpn_only_command(filter_command({ limitspeed: 1, vpn_status: 0, ssid: 'other', client_max: 10 }));
+assert(vpn_cutoff.limitspeed == 1 && vpn_cutoff.vpn_status == 0 && length(keys(vpn_cutoff)) == 2, 'vpn_only_allows_cutoff_and_vpn_disable');
+let vpn_restore = filter_vpn_only_command(filter_command({ limitspeed: 0, vpn_status: 1 }));
+assert(vpn_restore.limitspeed === 0 && vpn_restore.vpn_status == 1, 'vpn_only_allows_restore_and_vpn_enable');
+assert(length(keys(filter_vpn_only_command(filter_command({ limitspeed: 512 })))) == 0, 'vpn_only_still_rejects_rate_limiting');
+const cutoff_chain = 'table inet mp716_cloud_limit {\n chain forward {\n'
+	+ '  type filter hook forward priority -10; policy accept;\n'
+	+ '  iifname "br-lan" oifname != "br-lan" counter packets 1 bytes 128 drop\n'
+	+ '  iifname != "br-lan" oifname "br-lan" counter packets 0 bytes 0 drop\n'
+	+ ' }\n}\n';
+assert(terminal_cutoff_active(() => ({ code: 0, output: cutoff_chain })), 'active_cutoff_requires_both_forward_rules');
+assert(!terminal_cutoff_active(() => ({ code: 1, output: cutoff_chain })), 'failed_rules_query_does_not_show_cutoff');
+let incomplete_chain = replace(cutoff_chain, /iifname !=.+drop/, '');
+assert(!terminal_cutoff_active(() => ({ code: 0, output: incomplete_chain })), 'incomplete_cutoff_does_not_show_active');
+let policy_state = { ...default_state(), command_ack: 10, pending_command: { limitspeed: 1 } };
+stage_command_ack(policy_state, 11);
+rejects(() => apply_pending_qos(policy_state, () => die('rule verification failed')), 'rule verification failed', 'failed_cutoff_application');
+assert(policy_state.command_ack == 10 && policy_state.limitspeed == 0 && policy_state.pending_qos_ack == 11,
+	'failed_cutoff_keeps_prior_ack_and_policy');
+policy_state = boot_reset_serial(normalize_state(policy_state));
+apply_pending_qos(policy_state, (value) => assert(value === 1, 'retries_pending_cutoff_after_boot'));
+assert(policy_state.command_ack == 11 && policy_state.limitspeed == 1 && policy_state.pending_qos_ack == 0,
+	'cutoff_ack_follows_verification');
+policy_state.pending_command = { limitspeed: 0 };
+stage_command_ack(policy_state, 12);
+assert(policy_state.command_ack == 11 && policy_state.pending_qos_ack == 12, 'restore_also_defers_ack');
+apply_pending_qos(policy_state, (value) => assert(value === 0, 'applies_pending_restore'));
+assert(policy_state.command_ack == 12 && policy_state.limitspeed == 0, 'restore_ack_follows_table_removal');
+policy_state.pending_command = { limitspeed: 1 };
+stage_command_ack(policy_state, 13);
+bind_command_endpoint(policy_state, other_report_url);
+assert(policy_state.pending_qos_ack == 0, 'endpoint_change_discards_pending_qos_ack');
 rejects(() => filter_command({ report_url: 'https://vpn.x.cloudlink.hk/redirect' }), 'report_url', 'endpoint_migration_requires_report_path');
 assert(build_report({ DeviceID: '001CA3363CF6', IMEI: '490154203237518', report_url: fleet_report_url }).report_url == fleet_report_url,
 	'heartbeat_advertises_active_https_endpoint');

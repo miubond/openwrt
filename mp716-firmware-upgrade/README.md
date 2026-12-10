@@ -6,6 +6,8 @@
 
 1.0.28 的签名产物、真机 Wi-Fi 检查和待验收项见 [1.0.28 发布候选与验收记录](docs/mp716-1.0.28-release-and-acceptance.md)。
 
+3CF6 的 1.0.33 保留配置升级及各项冷启动恢复时间见 [1.0.33 真机验收记录](docs/mp716-1.0.33-device-test.md)。
+
 ## 构建测试镜像
 
 在有 OpenWrt 构建依赖的 Linux 主机上使用下列命令。Vue 构建按 `web/package-lock.json` 安装依赖，需 Node.js 22.12 或更新的 LTS。
