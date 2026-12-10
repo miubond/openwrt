@@ -21,6 +21,35 @@ if ! /usr/bin/ucode -S /usr/share/mp716/stock-014-migration.uc "$temporary" "$st
 	echo 'MP716: could not apply stock configuration migration' >&2
 	exit 1
 fi
+valid_hash() {
+	case "$1" in *'
+'*) return 1 ;; esac
+	printf '%s\n' "$1" | grep -Eqx '\$1\$[./0-9A-Za-z]{1,8}\$[./0-9A-Za-z]{22}|\$5\$(rounds=[0-9]{4,9}\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{43}|\$6\$(rounds=[0-9]{4,9}\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}'
+}
+# Stock 014 Web logins use a separate shadow "admin" account, not root. Root
+# keeps the migrated hash for SSH. The Web keeps the stock admin password and
+# falls back to the factory account when the stock one is missing or locked.
+web_hash=''
+if [ -n "$stock_state" ]; then
+	web_hash="$(awk -F: '$1 == "admin" { count++; hash = $2 } END { if (count == 1) print hash }' "$stock/shadow")" || exit 1
+	valid_hash "$web_hash" || web_hash=''
+fi
+web_hash_file=/etc/mp716-upgrade/factory-web.sha512
+if [ -z "$web_hash" ] && [ -s "$web_hash_file" ]; then
+	IFS= read -r web_hash < "$web_hash_file" || exit 1
+	valid_hash "$web_hash" || exit 1
+fi
+if [ -n "$web_hash" ] && [ "$(uci -q get rpcd.mp716_web)" != login ]; then
+	uci -q batch <<EOF || exit 1
+set rpcd.mp716_web=login
+set rpcd.mp716_web.username='admin'
+set rpcd.mp716_web.password='$web_hash'
+add_list rpcd.mp716_web.read='*'
+add_list rpcd.mp716_web.write='*'
+commit rpcd
+EOF
+	chmod 0600 /etc/config/rpcd || exit 1
+fi
 if [ -n "$stock_state" ]; then
 	rm -f "$stock"/uci/* "$stock/shadow" || exit 1
 	rmdir "$stock/uci" "$stock" || exit 1

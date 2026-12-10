@@ -8,6 +8,9 @@ assert(web_login_account({ get: () => null }) == 'root', 'legacy Web credentials
 assert(web_login_account({ get: () => 'login' }) == 'admin', 'split Web credentials use the rpcd admin account');
 assert(web_password_hash_valid('$6$salt$' + sprintf('%086d', 0)), 'SHA-512 Web password hash accepted');
 assert(!web_password_hash_valid('$p$root'), 'system account marker cannot enter Web credential backup');
+assert(web_password_hash_valid('$1$salt$' + sprintf('%022d', 0)), 'migrated stock MD5 Web password hash rejected');
+assert(!web_password_hash_valid('$1$salt$' + sprintf('%021d', 0)), 'truncated MD5 Web password hash accepted');
+assert(!web_password_hash_valid('$6$salt$' + sprintf('%086d', 0) + '\n'), 'Web password hash with a line break accepted');
 let lan = { up: true, 'ipv4-address': [{ address: '192.168.1.1', mask: 24 }] };
 assert(setup_lan_client(lan, '192.168.1.1', '192.168.1.2'), 'factory LAN denied');
 assert(!setup_lan_client(lan, '10.251.0.140', '10.251.0.124'), 'WAN allowed');

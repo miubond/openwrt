@@ -10,8 +10,12 @@ export function root_password_unset(shadow) {
 	return false;
 };
 
+// MD5 and SHA-256 hashes arrive from the stock 014 admin account.
 export function web_password_hash_valid(hash) {
-	return type(hash) == 'string' && !!match(hash, /^\$6\$(rounds=[0-9]{4,9}\$)?[.\/0-9A-Za-z]{1,16}\$[.\/0-9A-Za-z]{86}$/);
+	return type(hash) == 'string' && (
+		!!match(hash, /^\$1\$[.\/0-9A-Za-z]{1,8}\$[.\/0-9A-Za-z]{22}$/) ||
+		!!match(hash, /^\$5\$(rounds=[0-9]{4,9}\$)?[.\/0-9A-Za-z]{1,16}\$[.\/0-9A-Za-z]{43}$/) ||
+		!!match(hash, /^\$6\$(rounds=[0-9]{4,9}\$)?[.\/0-9A-Za-z]{1,16}\$[.\/0-9A-Za-z]{86}$/));
 };
 
 export function web_login_account(c) {
