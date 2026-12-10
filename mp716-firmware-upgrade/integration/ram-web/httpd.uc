@@ -5,7 +5,7 @@ import { connect } from 'ubus';
 import { popen, stdin, writefile, unlink, chmod, stat, readfile, mkdir } from 'fs';
 import { cursor } from 'uci';
 import { acquire, release } from '/usr/share/mp716/admin-state.uc';
-import { root_password_unset, setup_lan_client, setup_password_valid, web_login_account } from '/usr/share/mp716/auth-bootstrap.uc';
+import { root_password_unset, setup_lan_client, setup_password_valid, web_login_account, web_login_password_set } from '/usr/share/mp716/auth-bootstrap.uc';
 import { firmware_version, firmware_upload_date } from '/usr/share/mp716/build-meta.uc';
 import { FIRMWARE_MAX_BYTES, stream_firmware_upload, job_status_payload, reverify_job_image, job_get, job_mark_phase, firmware_capacity_check, job_clear_apply_result, with_job_lock, job_can_apply, firmware_boot_result, firmware_service_status } from '/usr/share/mp716/firmware-job.uc';
 import { firmware_verifier_present, firmware_flash_allowed, firmware_policy_payload, flash_gate_confirmed, upgrade_policy } from '/usr/share/mp716/upgrade-policy.uc';
@@ -121,6 +121,8 @@ function login(ubus) {
 		return fail(401, 'UNAUTHORIZED', '用户名或密码错误');
 	if (credentials?.initializePassword === true && setup_password(ubus, password) !== true)
 		return;
+	if (!web_login_password_set(cursor(), readfile('/etc/shadow')))
+		return fail(400, 'VALIDATION', '管理员密码尚未设置，请在有线管理地址完成首次设置');
 	let session = ubus.call('session', 'login', {
 		scope: 'access',
 		username: web_login_account(cursor()),
