@@ -3,7 +3,7 @@ import { cursor } from 'uci';
 import { readfile, writefile, stat, mkdir } from 'fs';
 import { address, pool_bounds, sample_rates } from '/usr/share/mp716/network-values.uc';
 import { sample_cpu } from '/usr/share/mp716/system-values.uc';
-import { physical_ports, load_mapping } from '/usr/share/mp716/physical-ports.uc';
+import { physical_ports, load_mapping, all_lan_links_down } from '/usr/share/mp716/physical-ports.uc';
 import { command, ensure_dirs, acquire, release, expire, pending, blocking_pending, dismiss_failed_pending,
 	begin, applied, rollback, get_task, task_view, access_list, apply_access, store, STATE } from '/usr/share/mp716/admin-state.uc';
 import { firmware_version, webui_version } from '/usr/share/mp716/build-meta.uc';
@@ -188,14 +188,14 @@ function leases() {
 	}
 	return result;
 };
-function hosts(bus, c) {
+function hosts(bus, c, include_wired) {
 	let result = {}, blocked = {};
 	for (let row in access_list()) blocked[uc(row.mac)] = true;
 	let wifi = stations(bus, c, false);
 	for (let row in leases()) result[row.mac] = { id: row.mac, mac: row.mac, ipv4: row.ipv4,
 		hostname: row.hostname || row.mac, interface: 'br-lan', wired: true, online: false,
 		rxBytes: 0, txBytes: 0, lastSeen: '', blocked: blocked[row.mac] == true };
-	let neighbors = command('/sbin/ip -4 neigh show dev br-lan 2>/dev/null').output;
+	let neighbors = include_wired ? command('/sbin/ip -4 neigh show dev br-lan 2>/dev/null').output : '';
 	for (let line in split(neighbors, '\n')) {
 		let m = match(line, /^([^[:space:]]+).*lladdr ([A-Fa-f0-9:]{17})[[:space:]]+.*(REACHABLE|STALE|DELAY|PROBE|PERMANENT)[[:space:]]*$/);
 		if (!m || !ipv4(m[1])) continue;
@@ -249,20 +249,21 @@ function clear_api_cache() {
 	if (stat(API_CACHE_DIR)) command('rm -rf ' + API_CACHE_DIR);
 }
 
-function hosts_cached(bus, c) {
-	let hit = read_api_cache('hosts');
-	if (hit != null) return hit;
-	let data = hosts(bus, c);
-	write_api_cache('hosts', data);
-	return data;
-}
-
 function physical_ports_cached(run, labels) {
 	let hit = read_api_cache('physical_ports');
 	if (hit != null) return hit;
 	let data = physical_ports(run, labels);
 	write_api_cache('physical_ports', data);
 	return data;
+}
+
+function hosts_cached(bus, c, ports) {
+	let wired = !all_lan_links_down(ports ?? physical_ports_cached(command, load_mapping()));
+	let hit = read_api_cache('hosts');
+	if (type(hit) == 'object' && hit.wired == wired && type(hit.rows) == 'array') return hit.rows;
+	let rows = hosts(bus, c, wired);
+	write_api_cache('hosts', { wired, rows });
+	return rows;
 }
 
 function iface_status(bus, c, name) {
@@ -355,12 +356,11 @@ function wifi_status(bus, c, client_count) {
 };
 
 function home_dashboard(bus, c) {
-	let labels = load_mapping();
-	let client_list = hosts_cached(bus, c);
+	let ports = physical_ports_cached(command, load_mapping());
+	let client_list = hosts_cached(bus, c, ports);
 	let wireless_clients = length(filter(client_list, (row) => row.wired == false));
 	return { system: system_info_cached(bus,c), wan: iface_status(bus,c,'wan'),
-		wifi: wifi_status(bus, c, wireless_clients), physicalPorts: physical_ports_cached(command, labels),
-		devices: client_list };
+		wifi: wifi_status(bus, c, wireless_clients), physicalPorts: ports, devices: client_list };
 };
 
 function home_dashboard_cached(bus, c) {
@@ -368,8 +368,9 @@ function home_dashboard_cached(bus, c) {
 	if (hit != null) {
 		// WAN 速率依赖两次采样，整页缓存会冻结 ratesReady/0bps；命中缓存时仍刷新 WAN。
 		hit.wan = iface_status(bus, c, 'wan');
-		let client_list = hosts_cached(bus, c);
-		let wireless_clients = length(filter(client_list, (row) => row.wired == false));
+		hit.physicalPorts = physical_ports_cached(command, load_mapping());
+		hit.devices = hosts_cached(bus, c, hit.physicalPorts);
+		let wireless_clients = length(filter(hit.devices, (row) => row.wired == false));
 		hit.wifi = wifi_status(bus, c, wireless_clients);
 		return hit;
 	}

@@ -59,6 +59,16 @@ export function chassis_port_order(ports) {
 	return ordered;
 };
 
+// The switch's CPU link may stay up while all four external LAN ports are down.
+export function all_lan_links_down(ports) {
+	let down = {};
+	for (let port in ports)
+		if (port.role == 'lan' && port.mappingVerified == true && port.linkKnown == true && port.linkUp === false &&
+		    match(port.label || '', /^LAN[1-4]$/))
+			down[port.label] = true;
+	return length(keys(down)) == 4;
+};
+
 export function physical_ports(run, labels) {
 	let ports=[];
 	// BusyBox popen + inline for-loops are unreliable; use a fixed helper script.

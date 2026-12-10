@@ -1,5 +1,5 @@
 // Pure parser/calibration regressions: no device commands or configuration writes.
-import { parse_switch_link, mapping_labels, physical_ports } from '../physical-ports.uc';
+import { parse_switch_link, mapping_labels, physical_ports, all_lan_links_down } from '../physical-ports.uc';
 let passed=[];
 function assert(ok,name){if(!ok)die(name);push(passed,name);}
 function cmd(text,code){return {output:text,code:code ?? 0};}
@@ -28,6 +28,12 @@ assert(ports[4].role=='unknown' && ports[4].label=='P4' && !ports[4].mappingVeri
 assert(ports[3].linkUp==null && !ports[3].linkKnown,'mapped_port_query_failure_unknown');
 let known = physical_ports(() => cmd('port:0 link:up speed:100baseT full-duplex\nport:1 link:down\nport:2 link:down\nport:3 link:down\nport:4 link:up speed:100baseT full-duplex'),
 	{'0':'LAN1', '1':'LAN2', '2':'LAN3', '3':'LAN4', '4':'WAN'});
+let only_wan = physical_ports(() => cmd('port:0 link:down\nport:1 link:down\nport:2 link:down\nport:3 link:down\nport:4 link:up speed:100baseT full-duplex'),
+	{'0':'LAN1', '1':'LAN2', '2':'LAN3', '3':'LAN4', '4':'WAN'});
+assert(all_lan_links_down(only_wan), 'wired_neighbors_excluded_when_only_wan_is_up');
+assert(!all_lan_links_down(known), 'connected_lan_preserves_wired_neighbors');
+assert(!all_lan_links_down(ports), 'unknown_or_unverified_port_is_not_disconnected');
+assert(!all_lan_links_down(slice(only_wan, 0, 3)), 'incomplete_lan_snapshot_is_not_disconnected');
 let ordered_labels=[];
 for (let port in known) push(ordered_labels,port.label);
 assert(join(',', ordered_labels) == 'LAN4,LAN3,LAN2,LAN1,WAN', 'verified_ports_follow_chassis_order');
