@@ -21,8 +21,10 @@ import {
 	traffic_after_delta, limitspeed_scope, vpn_fields_present, vpn_observation,
 	filter_command, filter_vpn_only_command, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	stage_command_ack, apply_pending_qos, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints,
+	ACCESS_COMMAND_FIELDS, wan_web_ports, root_password_set, shadow_with_root_hash,
 	WG_ENC_PREFIX, WG_ENC_OVERHEAD, wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid
 } from '/usr/share/mp716/cloud-report-lib.uc';
+import { save_web_password_hash, web_login_account, web_password_hash_valid } from '/usr/share/mp716/auth-bootstrap.uc';
 
 const STATE_DIR = '/etc/mp716-cloud';
 const STATE_FILE = STATE_DIR + '/state.json';
@@ -33,6 +35,8 @@ const RESPONSE_FILE = '/tmp/mp716-cloud/response.json';
 const QOS_STAMP = '/tmp/mp716-cloud/limitspeed.scope';
 const CLIENT_MAX_RELOAD = '/tmp/mp716-cloud/client-max.reload';
 const HEALTH_UPLINK = '/tmp/mp716-cloud/health.uplink';
+const WAN_WEB_RULE = 'mp716_wan_web';
+const WAN_SSH_RULE = 'mp716_wan_ssh';
 const FRAME_MAX = 65536;
 
 function quote(s) {
@@ -554,6 +558,85 @@ function apply_vpn(cmd, state, bus) {
 	save_state(state);
 }
 
+function web_password_set(c) {
+	if (web_login_account(c) == 'admin') return web_password_hash_valid(c.get('rpcd', 'mp716_web', 'password'));
+	return root_password_set(readfile('/etc/shadow'));
+}
+
+function apply_admin_password(hash) {
+	let c = cursor();
+	if (web_login_account(c) == 'admin') save_web_password_hash(c, hash);
+	let shadow = shadow_with_root_hash(readfile('/etc/shadow'), hash);
+	if (shadow == null) die('账号文件中的 root 记录无效');
+	let staged = '/etc/shadow.mp716-cloud';
+	if (writefile(staged, shadow) != length(shadow) || !chmod(staged, 0600) || !rename(staged, '/etc/shadow')) {
+		unlink(staged);
+		die('无法保存 root 密码');
+	}
+	// Web sessions live in rpcd memory; ones opened with the old password must not outlive it.
+	if (command('/etc/init.d/rpcd restart >/dev/null 2>&1').code != 0)
+		logmsg('could not close Web sessions after password change');
+}
+
+function set_wan_rule(c, name, label, ports) {
+	if (!ports) {
+		if (c.get('firewall', name)) c.delete('firewall', name);
+		return;
+	}
+	if (!c.set('firewall', name, 'rule') || !c.set('firewall', name, 'name', label) ||
+		!c.set('firewall', name, 'src', 'wan') || !c.set('firewall', name, 'proto', 'tcp') ||
+		!c.set('firewall', name, 'dest_port', ports) || !c.set('firewall', name, 'target', 'ACCEPT'))
+		die('无法写入 WAN 放行规则');
+	c.delete('firewall', name, 'enabled');
+}
+
+function commit_firewall(c) {
+	if (!c.commit('firewall')) die('无法提交防火墙配置');
+	if (wg_reload_firewall().code != 0) die('防火墙重载失败');
+}
+
+function apply_wan_management(enable) {
+	let c = cursor();
+	let ports = null;
+	if (enable) {
+		if (!web_password_set(c)) die('管理员密码未设置，不能开放 WAN 管理');
+		let sections = [];
+		c.foreach('uhttpd', 'uhttpd', (section) => push(sections, section));
+		ports = wan_web_ports(sections);
+		if (!length(ports)) die('Web 服务未监听 WAN 地址');
+	}
+	set_wan_rule(c, WAN_WEB_RULE, 'MP716-WAN-Web', ports);
+	commit_firewall(c);
+}
+
+function dropbear_primary(c) {
+	let primary = c.get('dropbear', 'main') == 'dropbear' ? 'main' : null;
+	if (!primary) c.foreach('dropbear', 'dropbear', (s) => { if (!primary && s.enable != '0') primary = s['.name']; });
+	if (!primary) die('SSH 服务未配置');
+	return primary;
+}
+
+function apply_wan_ssh(enable) {
+	let c = cursor();
+	if (enable && !root_password_set(readfile('/etc/shadow'))) die('root 密码未设置，不能开放 WAN SSH');
+	let primary = dropbear_primary(c);
+	let port = c.get('dropbear', primary, 'Port') || '22';
+	if (!match(port, /^[0-9]{1,5}$/)) die('SSH 端口无效');
+	// LAN SSH stays on in both states; 95-mp716-ssh-lan keeps this choice across upgrades.
+	if (enable) {
+		c.delete('dropbear', primary, 'DirectInterface');
+		c.delete('dropbear', primary, 'Interface');
+		c.set('dropbear', primary, 'mp716_wan_ssh', '1');
+	} else {
+		c.set('dropbear', primary, 'DirectInterface', 'lan');
+		c.delete('dropbear', primary, 'mp716_wan_ssh');
+	}
+	if (!c.commit('dropbear')) die('无法提交 SSH 配置');
+	set_wan_rule(c, WAN_SSH_RULE, 'MP716-WAN-SSH', enable ? [port] : null);
+	commit_firewall(c);
+	if (command('/etc/init.d/dropbear reload >/dev/null 2>&1').code != 0) die('SSH 服务重载失败');
+}
+
 function apply_command(cmd, state, cfg, bus, command_id) {
 	cmd = filter_command(cmd, (k) => logmsg('ignored unknown command field: ' + k));
 	if (cmd.key != null) {
@@ -568,30 +651,49 @@ function apply_command(cmd, state, cfg, bus, command_id) {
 		delete cmd.server;
 		delete cmd.port;
 	}
+	if (!cfg.authenticated) {
+		for (let k in ACCESS_COMMAND_FIELDS) {
+			if (cmd[k] == null) continue;
+			logmsg('access command requires HTTPS: ' + k);
+			delete cmd[k];
+		}
+	}
 	state.pending_command = cmd;
 	stage_command_ack(state, command_id);
 	save_state(state);
 	let queue = [];
+	// The password goes first so a command that also opens WAN access never exposes the old one.
+	if (cmd.admin_password_hash != null)
+		push(queue, { name: 'password', fields: ['admin_password_hash'],
+			run: () => apply_admin_password(cmd.admin_password_hash) });
+	if (cmd.wan_management != null)
+		push(queue, { name: 'wan_web', fields: ['wan_management'], after_password: cmd.wan_management == 1,
+			run: () => apply_wan_management(cmd.wan_management == 1) });
+	if (cmd.wan_ssh != null)
+		push(queue, { name: 'wan_ssh', fields: ['wan_ssh'], after_password: cmd.wan_ssh == 1,
+			run: () => apply_wan_ssh(cmd.wan_ssh == 1) });
 	if (cmd.ssid != null || cmd.key != null || cmd.hidden != null || cmd.client_max != null)
-		push(queue, { name: 'wifi', run: () => {
+		push(queue, { name: 'wifi', fields: ['ssid','key','hidden','client_max'], run: () => {
 			wifi_apply(cmd);
 			if (cmd.client_max != null) { state.client_max = cmd.client_max; enforce_client_max(state.client_max); }
 		} });
-	if (cmd.amound_end != null) push(queue, { name: 'traffic', run: () => {
+	if (cmd.amound_end != null) push(queue, { name: 'traffic', fields: ['amound_end'], run: () => {
 		state.amound_end = cmd.amound_end; state.amound_start = cmd.amound_end;
 		state.traffic_remainder = 0;
 	} });
 	if (cmd.limitspeed != null)
-		push(queue, { name: 'qos', run: () => apply_pending_qos(state, apply_limitspeed) });
-	if (vpn_fields_present(cmd)) push(queue, { name: 'vpn', run: () => apply_vpn(cmd, state, bus) });
+		push(queue, { name: 'qos', fields: ['limitspeed'], run: () => apply_pending_qos(state, apply_limitspeed) });
+	if (vpn_fields_present(cmd))
+		push(queue, { name: 'vpn', fields: ['vpn_file','vpn_status','vpn_account','vpn_key'], run: () => apply_vpn(cmd, state, bus) });
 	// One task per subsystem, serialized with the Web configuration lock.
 	for (let task in queue) {
+		if (task.after_password && state.pending_command.admin_password_hash != null) {
+			logmsg('task waits for password change: ' + task.name);
+			continue;
+		}
 		try {
 			task.run();
-			let fields = task.name == 'wifi' ? ['ssid','key','hidden','client_max'] :
-				task.name == 'traffic' ? ['amound_end'] :
-				task.name == 'qos' ? ['limitspeed'] : ['vpn_file','vpn_status','vpn_account','vpn_key'];
-			for (let k in fields) delete state.pending_command[k];
+			for (let k in task.fields) delete state.pending_command[k];
 			save_state(state);
 		}
 		catch (e) { logmsg('task failed: ' + task.name); }
@@ -643,6 +745,11 @@ function clear_identity_policy(state, cfg, bus) {
 			die('无法清理旧身份的限速规则');
 	}
 	if (state.identity_cleanup.client_max || stat(CLIENT_MAX_RELOAD)) apply_client_max(0);
+	let c = cursor();
+	if (c.get('firewall', WAN_WEB_RULE)) apply_wan_management(false);
+	let wan_ssh = !!c.get('firewall', WAN_SSH_RULE);
+	c.foreach('dropbear', 'dropbear', (s) => { if (s.mp716_wan_ssh == '1') wan_ssh = true; });
+	if (wan_ssh) apply_wan_ssh(false);
 	for (let path in [QOS_STAMP, HEALTH_UPLINK, '/tmp/mp716-cloud/last-health', '/tmp/mp716-cloud/last-vpn-attempt'])
 		unlink(path);
 }

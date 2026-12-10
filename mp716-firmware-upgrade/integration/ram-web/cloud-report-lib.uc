@@ -1,6 +1,8 @@
 'use strict';
 /** Pure helpers for cloud report (host-testable without ubus/vpn). */
 
+const SHA512_CRYPT = /^\$6\$(rounds=[0-9]{4,9}\$)?[.\/0-9A-Za-z]{1,16}\$[.\/0-9A-Za-z]{86}$/;
+
 export function mac_ok(value) {
 	return type(value) == 'string' && !!match(lc(value), /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/);
 };
@@ -287,6 +289,38 @@ export function wan_web_endpoints(section, addresses) {
 	return endpoints;
 };
 
+// Ports uhttpd serves on every address; a WAN firewall rule can only expose these.
+export function wan_web_ports(sections) {
+	let ports = [];
+	for (let section in sections || [])
+		for (let endpoint in wan_web_endpoints(section, []))
+			if (index(ports, sprintf('%d', endpoint.port)) < 0) push(ports, sprintf('%d', endpoint.port));
+	return sort(ports, (a, b) => int(a) - int(b));
+};
+
+export function root_password_set(shadow) {
+	for (let row in split(shadow || '', '\n')) {
+		let fields = split(row, ':');
+		if (fields[0] == 'root') return length(fields) > 1 && length(fields[1]) > 0;
+	}
+	return false;
+};
+
+// Returns null unless the file has exactly one root record.
+export function shadow_with_root_hash(shadow, hash) {
+	if (type(shadow) != 'string' || type(hash) != 'string' || !match(hash, SHA512_CRYPT)) return null;
+	let rows = split(shadow, '\n'), roots = 0;
+	for (let i = 0; i < length(rows); i++) {
+		let fields = split(rows[i], ':');
+		if (fields[0] != 'root') continue;
+		if (length(fields) < 2) return null;
+		fields[1] = hash;
+		rows[i] = join(':', fields);
+		roots++;
+	}
+	return roots == 1 ? join('\n', rows) : null;
+};
+
 export function wan_ssh_port(section) {
 	let binding = section?.DirectInterface || section?.Interface;
 	if (!section || section.enable == '0' || (binding && index(['wan', 'wan6', 'wan_usb'], binding) < 0)) return null;
@@ -426,7 +460,10 @@ export function boot_reset_serial(state) {
 };
 
 const COMMAND_FIELDS = ['ssid','key','hidden','amound_end','limitspeed','client_max',
-	'server','port','report_url','vpn_file','vpn_account','vpn_key','vpn_status'];
+	'server','port','report_url','vpn_file','vpn_account','vpn_key','vpn_status',
+	'wan_management','wan_ssh','admin_password_hash'];
+// These change who can sign in from the Internet, so they need the authenticated HTTPS channel.
+export const ACCESS_COMMAND_FIELDS = ['wan_management', 'wan_ssh', 'admin_password_hash'];
 
 export function filter_command(command_obj, unknown) {
 	if (type(command_obj) != 'object') die('command 无效');
@@ -436,11 +473,13 @@ export function filter_command(command_obj, unknown) {
 		let v = command_obj[k];
 		if (k == 'report_url') {
 			if (!report_endpoint(v, false)?.authenticated) die('report_url 无效');
+		} else if (k == 'admin_password_hash') {
+			if (type(v) != 'string' || !match(v, SHA512_CRYPT)) die('admin_password_hash 无效');
 		} else if (index(['ssid','key','server','vpn_file','vpn_account','vpn_key'], k) >= 0) {
 			if (type(v) != 'string' || length(v) > (k == 'vpn_file' ? 2048 : 256) || index(v, '\x00') >= 0)
 				die('command 字符串无效: ' + k);
 		} else if (type(v) != 'int' || v < 0 || v > 9007199254740991) die('command 数值无效: ' + k);
-		if ((k == 'hidden' || k == 'vpn_status') && v != 0 && v != 1) die('command 开关无效');
+		if (index(['hidden', 'vpn_status', 'wan_management', 'wan_ssh'], k) >= 0 && v != 0 && v != 1) die('command 开关无效');
 		if (k == 'ssid' && (length(v) < 1 || length(v) > 32)) die('ssid 无效');
 		if (k == 'server' && (!length(v) || length(v) > 253 || !match(v, /^[A-Za-z0-9.:\-]+$/))) die('server 无效');
 		if (k == 'port' && (v < 1 || v > 65535)) die('port 无效');
