@@ -2,7 +2,7 @@ name: MP716 Firmware Package
 
 on:
   push:
-    branches: [main, codex/mp716-versioned-artifacts, codex/mp716-vpn-106, codex/mp716-vpn-107]
+    branches: [main, codex/mp716-unified-bin, codex/mp716-versioned-artifacts, codex/mp716-vpn-106, codex/mp716-vpn-107]
     paths:
       - 'mp716-firmware-upgrade/**'
       - '!mp716-firmware-upgrade/docs/**'
