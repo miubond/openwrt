@@ -22,6 +22,17 @@ export function web_login_account(c) {
 	return c.get('rpcd', 'mp716_web') == 'login' ? 'admin' : 'root';
 };
 
+// rpcd accepts any password for an account whose stored hash is empty.
+export function web_login_password_set(c, shadow) {
+	if (web_login_account(c) == 'admin')
+		return web_password_hash_valid(c.get('rpcd', 'mp716_web', 'password'));
+	for (let row in split(shadow || '', '\n')) {
+		let fields = split(row, ':');
+		if (fields[0] == 'root') return length(fields) > 1 && length(fields[1]) > 0;
+	}
+	return false;
+};
+
 export function save_web_password_hash(c, hash) {
 	if (!web_password_hash_valid(hash)) die('Web 管理员密码哈希无效');
 	if (!c.set('rpcd', 'mp716_web', 'login') ||
