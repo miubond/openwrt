@@ -2,6 +2,13 @@
 /** Pure helpers for cloud report (host-testable without ubus/vpn). */
 
 const SHA512_CRYPT = /^\$6\$(rounds=[0-9]{4,9}\$)?[.\/0-9A-Za-z]{1,16}\$[.\/0-9A-Za-z]{86}$/;
+export const ACCESS_COMMAND_FIELDS = ['wan_management', 'wan_ssh', 'admin_password_hash'];
+
+export function access_fields_present(cmd) {
+	for (let key in ACCESS_COMMAND_FIELDS)
+		if (cmd?.[key] != null) return true;
+	return false;
+};
 
 export function mac_ok(value) {
 	return type(value) == 'string' && !!match(lc(value), /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/);
@@ -87,6 +94,7 @@ export function default_state() {
 		pending_command: {},
 		command_ack: 0,
 		pending_qos_ack: 0,
+		pending_access_ack: 0,
 		command_ack_endpoint: '',
 		endpoint_failed: 0,
 		vpn_status: 0,
@@ -124,6 +132,8 @@ export function normalize_state(doc) {
 	if (type(base.pending_qos_ack) != 'int' || base.pending_qos_ack <= base.command_ack ||
 	    base.pending_command.limitspeed == null)
 		base.pending_qos_ack = 0;
+	if (type(base.pending_access_ack) != 'int' || base.pending_access_ack <= base.command_ack)
+		base.pending_access_ack = 0;
 	if (type(base.endpoint_failed) != 'int' || base.endpoint_failed != base.command_ack)
 		base.endpoint_failed = 0;
 	if (type(base.command_ack_endpoint) != 'string' || length(base.command_ack_endpoint) > 512)
@@ -180,6 +190,7 @@ export function bind_command_endpoint(state, endpoint) {
 	state.pending_command = {};
 	state.command_ack = 0;
 	state.pending_qos_ack = 0;
+	state.pending_access_ack = 0;
 	state.endpoint_failed = 0;
 	state.command_ack_endpoint = endpoint;
 	return true;
@@ -187,12 +198,25 @@ export function bind_command_endpoint(state, endpoint) {
 
 export function stage_command_ack(state, command_id) {
 	if (command_id == null) return;
+	if (state.pending_access_ack > 0 || access_fields_present(state.pending_command)) {
+		state.pending_access_ack = max(state.pending_access_ack, command_id);
+		state.pending_qos_ack = 0;
+		return;
+	}
 	if (state.pending_command.limitspeed != null) {
 		state.pending_qos_ack = command_id;
 		return;
 	}
 	state.command_ack = command_id;
 	state.endpoint_failed = 0;
+};
+
+export function complete_access_ack(state) {
+	if (!state.pending_access_ack || length(keys(state.pending_command))) return false;
+	state.command_ack = state.pending_access_ack;
+	state.pending_access_ack = 0;
+	state.endpoint_failed = 0;
+	return true;
 };
 
 export function apply_pending_qos(state, apply) {
@@ -271,37 +295,44 @@ export function wan_tcp_input_allowed(rule, port, address) {
 		(index(protocols, 'tcp') >= 0 || index(protocols, 'all') >= 0);
 };
 
-export function wan_web_endpoints(section, addresses) {
+export function wan_web_endpoints(section, addresses, include_bound) {
 	let endpoints = [];
 	for (let protocol in ['https', 'http']) {
 		let raw = section['listen_' + protocol];
 		let sockets = type(raw) == 'array' ? raw : split(raw || '', /\s+/);
 		for (let socket in sockets) {
-			let row = match(socket, /^(.*):([0-9]{1,5})$/);
+			let row = match(socket, /^((.*):)?([0-9]{1,5})$/);
 			if (!row) continue;
-			let host = replace(row[1], /^\[|\]$/g, ''), port = int(row[2]);
+			let host = replace(row[2] || '', /^\[|\]$/g, ''), port = int(row[3]);
 			let wildcard = host == '' || (index(['0.0.0.0', '::'], host) >= 0 &&
 				(!length(addresses) || length(filter(addresses, (address) => (index(address, ':') >= 0) == (host == '::'))) > 0));
-			if (port > 0 && port <= 65535 && (wildcard || index(addresses, host) >= 0))
+			if (port > 0 && port <= 65535 && (include_bound || wildcard || index(addresses, host) >= 0))
 				push(endpoints, { protocol, port });
 		}
 	}
 	return endpoints;
 };
 
-// Ports uhttpd serves on every address; a WAN firewall rule can only expose these.
+// WAN port rules are independent of the listener address and address family.
 export function wan_web_ports(sections) {
-	let ports = [];
+	let ports = [], plaintext = [];
 	for (let section in sections || [])
-		for (let endpoint in wan_web_endpoints(section, []))
-			if (index(ports, sprintf('%d', endpoint.port)) < 0) push(ports, sprintf('%d', endpoint.port));
+		for (let endpoint in wan_web_endpoints(section, [], true))
+			if (endpoint.protocol == 'http') push(plaintext, endpoint.port);
+	for (let section in sections || []) {
+		for (let endpoint in wan_web_endpoints(section, [])) {
+			if (endpoint.protocol != 'https' || index(plaintext, endpoint.port) >= 0) continue;
+			let port = sprintf('%d', endpoint.port);
+			if (index(ports, port) < 0) push(ports, port);
+		}
+	}
 	return sort(ports, (a, b) => int(a) - int(b));
 };
 
 export function root_password_set(shadow) {
 	for (let row in split(shadow || '', '\n')) {
 		let fields = split(row, ':');
-		if (fields[0] == 'root') return length(fields) > 1 && length(fields[1]) > 0;
+		if (fields[0] == 'root') return !!match(fields[1] || '', /^\$[0-9A-Za-z]+\$.+$/);
 	}
 	return false;
 };
@@ -460,10 +491,7 @@ export function boot_reset_serial(state) {
 };
 
 const COMMAND_FIELDS = ['ssid','key','hidden','amound_end','limitspeed','client_max',
-	'server','port','report_url','vpn_file','vpn_account','vpn_key','vpn_status',
-	'wan_management','wan_ssh','admin_password_hash'];
-// These change who can sign in from the Internet, so they need the authenticated HTTPS channel.
-export const ACCESS_COMMAND_FIELDS = ['wan_management', 'wan_ssh', 'admin_password_hash'];
+	'server','port','report_url','vpn_file','vpn_account','vpn_key','vpn_status', ...ACCESS_COMMAND_FIELDS];
 
 export function filter_command(command_obj, unknown) {
 	if (type(command_obj) != 'object') die('command 无效');

@@ -43,11 +43,11 @@ TCP 周期上报本身承担心跳。每轮新建连接，发一行 JSON，读�
 - TCP 和 HTTPS 从运行接口读取 `vpn_ipaddr`。HTTPS 还保留带前缀的兼容字段 `tunnel_runtime_address`。读取不到运行地址时这两个字段为空。
 - `status != 0` 时按回执 `nexttime` 重试，不执行 command，也不推进成功应答序号和流量基线。`nexttime=0` 表示立即重试。
 - 白名单为 ssid、key、hidden、amound_end、limitspeed、client_max、server、port、vpn_file、vpn_account、vpn_key、vpn_status、wan_management、wan_ssh、admin_password_hash。未知字段仅记录名称；已知字段类型错误则拒绝。缺失字段不变更。
-- 远程管理指令只在 HTTPS 上执行，TCP 收到时丢弃并记录日志；`vpn_only` 设备不执行。出厂默认不开放 WAN 管理，恢复出厂或设备身份变更后关闭由指令打开的 WAN 访问。
-  - `wan_management`：1 新增防火墙规则 `mp716_wan_web`，从 WAN 放行 uhttpd 在所有地址上监听的端口；0 删除该规则。Web 登录账号没有密码时拒绝开放。
+- 远程管理指令只在允许管理指令的 HTTPS 通道执行。TCP 或 `vpn_only` 设备收到这类指令时拒绝该批次。出厂默认关闭 WAN 管理，恢复出厂或设备身份变更后关闭由指令打开的 WAN 访问。
+  - `wan_management`：1 仅放行 uhttpd 的通配 HTTPS 监听端口。端口也由 HTTP 使用或 Web 登录账号无可用密码时，设备拒绝开放。0 删除云端管理规则。两种操作均移除原厂 014 迁移的 HTTP 放行例外，重载后核对规则和管理状态。
   - `wan_ssh`：1 让 dropbear 监听所有地址并新增规则 `mp716_wan_ssh` 放行 SSH 端口；0 恢复仅 LAN 监听并删除规则。LAN SSH 始终可用。root 没有密码时拒绝开放。`dropbear.<主实例>.mp716_wan_ssh=1` 记录该选择，保留配置升级后 `95-mp716-ssh-lan` 不会改回仅 LAN。
-  - `admin_password_hash`：SHA-512 crypt 哈希（`$6$…`），同时设置 Web 管理员与 SSH root 密码，随后重启 rpcd 使旧 Web 会话失效。设备不接收明文。
-  - 同一指令同时改密码和开放 WAN 时先改密码；改密码未成功前不开放 WAN 访问。
+  - `admin_password_hash`：SHA-512 crypt 哈希（`$6$…`），同时设置 Web 管理员与 SSH root 密码。设备预检并暂存原凭据，更新失败或 rpcd 重启失败时恢复原凭据，成功后旧 Web 会话失效。
+  - 同一批次同时改密码和开放 WAN 时先改密码。整批操作完成并通过状态复核后才发送回执，未完成的操作保留待重试。
 - HTTPS 和可信网络 TCP 的 Wi-Fi、流量、限速、VPN 指令按组串行，与 Web 共用配置锁。完成一组保存一次，失败组保留在 `pending_command`，约 30 秒后重试。
 - 支持改址的 Agent 在 HTTPS 心跳中携带当前 `report_url`。后台「下发指令」提交修改过的 `server` 或 `port`，云端合成目标 `command.report_url`，并保留 `https://…/api/v1/router/report` 路径。旧版 `server` 和 `port` 应答保持原有兼容行为。
 - TCP 默认保持原回执行为。服务端支持 `command_id` 时，可在受控网络显式设置 `main.tcp_command_ack=1`，复用 HTTPS 已有的端点绑定回执机制。普通回执确认指令由 Agent 持久化接管。断网及恢复联网在核对实际防火墙规则后推进回执。
