@@ -2,7 +2,7 @@
 // network/firewall service is touched. Key generation cases need /usr/bin/wg.
 import { stat } from 'fs';
 import { wg_key, cidr4, cidr6, ipv6_addr, wg_defaults, wg_missing, wg_service_info, validate_client, validate_server, client_view, server_view,
-	parse_client_conf, peer_client_conf, wg_sync, MASK, WG_CLIENT_IF, WG_SERVER_IF } from '../wireguard.uc';
+	parse_client_conf, parse_cloud_client_conf, peer_client_conf, wg_sync, MASK, WG_CLIENT_IF, WG_SERVER_IF } from '../wireguard.uc';
 import { sync_network } from '../vpn.uc';
 import { defaults, VPN_KINDS } from '../vpn-config.uc';
 
@@ -97,6 +97,16 @@ assert(ic.addresses[0]=='10.8.0.2/24' && ic.addresses[1]=='fd00::2/64' && ic.pee
 rejects(()=>parse_client_conf('[Interface]\nPrivateKey = '+K1+'\nPostUp = iptables -F\n[Peer]\nPublicKey = '+K2+'\nEndpoint = a.b:1\n'),'PostUp','import_rejects_hooks');
 rejects(()=>parse_client_conf('[Interface]\nPrivateKey = '+K1+'\n[Peer]\nPublicKey = '+K2+'\nEndpoint = a.b:1\n[Peer]\nPublicKey = '+K3+'\nEndpoint = c.d:1\n'),'一个','import_single_peer');
 rejects(()=>parse_client_conf('[Interface]\nPrivateKey = '+K1+'\n[Peer]\nPublicKey = '+K2+'\nEndpoint = [2001:db8::1]:51820\n'),'IPv6','import_ipv6_endpoint_rejected');
+let moved='[Interface]\nAddress = 100.64.0.3/32\n\n[Peer]\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 0.0.0.0/0\n';
+let with_probe=moved+'# MP716-Peer-Probe = 100.64.0.1\n';
+let follows_node=parse_cloud_client_conf(with_probe,'10.66.66.1');
+assert(follows_node.routeMode=='split' && follows_node.peer.allowedIPs[0]=='100.64.0.1/32' &&
+	follows_node.probeHost=='100.64.0.1','cloud_switch_replaces_stale_split_target');
+assert(parse_cloud_client_conf(moved,'10.66.66.1').peer.allowedIPs[0]=='10.66.66.1/32',
+	'cloud_profile_without_probe_keeps_legacy_split');
+assert(parse_cloud_client_conf(with_probe,'').routeMode=='global','cloud_probe_preserves_global_route_policy');
+rejects(()=>parse_cloud_client_conf(replace(with_probe,/0\.0\.0\.0\/0/,'10.66.66.1/32'),'10.66.66.1'),
+	'未授权','cloud_probe_must_be_in_authorized_split');
 
 // UCI generation
 let records={network:{},firewall:{}};

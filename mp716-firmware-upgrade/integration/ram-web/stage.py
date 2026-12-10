@@ -168,7 +168,7 @@ def stage(
         "\toption enabled '1'\n"
         "\toption report_url 'https://vpn.x.cloudlink.hk/api/v1/router/report'\n"
         "\toption allow_trusted_tcp '0'\n"
-        "\toption factory_imei_fallback '1'\n"
+        "\toption tcp_command_ack '0'\n"
         "\toption wg_download_host ''\n"
         "\toption secret ''\n"
         "\toption imei ''\n"

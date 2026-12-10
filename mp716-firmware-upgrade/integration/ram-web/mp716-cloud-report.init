@@ -21,10 +21,9 @@ config main 'main'
 	option enabled '1'
 	option report_url 'https://vpn.x.cloudlink.hk/api/v1/router/report'
 	option allow_trusted_tcp '0'
-	option factory_imei_fallback '1'
+	option tcp_command_ack '0'
 	option wg_download_host ''
 	option secret ''
-	option imei ''
 	option imei_at_port ''
 	option imei_qmi_device ''
 EOF
@@ -55,4 +54,7 @@ EOF
 
 service_triggers() {
 	procd_add_reload_trigger mp716_cloud
+	procd_add_config_trigger "config.change" firewall /etc/init.d/mp716-cloud-report report_now
+	procd_add_config_trigger "config.change" uhttpd /etc/init.d/mp716-cloud-report report_now
+	procd_add_config_trigger "config.change" dropbear /etc/init.d/mp716-cloud-report report_now
 }

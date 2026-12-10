@@ -1,11 +1,12 @@
 #!/bin/sh
 # netifd calls hotplug-call iface without a kernel SUBSYSTEM variable.
 case "${HOTPLUG_TYPE:-}:${ACTION:-}" in
-	iface:ifup)
+	iface:ifup|iface:ifdown|iface:ifupdate)
 		case "${INTERFACE:-}" in
 			wan|wan6|wan_usb) ;;
 			*) exit 0 ;;
 		esac
+		[ "$ACTION" != ifupdate ] || [ "${IFUPDATE_ADDRESSES:-0}" = 1 ] || exit 0
 		;;
 	tty:add|usbmisc:add)
 		name="${DEVNAME:-${DEVICENAME:-}}"

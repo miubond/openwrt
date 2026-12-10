@@ -7,20 +7,20 @@ import { readfile, writefile, mkdir, chmod, stat, rename, unlink } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
 import { command, acquire, release, expire, blocking_pending } from '/usr/share/mp716/admin-state.uc';
-import { active_wan_device } from '/usr/share/mp716/network-values.uc';
+import { active_wan_device, active_wan_status } from '/usr/share/mp716/network-values.uc';
 import { request as https_request, telemetry_request } from '/usr/share/mp716/cloud-https.uc';
 import { refresh_cloud_wan_routes } from '/usr/share/mp716/cloud-wan.uc';
 import { read_modem_imei } from '/usr/share/mp716/modem-imei.uc';
 import { firmware_version } from '/usr/share/mp716/build-meta.uc';
 import { models, sync_network } from '/usr/share/mp716/vpn.uc';
 import {
-	parse_client_conf, validate_client, cidr4, wg_defaults, wg_models, wg_context, wg_require, wg_status, WG_CLIENT_IF
+	parse_cloud_client_conf, validate_client, cidr4, ipv6_addr, wg_defaults, wg_models, wg_context, wg_require, wg_status, WG_CLIENT_IF
 } from '/usr/share/mp716/wireguard.uc';
 import {
 	mac_ok, default_state, normalize_state, bind_device_identity, bind_command_endpoint, parse_response, report_json,
-	traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
+	traffic_after_delta, limitspeed_scope, vpn_fields_present, vpn_observation,
 	filter_command, filter_vpn_only_command, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
-	stage_command_ack, apply_pending_qos, terminal_cutoff_active,
+	stage_command_ack, apply_pending_qos, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints,
 	WG_ENC_PREFIX, WG_ENC_OVERHEAD, wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
@@ -95,7 +95,6 @@ function save_state(state) {
 function cloud_cfg(c) {
 	let endpoint = configured_report_endpoint(trim(c.get('mp716_cloud', 'main', 'report_url') || ''),
 		c.get('mp716_cloud', 'main', 'allow_trusted_tcp') == '1');
-	let imei = report_imei(c.get('mp716_cloud', 'main', 'imei'));
 	let authenticated = endpoint?.authenticated == true;
 	return {
 		enabled: !!endpoint && c.get('mp716_cloud', 'main', 'enabled') == '1' &&
@@ -108,18 +107,17 @@ function cloud_cfg(c) {
 		port: endpoint?.port,
 		wg_download_host: trim(c.get('mp716_cloud', 'main', 'wg_download_host') || '') || endpoint?.server,
 		secret: authenticated ? trim(c.get('mp716_cloud', 'main', 'secret') || '') : '',
-		factory_imei_fallback: authenticated && c.get('mp716_cloud', 'main', 'factory_imei_fallback') == '1',
+		acknowledge: authenticated || (endpoint?.transport == 'tcp' && c.get('mp716_cloud', 'main', 'tcp_command_ack') == '1'),
 		vpn_only: authenticated && c.get('mp716_cloud', 'main', 'vpn_only') == '1',
 		report_wifi_key: c.get('mp716_cloud', 'main', 'report_wifi_key'),
 		wg_split_host: trim(c.get('mp716_cloud', 'main', 'wg_split_host') || ''),
-		imei,
 		imei_at_port: trim(c.get('mp716_cloud', 'main', 'imei_at_port') || ''),
 		imei_qmi_device: trim(c.get('mp716_cloud', 'main', 'imei_qmi_device') || ''),
 	};
 }
 
-function current_imei(cfg, id) {
-	return read_modem_imei(cfg.imei_at_port, cfg.imei_qmi_device) || cfg.imei || (cfg.factory_imei_fallback ? id : '');
+function current_imei(cfg) {
+	return report_imei(read_modem_imei(cfg.imei_at_port, cfg.imei_qmi_device));
 }
 
 function factory_device_id() {
@@ -218,6 +216,59 @@ function network_ready(bus) {
 		} catch (e) {}
 	}
 	return length(trim(command('ip -4 route show default 2>/dev/null; ip -6 route show default 2>/dev/null').output || '')) > 0;
+}
+
+function wan_report_address(bus, wan6) {
+	let active;
+	try { active = active_wan_status(bus); } catch (e) {}
+	for (let row in active?.['ipv4-address'] || []) {
+		let address = row.address;
+		if (type(address) == 'string' && address != '0.0.0.0' && cidr4(address + '/32')) return address;
+	}
+	for (let iface in [active, wan6]) {
+		if (!iface?.up) continue;
+		for (let row in iface['ipv6-address'] || []) {
+			let address = row.address;
+			if (type(address) == 'string' && index(address, ':') >= 0 && ipv6_addr(address) &&
+				!match(address, /^(fe[89ab]|ff|::(?:1)?$)/i)) return address;
+		}
+	}
+	return '';
+}
+
+function wan_management_state(c, address) {
+	let state = { web: null, ssh: null, endpoints: null }, rules = [];
+	try {
+		if (!c.foreach('firewall', 'rule', (rule) => push(rules, rule))) return state;
+	} catch (e) { return state; }
+	let listeners = [];
+	try {
+		if (c.foreach('uhttpd', 'uhttpd', (section) => {
+			for (let endpoint in wan_web_endpoints(section, address ? [address] : [])) push(listeners, endpoint);
+		})) {
+			state.endpoints = [];
+			for (let endpoint in listeners) {
+				if (!length(filter(rules, (rule) => wan_tcp_input_allowed(rule, sprintf('%d', endpoint.port), address)))) continue;
+				if (!length(filter(state.endpoints, (entry) => entry.port == endpoint.port && entry.protocol == endpoint.protocol)))
+					push(state.endpoints, endpoint);
+			}
+			state.web = length(state.endpoints) > 0;
+		}
+	} catch (e) {}
+	let ports = [];
+	try {
+		if (c.foreach('dropbear', 'dropbear', (section) => {
+			let port = wan_ssh_port(section);
+			if (port) push(ports, port);
+		})) state.ssh = length(filter(ports, (port) => length(filter(rules, (rule) => wan_tcp_input_allowed(rule, port, address))) > 0)) > 0;
+	} catch (e) {}
+	return state;
+}
+
+function vpn_recent_reconnect_attempt() {
+	let now = int(split(readfile('/proc/uptime') || '0', ' ')[0]);
+	let last = int(readfile('/tmp/mp716-cloud/last-vpn-attempt') || '-1');
+	return last >= 0 && now >= last && now - last < 30;
 }
 
 function decrypt_wg_enc1(body, secret) {
@@ -452,21 +503,8 @@ function wg_apply_client(c, m, bus, cfg) {
 
 function wg_connect_from_conf(bus, raw, enable, save_profile) {
 	wg_require();
-	let input = parse_client_conf(raw).config;
 	let c = cursor();
-	let host = cloud_cfg(c).wg_split_host;
-	if (host) {
-		let target = cidr4(host + '/32');
-		if (!target) die('WireGuard 分流目标无效');
-		let networks = map(input.peer.allowedIPs, cidr4);
-		if (input.routeMode != 'global' && !length(filter(networks,
-			(net) => net && target.value >= net.network && target.value < net.network + net.size)))
-			die('WireGuard 配置未授权分流目标');
-		input.routeMode = 'split';
-		input.useDns = false;
-		input.dns = [];
-		input.peer.allowedIPs = [host + '/32'];
-	}
+	let input = parse_cloud_client_conf(raw, cloud_cfg(c).wg_split_host);
 	input.enabled = true; // Validate even when saving a stopped tunnel.
 	if (input.routeMode == 'global') input.allowGlobalRoute = true;
 	let m = models(c);
@@ -695,7 +733,7 @@ function cmd_health(cfg, id, imei, bus, uplink, force) {
 	if (!force && now >= last && now - last < 30 && readfile(HEALTH_UPLINK, 1024) == scope) return 0;
 	id = id ?? factory_device_id();
 	if (!id) return 0;
-	imei = imei ?? current_imei(cfg, id);
+	imei = imei ?? current_imei(cfg);
 	ensure_report_identity(cfg, id, imei, bus);
 	if (!acquire()) return 0;
 	try {
@@ -723,7 +761,7 @@ function cmd_health(cfg, id, imei, bus, uplink, force) {
 	return 0;
 };
 
-/** Boot: restore traffic/VPN/limitspeed; serial_num restarts at 0. */
+/** Boot: restore traffic, report sequence, VPN and limitspeed. */
 function boot_restore() {
 	let c = cursor();
 	let cfg = cloud_cfg(c);
@@ -731,10 +769,9 @@ function boot_restore() {
 	mkdir(STATE_DIR, 0700);
 	chmod(STATE_DIR, 0700);
 	mkdir('/tmp/mp716-cloud', 0700);
-	save_state(boot_reset_serial(load_state()));
 	let id = factory_device_id();
 	if (!id) return 0;
-	let imei = current_imei(cfg, id);
+	let imei = current_imei(cfg);
 	let bus = connect();
 	ensure_report_identity(cfg, id, imei, bus);
 	if (cfg.commands) {
@@ -789,12 +826,7 @@ function cmd_prepare(tcp_target) {
 		print('ERROR device-id\n');
 		return 1;
 	}
-	let imei = current_imei(cfg, id);
-	if (!imei) {
-		logmsg('valid modem IMEI unavailable; report skipped');
-		print('ERROR imei-required\n');
-		return 1;
-	}
+	let imei = current_imei(cfg);
 	let bus = connect();
 	if (!bus || !network_ready(bus)) {
 		print('NOT_READY\n');
@@ -816,11 +848,16 @@ function cmd_prepare(tcp_target) {
 	let include_credentials = cfg.authenticated && !cfg.vpn_only;
 	let wifi = wifi_fields(c, wifi_key_reporting(cfg.authenticated, cfg.vpn_only, cfg.report_url, cfg.report_wifi_key));
 	let agent_version = command('/usr/sbin/mp716-cloud-agent --version 2>/dev/null');
-	let vpn_status = actual_vpn_status(bus);
+	let model = wg_models(c), runtime;
+	try { runtime = wg_status(bus, model); } catch (e) {}
+	let vpn = vpn_observation(model.wgclient, runtime, vpn_recent_reconnect_attempt());
+	let runtime_prefix = vpn.vpn_iface_up ? actual_vpn_address(bus) : null;
+	let wan_ipaddr = wan_report_address(bus, wan6);
+	let management = wan_management_state(c, wan_ipaddr);
+	let web = filter(management.endpoints || [], (entry) => entry.protocol == 'https')[0] || management.endpoints?.[0];
 	let body = report_json({
 		DeviceID: id,
 		IMEI: imei,
-		allow_factory_id: cfg.factory_imei_fallback,
 		MAC: uc(mac),
 		device_model: 'MP716',
 		firmware_version: firmware_version(),
@@ -833,15 +870,23 @@ function cmd_prepare(tcp_target) {
 		conn_cnt: wifi.conn_cnt,
 		client_max: wifi.client_max,
 		gateway_ipaddr: lan_ip(c),
+		wan_ipaddr,
+		wan_management_enabled: management.web,
+		wan_management_protocol: web?.protocol,
+		wan_management_port: web?.port,
+		wan_management_ports: map(management.endpoints || [], (entry) => entry.port),
+		wan_management_endpoints: management.endpoints,
+		wan_ssh_management_enabled: management.ssh,
 		limitspeed: state.limitspeed,
 		serial_num: state.serial_num,
 		report_url: cfg.authenticated ? cfg.report_url : null,
-		command_ack: cfg.authenticated ? (state.command_ack_endpoint == cfg.report_url ? state.command_ack : 0) : null,
+		command_ack: cfg.acknowledge ? (state.command_ack_endpoint == cfg.report_url ? state.command_ack : 0) : null,
 		endpoint_failed: cfg.authenticated && state.command_ack_endpoint == cfg.report_url ? state.endpoint_failed : null,
 		vpn_account: include_credentials ? state.vpn_account : '',
 		vpn_key: include_credentials ? state.vpn_key : '',
-		vpn_status,
-		tunnel_runtime_address: cfg.authenticated ? (vpn_status ? actual_vpn_address(bus) : '') : null,
+		...vpn,
+		vpn_ipaddr: runtime_prefix ? split(runtime_prefix, '/')[0] : '',
+		tunnel_runtime_address: cfg.authenticated ? (runtime_prefix || '') : null,
 	});
 	mkdir('/tmp/mp716-cloud', 0700);
 	unlink(REPORT_ENDPOINT_FILE);
@@ -863,7 +908,7 @@ function cmd_exchange() {
 		let body = readfile(REPORT_FILE, FRAME_MAX + 1);
 		if (!body || length(body) > FRAME_MAX) die('待上报数据无效');
 		let sent = json(body), id = factory_device_id(), state = bound_report_state(id, cfg.commands);
-		if (!report_imei(sent?.IMEI, cfg.factory_imei_fallback ? id : null) || sent.DeviceID != id || sent.IMEI != state.device_imei)
+		if (!id || sent?.DeviceID != id || sent.IMEI !== state.device_imei)
 			die('待上报设备身份无效或已变更');
 		let response;
 		if (cfg.authenticated) {
@@ -933,7 +978,7 @@ function cmd_handle(path) {
 	if (!sent || length(sent) > FRAME_MAX) die('待上报数据无效');
 	let id = factory_device_id(), state = bound_report_state(id, cfg.commands);
 	let sent_report = json(sent);
-	if (!report_imei(sent_report?.IMEI, cfg.factory_imei_fallback ? id : null) || sent_report.DeviceID != id || sent_report.IMEI != state.device_imei)
+	if (!id || sent_report?.DeviceID != id || sent_report.IMEI !== state.device_imei)
 		die('应答对应的设备身份无效或已变更');
 	let duplicate = resp.command_id != null && state.command_ack_endpoint == cfg.report_url &&
 		resp.command_id <= state.command_ack;

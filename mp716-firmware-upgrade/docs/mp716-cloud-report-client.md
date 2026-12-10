@@ -24,7 +24,7 @@ C 通过固定 argv 调用 ucode。正式 HTTP 与 HTTPS 都由 `exchange` 子�
 
 ## 触发上报
 
-启用云上报并配置上报地址后，Agent 启动时立即尝试上报，随后按服务器返回的 `nexttime` 间隔运行。`wan`、`wan6` 或 `wan_usb` 上线，或者匹配的 QMI 控制设备、已配置的 AT 串口出现时，固件会唤醒正在等待的 Agent。每次上报都需要可用的上联、有效的 Factory Device ID 和模组 IMEI。未取得有效 IMEI 时，Agent 跳过本次上报，并按失败退避周期重试。
+启用云上报后，Agent 启动时立即尝试上报，此后遵循服务端的 `nexttime`。WAN 链路和地址事件、防火墙、uhttpd、Dropbear 的 UCI 配置变更事件，以及匹配的蜂窝模组设备出现时，固件会唤醒 Agent。上报依赖可用的上联和有效的 Factory Device ID。未取得有效模组 IMEI 时仍发送心跳。
 
 TCP 周期上报本身承担心跳。每轮新建连接，发一行 JSON，读取一行应答后关闭连接。连接与应答各有 30 秒超时，传输失败走退避重试。服务端用最近一次上报时间判定在线，连续错过三个上报周期后显示离线。`nexttime=60` 时，对应 180 秒无上报超时。
 
@@ -38,17 +38,21 @@ TCP 周期上报本身承担心跳。每轮新建连接，发一行 JSON，读�
 
 ## 协议与指令
 
-- 请求使用大写 `DeviceID`、`MAC` 和 `IMEI`。`DeviceID` 是 Factory 分区偏移 `0x04` 的出厂 MAC，格式为 12 位大写十六进制，不带冒号。`IMEI` 必填，为通过 Luhn 校验的 15 位模组 IMEI。`amound_start/amound_end` 沿用原拼写。HTTPS 完整上报的 Wi-Fi `key` 使用 Base64 编码。在 `vpn_only=1` 的设备上，默认云端 HTTPS 地址接收 Wi-Fi `key`，自定义 HTTPS 地址可通过 `mp716_cloud.main.report_wifi_key=1` 启用，显式设为 `0` 可关闭此项 VPN 模式上报。该模式省略 VPN 账号密码上报，执行 VPN 指令及 `limitspeed=0/1`。HTTP 和 TCP 的 `key` 保持为空或省略。
+- `DeviceID` 使用 Factory 分区偏移 `0x04` 的出厂 MAC，格式为 12 位大写十六进制，不带冒号。`MAC` 是 LAN MAC。`IMEI` 是通过 Luhn 校验的 15 位模组 IMEI，未取得时填空字符串。TCP 的 `key`、`vpn_account`、`vpn_key` 固定为空字符串。服务端收到空值时保留已保存凭证。HTTPS 原有凭证策略见设备的 `vpn_only` 和 `report_wifi_key` 配置。
 - `device_model` 上报 `MP716`。`firmware_version` 读取当前固件标识，`agent_version` 来自运行的 Agent 二进制。`client_max` 读取启用的无线 AP 的 `max_num_sta`，未配置上限时上报 `0`，没有启用的 AP 时省略。未携带的版本字段保留服务端上次观测值。
-- HTTPS 心跳在 WireGuard 已握手时通过 `tunnel_runtime_address` 上报接口当前地址及前缀，例如 `10.66.66.6/32`。VPN 未连接时上报空字符串，接口地址暂不可读时省略该字段。
+- TCP 和 HTTPS 从运行接口读取 `vpn_ipaddr`。HTTPS 还保留带前缀的兼容字段 `tunnel_runtime_address`。读取不到运行地址时这两个字段为空。
 - `status != 0` 时按回执 `nexttime` 重试，不执行 command，也不推进成功应答序号和流量基线。`nexttime=0` 表示立即重试。
 - 白名单为 ssid、key、hidden、amound_end、limitspeed、client_max、server、port、vpn_file、vpn_account、vpn_key、vpn_status。未知字段仅记录名称；已知字段类型错误则拒绝。缺失字段不变更。
 - HTTPS 和可信网络 TCP 的 Wi-Fi、流量、限速、VPN 指令按组串行，与 Web 共用配置锁。完成一组保存一次，失败组保留在 `pending_command`，约 30 秒后重试。
 - 支持改址的 Agent 在 HTTPS 心跳中携带当前 `report_url`。后台「下发指令」提交修改过的 `server` 或 `port`，云端合成目标 `command.report_url`，并保留 `https://…/api/v1/router/report` 路径。旧版 `server` 和 `port` 应答保持原有兼容行为。
-- 首版 TCP 上报沿用 `status`、`nexttime` 和可选 `command`，不发送 `command_ack`。HTTPS 完整上报保留已有确认扩展，指令和确认编号一起落盘，随后用 `command_ack` 确认同一上报地址的指令批次。
+- TCP 默认保持原回执行为。服务端支持 `command_id` 时，可在受控网络显式设置 `main.tcp_command_ack=1`，复用 HTTPS 已有的端点绑定回执机制。普通回执确认指令由 Agent 持久化接管。断网及恢复联网在核对实际防火墙规则后推进回执。
 - `client_max` 写 `max_num_sta` 并清理超额关联；0 清除限制。
 - `limitspeed=0` 清理本模块的 SQM 和 nftables 规则。`limitspeed=1` 拦截 LAN 终端转发到外网的流量，包含已有连接。LAN 本地访问和路由器自身的上报、DNS、下载及 WireGuard UDP 继续可用。
 - `limitspeed>1` 在实际 WAN 设备配置上下行 SQM。按 KB/s = 1024 bytes/s 转为 kbit/s；需与服务端确认单位。
+
+TCP 和 HTTPS 完整心跳携带 WAN 观测字段。`wan_ipaddr` 优先取当前 WAN IPv4，其次取 IPv6，无地址时为空字符串。Web 和 SSH 管理开关独立上报，读不到对应配置时省略字段。Web 端口取自 uhttpd 监听配置与 WAN 入站放行规则的交集，同时开放 HTTP、HTTPS 时优先 HTTPS。`wan_management_endpoints` 保存协议与端口对，兼容字段为 `wan_management_protocol`、`wan_management_port` 和 `wan_management_ports`。后台根据地址与端口生成管理 URL，IPv6 使用方括号。这些字段表示配置，公网可达性需要独立验证。
+
+`vpn_status` 沿用原始协议的启用定义，0 为未启用，1 为已启用。`vpn_iface_up` 表示接口是否启动，`vpn_last_handshake` 是最近握手的 Unix 秒，`vpn_probe_state` 表示隧道对端探测结果。`vpn_connected=1` 要求接口已启动、180 秒内握手且通过隧道对端探测。只有握手或对端未响应探测时，省略 `vpn_connected`，后者标为 `vpn_state=error`。对端可达仅说明该探测路径可用。`vpn_state` 还支持 `disabled`、`connecting`、`connected`、`reconnecting`、`disconnected` 和 `unknown`。`vpn_protocol` 当前为 `wireguard`。
 
 ## WireGuard
 
@@ -58,11 +62,11 @@ TCP 周期上报本身承担心跳。每轮新建连接，发一行 JSON，读�
 
 当设备配置了 `main.secret`（与服务端 `RouterReport.SharedSecret` 一致）时，下载请求会附带 `X-Router-Secret` 头；响应体须为 **WGENC1** 加密格式：`WGENC1:` + Base64(`nonce[12] || tag[16] || ciphertext`)，密钥为 `SHA256(secret)` 的 AES-256-GCM，空 AAD。未配置 `main.secret` 时仍接受明文以 `[Interface]` 开头的标准 `.conf`（仅建议实验室使用）。服务端加密工具见 `scripts/wgenc_encrypt.py`。
 
-沿用 `mp716wgc` netifd 接口，同时提交 network/firewall。接口 UP、有 Peer、握手年龄 0–180 秒才上报 vpn_status=1。期望状态单独保存。约每 30 秒健康检查并重连，启动后保留 30 秒握手时间。Web 仅展示状态，页面没有配置/启停控件，API 拒绝写入。
+沿用 `mp716wgc` netifd 接口，同时提交 network/firewall。Agent 从应用后的配置读取启用状态。约每 30 秒健康检查并重连，启动后保留 30 秒握手时间。Web 展示配置与运行状态，API 拒绝本地修改。
 
 ## 配置与持久化
 
-新建的 `/etc/config/mp716_cloud` 默认 `enabled=1`，`report_url` 为 `https://vpn.x.cloudlink.hk/api/v1/router/report`，`factory_imei_fallback=1`（无蜂窝模组时用 Factory Device ID 作 IMEI）。共享密钥不写进镜像：在 `/etc/mp716-upgrade/router-report.secret` 放单行 `RouterReport.SharedSecret`（0600，列入 keep），`99-mp716-cloud-report` 或 `/usr/share/mp716/mp716-cloud-bootstrap.sh` 在 `main.secret` 为空时自动导入。部署实验室机可设环境变量 `ROUTER_REPORT_SECRET` 后执行 `deploy-admin.ps1`（见脚本内云配置段）。保留配置升级沿用设备已保存的 UCI。已安装的旧机如仍为 `enabled=0` 或地址为空，按下列命令设置。
+新建的 `/etc/config/mp716_cloud` 默认 `enabled=1`，`report_url` 为 `https://vpn.x.cloudlink.hk/api/v1/router/report`，`tcp_command_ack=0`。应用已有配置的设备沿用已保存的 UCI。若 `main.secret` 为空，初始化脚本从 `/etc/mp716-upgrade/router-report.secret` 导入独立部署的共享密钥。文件权限为 0600。
 
 ### 设置上报地址
 
@@ -83,7 +87,7 @@ uci commit mp716_cloud
 
 启用后在平台按整机 Device ID 核对最近上报时间和回执。若仅更换地址，确认目标入口和认证设置已就绪后执行同一组命令。
 
-Agent 从只读 Factory 分区取得整机 Device ID，并优先从模组读取真实 IMEI。管理员也可在 `main.imei` 配置从该机模组标签核对过的真实 IMEI 作为后备值。无效的历史 `main.imei` 会被忽略。无模组设备可在服务端已支持 Factory Device ID 的 HTTPS 部署中为本机显式启用 `main.factory_imei_fallback=1`。未启用该后备且无有效 IMEI 时，设备等待有效 IMEI 后再上报。
+Agent 从只读 Factory 分区获取整机 Device ID，仅从模组获取 IMEI。服务端须支持以 Device ID 识别空 IMEI 心跳。
 
 对 3CF6 的原厂 014 Flash 备份做离线核对发现，`huayi_dial4gcontrol` 根据 USB 模组型号选择 AT 口，并在初始化时清空 IMEI。`huayi_dial4g` 包含 `AT+CGSN` 和 `huayi_cmd set modem imei`，网页的 `cgi_modem.cgi` 分别识别 `imei` 和 `device_sn`。3CF6 的原厂配置归档包含 `huayi_modem`，其中没有 IMEI 字段。旧原厂云客户端的二进制中可见 `SN`、`MAC` 和 `Key` 等协议字段，`SN` 的实际来源仍待运行时核对。
 
@@ -97,7 +101,11 @@ Agent 从只读 Factory 分区取得整机 Device ID，并优先从模组读取�
 
 `/etc/mp716-cloud/state.json` 保存流量、KB 余数、期望 VPN、展示账号、限速、client_max、身份及未完成指令；`wgclient.conf` 为最后校验通过的配置。目录 0700、文件 0600，列入升级 keep 白名单。损坏的状态文件报错保留，不覆盖为零。每次采样落盘；断电保留最后完成持久化的值，尚未采样流量无法保证完整。
 
-序号在进程启动时清零。累计流量以本次启动的网卡及接口编号作为采样基线，不足 1 KB 的增量保留余数。上联切换后从新接口建立基线，尚未采样的流量无法补计。限速和接入数在健康检查中恢复，限速跟随当前上联。插拔或更换蜂窝模组时，整机 Device ID 和该设备的上报状态保持一致。
+TCP 和 HTTPS 共用本地累计流量和持久化序号，普通 Agent 重启沿用已保存值。服务端按同一设备档案锁定并更新累计流量，以已处理的累计高水位去重。累计流量以网卡和接口编号为采样基线，不足 1 KB 的增量保留余数。上联切换时重新采样，尚未采集的流量无法补计。更换蜂窝模组后继续使用原整机身份。
+
+### 发布与验收状态
+
+先迁移服务端数据库并部署兼容旧报文的接收逻辑，再部署新版 Agent。新版 TCP 真机报文、服务端应答、管理配置事件及跨通道计费实测为 **UNVERIFIED**。
 
 Web 恢复出厂和复位键长按至少 5 秒后松开，都调用 `cloud-factory-reset.sh`，恢复管理的本地配置、凭据及 UCI defaults，保留云配置/状态。这是产品配置复位，不移除额外安装的软件。直接 `firstboot/jffs2reset`、硬件直接清空 overlay 或不保留配置刷机仍会删除这些文件；这些入口需接入同样的保留机制，或板级提供独立持久分区。本次没有修改 MTD/分区布局。
 

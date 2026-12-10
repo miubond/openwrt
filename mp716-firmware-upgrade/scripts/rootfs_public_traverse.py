@@ -28,13 +28,18 @@ MODE_LINE = re.compile(
 def other_may_traverse(mode: str) -> bool:
     if not mode.startswith("d") or len(mode) != 10:
         return False
-    return mode[9] == "x"
+    return mode[9] in "xt"
 
 
 def assert_extracted_tree(root: Path) -> None:
     errors: list[str] = []
     for relative in PUBLIC_TRAVERSE_DIRS:
         path = root if relative == "" else root / relative
+        if relative == "var" and path.is_symlink():
+            if path.readlink().as_posix() not in ("tmp", "/tmp") or (root / "tmp").is_symlink():
+                errors.append("unexpected target for /var symlink")
+                continue
+            path = root / "tmp"
         if not path.exists():
             errors.append(f"missing public path: {relative or '/'}")
             continue
@@ -59,6 +64,9 @@ def _listing_key(prefix: str, relative: str) -> str:
 def audit_mode_listing(listing: Path, *, prefix: str = "") -> None:
     """Parse unsquashfs -ll or cpio -itv lines; prefix is e.g. squashfs-root/."""
     required = {_listing_key(prefix, d): d for d in PUBLIC_TRAVERSE_DIRS}
+    var = _listing_key(prefix, "var")
+    tmp = _listing_key(prefix, "tmp")
+    var_uses_tmp = False
     seen: dict[str, str] = {}
     for raw in listing.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw.strip()
@@ -68,10 +76,16 @@ def audit_mode_listing(listing: Path, *, prefix: str = "") -> None:
         if len(parts) < 2:
             continue
         mode, name = parts[0], parts[-1]
+        if mode.startswith("l") and len(parts) >= 4 and parts[-2] == "->":
+            if parts[-3].removeprefix("./") == var and name in ("tmp", "./tmp", "/tmp"):
+                var_uses_tmp = True
+            continue
         name = name.removeprefix("./")
-        if name not in required:
+        if name not in required and name != tmp:
             continue
         seen[name] = mode
+    if var_uses_tmp and tmp in seen:
+        seen[var] = seen[tmp]
     errors: list[str] = []
     for name, label in required.items():
         mode = seen.get(name)
