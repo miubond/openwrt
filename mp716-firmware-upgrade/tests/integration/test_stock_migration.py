@@ -106,6 +106,23 @@ class StockMigrationTests(unittest.TestCase):
         self.assertNotIn('example-password', str(report))
         self.assertFalse(report['configuration_applied'])
 
+    def test_factory_014_defaults_with_bridged_lan_ifname_and_omitted_wan_ifname_and_macs(self):
+        configs = source()
+        configs['network'][0]['options']['ifname'] = 'eth0.1 ra0'
+        configs['network'][0]['options'].pop('macaddr', None)
+        configs['network'][1]['options'].pop('ifname', None)
+        configs['network'][1]['options'].pop('macaddr', None)
+        configs['huayi_firewall'][0]['options']['remote_enable'] = '0'
+        configs['huayi_firewall'][0]['options']['port'] = '8080'
+        plan, _ = migration.plan(configs)
+        values = {change[1]: change[2] for change in plan['changes'] if change[0] == 'set'}
+        self.assertEqual(values['network.lan.ipaddr'], '192.168.199.1/24')
+        self.assertEqual(values['network.lan.device'], 'br-lan')
+        self.assertEqual(values['network.wan.device'], 'eth0.2')
+        self.assertNotIn('network.lan.macaddr', values)
+        self.assertNotIn('network.wan.macaddr', values)
+        self.assertEqual(values['wireless.default_radio0.ssid'], 'Example AP')
+
     def test_active_unsupported_vpn_blocks_plan(self):
         configs = source()
         configs['openvpn'][0]['options']['enabled'] = '1'

@@ -3,21 +3,23 @@
 . /lib/functions/system.sh
 [ "$(board_name)" = yunxm,mp716 ] || exit 0
 directory=/etc/mp716-migration
-umask 077
+# Keep default umask 022 so committed /etc/config/* files stay readable by non-root services;
+# private shadow/rpcd temp files explicitly enforce 0600.
+umask 022
 stock="$directory/stock-014"
 stock_state=''
 if [ -d "$stock" ]; then
 	[ ! -L "$directory" ] && [ ! -L "$stock" ] && [ ! -L "$stock/uci" ] && [ ! -L "$stock/shadow" ] || exit 1
 	[ -d "$stock/uci" ] && [ -f "$stock/shadow" ] || exit 1
-	stock_state="$(mktemp -d /tmp/mp716-stock-uci.XXXXXX)" || exit 1
+	stock_state="$(umask 077 && mktemp -d /tmp/mp716-stock-uci.XXXXXX)" || exit 1
 else
 	[ -f "$directory/migration.json" ] || exit 0
 fi
 temporary=''
 trap 'rm -f "$temporary"; [ -z "$stock_state" ] || rmdir "$stock_state" 2>/dev/null' EXIT
-temporary="$(mktemp /etc/.mp716-shadow.XXXXXX)" || exit 1
+temporary="$(umask 077 && mktemp /etc/.mp716-shadow.XXXXXX)" || exit 1
 # Use -S (strict). Lowercase -s is a compile-strip flag and is not a run mode.
-if ! /usr/bin/ucode -S /usr/share/mp716/stock-014-migration.uc "$temporary" "$stock_state" >/dev/null 2>&1; then
+if ! /usr/bin/ucode -S /usr/share/mp716/stock-014-migration.uc "$temporary" "$stock_state" >/dev/null; then
 	echo 'MP716: could not apply stock configuration migration' >&2
 	exit 1
 fi

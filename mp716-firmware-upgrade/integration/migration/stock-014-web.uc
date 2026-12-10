@@ -191,7 +191,9 @@ export function stock_web_plan(config) {
 	check_stock_mode(config);
 	const lan = named_section(config, 'network', 'lan', 'interface');
 	const wan = named_section(config, 'network', 'wan', 'interface');
-	if (lan.ifname != 'eth0.1' || wan.ifname != 'eth0.2' || wan.proto != 'dhcp')
+	const lan_ok = lan.ifname == 'eth0.1' || lan.ifname == 'eth0.1 ra0';
+	const wan_ok = !wan.ifname || wan.ifname == 'eth0.2';
+	if (!lan_ok || !wan_ok || wan.proto != 'dhcp')
 		die('unsupported stock LAN/WAN topology');
 	const address = ipv4(lan.ipaddr);
 	if (lan.netmask != '255.255.255.0' || address[3] == 0 || address[3] == 255)
@@ -203,9 +205,11 @@ export function stock_web_plan(config) {
 		['set', 'network.lan.device', 'br-lan'],
 		['set', 'network.wan.device', 'eth0.2'],
 		['set', 'network.wan.proto', 'dhcp'],
-		['set', 'network.lan.macaddr', mac_address(lan.macaddr)],
-		['set', 'network.wan.macaddr', mac_address(wan.macaddr)],
 	];
+	if (lan.macaddr)
+		push(changes, ['set', 'network.lan.macaddr', mac_address(lan.macaddr)]);
+	if (wan.macaddr)
+		push(changes, ['set', 'network.wan.macaddr', mac_address(wan.macaddr)]);
 	put_options(changes, 'network.wan.', wan, ['hostname', 'mtu', 'peerdns', 'dns', 'metric']);
 	migrate_dhcp(config, changes, address);
 	migrate_wifi(config, changes);

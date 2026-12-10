@@ -72,7 +72,9 @@ def plan(configs):
 
     wan = section(configs, 'network', 'wan')
     lan = section(configs, 'network', 'lan')
-    if wan.get('proto') != 'dhcp' or wan.get('ifname') != 'eth0.2' or lan.get('ifname') != 'eth0.1':
+    lan_ok = lan.get('ifname') in ('eth0.1', 'eth0.1 ra0')
+    wan_ok = wan.get('ifname') in (None, '', 'eth0.2')
+    if wan.get('proto') != 'dhcp' or not wan_ok or not lan_ok:
         raise ValueError('Only the audited eth0.1 LAN / eth0.2 DHCP WAN topology is supported')
     subnet = ipaddress.IPv4Interface(lan['ipaddr'] + '/' + lan['netmask'])
     if subnet.network.prefixlen != 24:
@@ -105,6 +107,8 @@ def plan(configs):
     set_('network.wan.proto', 'dhcp')
     for name, source in (('lan', lan), ('wan', wan)):
         mac = source.get('macaddr', '')
+        if not mac:
+            continue
         if not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', mac) or int(mac[:2], 16) & 1:
             raise ValueError('Invalid source network MAC')
         set_('network.' + name + '.macaddr', mac.lower())

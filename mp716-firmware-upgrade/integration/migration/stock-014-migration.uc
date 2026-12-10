@@ -157,7 +157,8 @@ function apply_migration(shadow_tmp, stock_state) {
 	    c.get('network', 'wan', 'device') != 'eth0.2' ||
 	    (entries['firewall.@rule[1].enabled'] != null && c.get('firewall', '@rule[1]', 'name') != 'Allow-Ping'))
 		die('unexpected board defaults');
-	if (!stat('/etc/config/wireless') && writefile('/etc/config/wireless', '') == null)
+	if (!stat('/etc/config/wireless') &&
+	    (writefile('/etc/config/wireless', '') == null || !chmod('/etc/config/wireless', 0644)))
 		die('could not prepare wireless defaults');
 	if (c.get('wireless', 'radio0') != 'wifi-device' &&
 	    (!c.set('wireless', 'radio0', 'wifi-device') ||
