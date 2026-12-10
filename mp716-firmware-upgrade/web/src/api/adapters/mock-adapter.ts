@@ -106,17 +106,25 @@ function wgSecret(value: string, previous: string): string {
   return value
 }
 
+/** 产品默认：智能加速已启用，但尚未连上（只读页展示「开 / 未连接」） */
 const mockWgClient: WireGuardClientConfig = {
-  enabled: false,
-  privateKey: '',
-  publicKey: '',
-  addresses: [],
+  enabled: true,
+  privateKey: 'mock-private-key',
+  publicKey: 'xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=',
+  addresses: ['10.66.66.4/32'],
   dns: [],
   useDns: false,
   mtu: 1420,
-  routeMode: 'split',
-  allowGlobalRoute: false,
-  peer: { publicKey: '', presharedKey: '', endpointHost: '', endpointPort: 51820, allowedIPs: [], keepalive: 25 },
+  routeMode: 'global',
+  allowGlobalRoute: true,
+  peer: {
+    publicKey: 'HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=',
+    presharedKey: '',
+    endpointHost: '154.204.30.43',
+    endpointPort: 51820,
+    allowedIPs: [],
+    keepalive: 25,
+  },
 }
 const mockDetect: DiagnosticPoll & { type: DiagnosticType | '' } = {
   type: '',
@@ -592,17 +600,22 @@ export class MockRouterAdapter implements RouterAPI {
 
   async getWireGuardStatus(): Promise<ApiResponse<WireGuardStatus>> {
     const enabled = mockWgClient.enabled
+    const address = mockWgClient.addresses[0] || ''
+    const endpoint = mockWgClient.peer.endpointHost
+      ? `${mockWgClient.peer.endpointHost}:${mockWgClient.peer.endpointPort}`
+      : ''
     return delay({
       available: true,
       missing: [],
       client: {
         enabled,
+        // 默认未连接：接口未起来、无握手；启用后由设备侧重连
         up: false,
         error: false,
-        address: '',
+        address,
         ifaceState: enabled ? 'down' : 'disabled',
         handshakeState: 'none',
-        endpoint: '',
+        endpoint: enabled ? endpoint : '',
         latestHandshake: 0,
         handshakeAgeSec: -1,
         rxBytes: 0,

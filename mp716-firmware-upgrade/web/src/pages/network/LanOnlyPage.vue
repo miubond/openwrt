@@ -66,7 +66,7 @@ onMounted(() => void load())
         <UiField layout="horizontal" :label="t('lan.lanIp')">
           <input v-model="form.ip" />
         </UiField>
-        <UiField layout="horizontal" :label="t('lan.netmask')">
+        <UiField layout="horizontal" :label="t('lan.netmask')" :hint="t('lan.netmaskHint')">
           <input v-model="form.netmask" />
         </UiField>
         <FormActions :loading="saving" @apply="save" />

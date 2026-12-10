@@ -19,7 +19,9 @@ itself is not copied into the signed buffer.
 from __future__ import annotations
 
 import hashlib
+import json
 import struct
+import zlib
 from dataclasses import dataclass
 
 MAGIC = b"MP716UPD"
@@ -42,6 +44,7 @@ IH_COMP_LZMA = 3
 SQUASHFS_MAGIC = b"hsqs"
 SQUASHFS_MAJOR = 4
 SQUASHFS_XZ = 4
+FWTOOL_TRAILER = struct.Struct(">4sIB3sI")
 
 
 class ImageError(Exception):
@@ -78,7 +81,7 @@ def code(name: str) -> int:
     return CODES[name]
 
 
-def pack_header(manifest_size: int, payload_size: int) -> bytes:
+def pack_header(manifest_size: int, payload_size: int, *, magic: bytes = MAGIC) -> bytes:
     if manifest_size <= 0 or manifest_size > MANIFEST_MAX:
         raise ImageError(code("size"), "size", "manifest length is outside 1..8192")
     if payload_size <= 0 or payload_size > FIRMWARE_BYTES:
@@ -87,16 +90,16 @@ def pack_header(manifest_size: int, payload_size: int) -> bytes:
     if total > 0xFFFFFFFF:
         raise ImageError(code("overflow"), "overflow", "container length does not fit in 32 bits")
     header = bytearray(HEADER_BYTES)
-    header[0:8] = MAGIC
+    header[0:8] = magic
     struct.pack_into("<IIIII", header, 8, FORMAT_VERSION, HEADER_BYTES, manifest_size, payload_size, 0)
     return bytes(header)
 
 
-def parse_header(header: bytes) -> dict:
+def parse_header(header: bytes, *, magic: bytes = MAGIC) -> dict:
     if len(header) != HEADER_BYTES:
         raise ImageError(code("truncated"), "truncated", "header is short")
-    if header[0:8] != MAGIC:
-        raise ImageError(code("magic"), "magic", "magic is not MP716UPD")
+    if header[0:8] != magic:
+        raise ImageError(code("magic"), "magic", f"magic is not {magic.decode('ascii')}")
     version, header_size, manifest_size, payload_size, flags = struct.unpack_from("<IIIII", header, 8)
     if version != FORMAT_VERSION:
         raise ImageError(code("version"), "version", "unsupported format version")
@@ -157,6 +160,30 @@ class PayloadStructure:
     squashfs_bytes_used: int
     historical_offset_match: bool
     lzma_dictionary: int
+
+
+def split_sysupgrade_metadata(payload: bytes, *, record_limit: int | None = None) -> tuple[bytes, bytes, dict]:
+    """Read the fwtool metadata trailer used by the MP716 build."""
+    trailer_size = FWTOOL_TRAILER.size
+    if len(payload) <= trailer_size + 8:
+        raise ImageError(code("format"), "format", "OpenWrt sysupgrade metadata trailer is missing")
+    magic, crc, kind, reserved, size = FWTOOL_TRAILER.unpack_from(payload, len(payload) - trailer_size)
+    if (magic, kind, reserved) != (b"FWx0", 1, bytes(3)) or not trailer_size + 8 < size < len(payload):
+        raise ImageError(code("format"), "format", "OpenWrt sysupgrade metadata trailer is invalid")
+    if record_limit is not None and size > record_limit:
+        raise ImageError(code("size"), "size", "OpenWrt sysupgrade metadata exceeds the record limit")
+    if crc != (zlib.crc32(payload[:-trailer_size]) ^ 0xFFFFFFFF):
+        raise ImageError(code("hash"), "hash", "OpenWrt sysupgrade metadata CRC does not match")
+    record = payload[-size:-trailer_size]
+    if record[:8] != bytes(8):
+        raise ImageError(code("format"), "format", "OpenWrt sysupgrade metadata header is invalid")
+    try:
+        metadata = json.loads(record[8:])
+    except (UnicodeError, ValueError, RecursionError) as exc:
+        raise ImageError(code("format"), "format", "OpenWrt sysupgrade metadata is not valid JSON") from exc
+    if not isinstance(metadata, dict):
+        raise ImageError(code("format"), "format", "OpenWrt sysupgrade metadata must be an object")
+    return payload[:-size], record, metadata
 
 
 def inspect_payload(payload: bytes) -> PayloadStructure:

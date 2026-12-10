@@ -1,0 +1,3 @@
+#!/bin/sh
+# Seed wan_usb so Type-C/USB and wired share the same uplink policy.
+exec /usr/share/mp716/mp716-uplink.sh defaults

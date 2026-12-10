@@ -1,21 +1,21 @@
 'use strict';
 /**
- * 两阶段固件任务：落盘 /tmp（不写 overlay），验签后返回 job_id；apply 仅在刷写门开启时异步提交。
- * 对外状态：UPLOADING | VERIFIED | SUBMITTED | APPLYING | REBOOTING | BOOT_CONFIRMED | FAILED | UNKNOWN
+ * 上传、验签和 apply 共用一个 /tmp 镜像。验签任务由管理服务启动。
  */
-import { popen, stdin, writefile, unlink, chmod, stat, readfile, mkdir } from 'fs';
+import { popen, stdin, writefile, unlink, chmod, stat, readfile, mkdir, open, rename, glob } from 'fs';
 
 export const FIRMWARE_MAX_BYTES = 8060928;
 export const STREAM_CHUNK = 65536;
 const JOB_ROOT = '/tmp/mp716-upgrade';
 const JOB_DIR = JOB_ROOT + '/jobs';
-const JOB_LOCK = JOB_ROOT + '/job.lock';
+const JOB_LOCK = JOB_ROOT + '/jobs.lock';
 const ACTIVE_JOB = JOB_ROOT + '/active-job.json';
 const APPLY_RESULT = JOB_ROOT + '/apply-result.json';
-/** 仅验签落盘（与 VERIFY_RESERVE 2MiB 对齐，避免 64MB 机在常态内存下无法上传）；apply 分支只以它防 OOM */
 const MEM_VERIFY_EXTRA_KB = 2 * 1024;
 const TMP_MIN_EXTRA_KB = 512;
-const BUSY_PHASES = ['uploading', 'verified', 'submitted', 'applying', 'rebooting'];
+const VERIFIED_TTL = 30 * 60;
+const VERIFY_TIMEOUT = 90;
+const VERIFY_DEADLINE = VERIFY_TIMEOUT + 30;
 
 function shellquote(v) {
 	return "'" + replace(v, "'", "'\\''") + "'";
@@ -24,6 +24,8 @@ function shellquote(v) {
 function upper_state(name) {
 	name = lc(trim(name || ''));
 	if (name == 'uploading') return 'UPLOADING';
+	if (name == 'queued') return 'QUEUED';
+	if (name == 'verifying') return 'VERIFYING';
 	if (name == 'verified') return 'VERIFIED';
 	if (name == 'submitted') return 'SUBMITTED';
 	if (name == 'applying') return 'APPLYING';
@@ -60,22 +62,50 @@ function device_failure_message() {
 	return '上次升级未生效' + (length(error) ? '（' + error + '）' : '') + '，设备继续运行当前版本';
 }
 
-function read_device_upgrade_state() {
+export function firmware_boot_result() {
 	let raw = readfile('/etc/mp716-upgrade/state') || '';
-	let name = '';
+	let result = {};
 	for (let line in split(raw, '\n')) {
-		let m = match(line, /^state=([A-Z_]+)/);
-		if (m) name = m[1];
+		let m = match(line, /^(state|expected_custom_firmware)=(.*)$/);
+		if (m) result[m[1]] = m[2];
 	}
-	return name;
-}
+	return { state: result.state || '', expectedVersion: result.expected_custom_firmware || '' };
+};
+
+export function firmware_service_status(config) {
+	let wifi_disabled = config.get('wireless', 'radio0', 'disabled') == '1' ||
+		config.get('wireless', 'default_radio0', 'disabled') == '1';
+	let wifi_up = trim(readfile('/sys/class/net/phy0-ap0/carrier', 8) || '') == '1';
+	let ssh_listening = false;
+	for (let path in ['/proc/net/tcp', '/proc/net/tcp6']) {
+		let listeners = readfile(path, 8192) || '';
+		if (match(listeners, /(^|\n)[ \t]*[0-9]+:[ \t]+[0-9A-Fa-f]+:0016[ \t]+[0-9A-Fa-f]+:[0-9A-Fa-f]+[ \t]+0A[ \t]/)) {
+			ssh_listening = true;
+			break;
+		}
+	}
+	let agent_enabled = config.get('mp716_cloud', 'main', 'enabled') == '1';
+	let agent_reported = false;
+	let response_path = '/tmp/mp716-cloud/response.json';
+	let response_stat = agent_enabled ? stat(response_path) : null;
+	if (response_stat) {
+		try {
+			let response = json(readfile(response_path, 65536) || '{}');
+			let age = time() - response_stat.mtime;
+			let interval = type(response?.nexttime) == 'int' ? response.nexttime : 0;
+			agent_reported = response?.status === 0 && age >= 0 && age <= max(30, 3 * interval);
+		} catch (e) { }
+	}
+	return {
+		wifi: wifi_disabled ? 'disabled' : (wifi_up ? 'ready' : 'waiting'),
+		ssh: ssh_listening ? 'ready' : 'waiting',
+		agent: !agent_enabled ? 'disabled' : (agent_reported ? 'ready' : 'waiting'),
+	};
+};
 
 function mem_available_kb() {
-	let child = popen('awk \'/^MemAvailable:/ {print $2}\' /proc/meminfo 2>/dev/null', 'r');
-	if (!child) return 0;
-	let kb = int(trim(child.read('all') || '0'));
-	child.close();
-	return kb > 0 ? kb : 0;
+	let field = match(readfile('/proc/meminfo') || '', /(^|\n)MemAvailable:[ \t]+([0-9]+)/);
+	return field ? int(field[2]) : 0;
 }
 
 function tmp_free_kb() {
@@ -90,15 +120,10 @@ export function firmware_capacity_check(file_bytes, phase) {
 	phase = lc(trim(phase || 'upload'));
 	let mem = mem_available_kb();
 	let tmp = tmp_free_kb();
-	let need_mem;
-	if (phase == 'apply') {
-		/* 容器已在 /tmp；HTTP 层仅防 OOM。完整 payload+8MiB 预算由 mp716-sysupgrade 停服后判定。 */
-		need_mem = MEM_VERIFY_EXTRA_KB;
-	} else {
-		let mem_extra = MEM_VERIFY_EXTRA_KB;
-		need_mem = int((file_bytes + 1023) / 1024) + mem_extra;
-	}
-	let need_tmp = int((file_bytes + 1023) / 1024) + TMP_MIN_EXTRA_KB;
+	let image_kb = int((file_bytes + 1023) / 1024);
+	// Verification and unified BIN apply use the already staged file.
+	let need_mem = (phase == 'upload' ? image_kb : 0) + MEM_VERIFY_EXTRA_KB;
+	let need_tmp = (phase == 'verify' || phase == 'apply_in_place' ? 0 : image_kb) + TMP_MIN_EXTRA_KB;
 	if (file_bytes <= 0 || file_bytes > FIRMWARE_MAX_BYTES)
 		return { ok: false, code: 'VALIDATION', message: '固件文件不能超过 8M', memAvailableKb: mem, tmpFreeKb: tmp };
 	if (tmp < need_tmp)
@@ -138,12 +163,25 @@ function load_json(path) {
 	}
 }
 
+function write_json_file(path, row) {
+	let temporary = path + '.new';
+	if (writefile(temporary, sprintf('%J\n', row)) == null ||
+	    !chmod(temporary, 0600) || !rename(temporary, path)) {
+		unlink(temporary);
+		return false;
+	}
+	return true;
+};
+
 function store_job(job) {
-	writefile(job_meta_path(job.job_id), sprintf('%J\n', job));
-	chmod(job_meta_path(job.job_id), 0600);
-	writefile(ACTIVE_JOB, sprintf('%J\n', { job_id: job.job_id, updated: time() }));
-	chmod(ACTIVE_JOB, 0600);
-}
+	if (!write_json_file(job_meta_path(job.job_id), job))
+		return false;
+	let pointer = load_json(ACTIVE_JOB);
+	if (pointer?.job_id == job.job_id || write_json_file(ACTIVE_JOB, { job_id: job.job_id }))
+		return true;
+	unlink(job_meta_path(job.job_id));
+	return false;
+};
 
 /* mp716-sysupgrade 在 CGI 返回 submitted 之后才失败，结果只能经此文件回传 */
 function reconcile_apply_result(job) {
@@ -152,12 +190,10 @@ function reconcile_apply_result(job) {
 	let row = load_json(APPLY_RESULT);
 	if (type(row) != 'object' || !row?.error)
 		return job;
-	unlink(APPLY_RESULT);
 	job.phase = 'failed';
 	job.updated_at = time();
 	job.apply_report = row;
-	job.message = '升级未执行：' + (row?.detail || row?.error || '刷写失败') + '；设备未改动，可重新上传';
-	store_job(job);
+	job.message = '升级失败：' + (row?.detail || row?.error || '刷写失败');
 	return job;
 }
 
@@ -167,53 +203,74 @@ function load_active_job() {
 	return reconcile_apply_result(load_json(job_meta_path(row.job_id)));
 }
 
+export function firmware_job_busy() {
+	let phase = load_active_job()?.phase || '';
+	return index(['queued', 'verifying', 'submitted', 'applying', 'rebooting'], phase) >= 0;
+};
+
 export function job_get(id) {
 	if (!match(id || '', /^[0-9a-f]{16}$/)) return null;
-	return reconcile_apply_result(load_json(job_meta_path(id)));
+	let job = load_active_job();
+	return job?.job_id == id ? job : null;
 };
 
 export function job_clear_apply_result() {
 	if (stat(APPLY_RESULT)) unlink(APPLY_RESULT);
 };
 
-function with_job_lock(callback) {
+export function with_job_lock(callback) {
 	ensure_dirs();
-	let lock = popen('/bin/sh -c ' + shellquote('mkdir ' + JOB_LOCK + ' 2>/dev/null'), 'r');
-	if (lock) lock.close();
-	if (!stat(JOB_LOCK))
+	/* O_CLOEXEC prevents the detached apply worker from inheriting the lock. */
+	let lock = open(JOB_LOCK, 'ae', 0600);
+	if (!lock)
+		return { error: { code: 'INTERNAL', message: '无法打开升级任务锁' } };
+	if (!lock.lock('xn')) {
+		lock.close();
 		return { error: { code: 'DEVICE_BUSY', message: '升级任务忙' } };
-	let result = callback();
-	let rd = popen('/bin/sh -c ' + shellquote('rmdir ' + JOB_LOCK + ' 2>/dev/null'), 'r');
-	if (rd) rd.close();
-	return result;
-}
-
-function busy_job_conflict() {
-	let active = load_active_job();
-	if (!active) return null;
-	let state = job_public_phase(active.phase || '', read_device_upgrade_state());
-	if (index(['UPLOADING', 'VERIFIED', 'SUBMITTED', 'APPLYING', 'REBOOTING'], state) >= 0)
-		return active;
-	return null;
-}
-
-export function job_cleanup(id, reason) {
-	let job = id ? job_get(id) : load_active_job();
-	if (!job) return;
-	id = job.job_id;
-	let pub = job_public_phase(job.phase, read_device_upgrade_state());
-	if (index(['APPLYING', 'REBOOTING'], pub) >= 0)
-		return;
-	if (stat(job_image_path(id)))
-		unlink(job_image_path(id));
-	if (stat(job_meta_path(id)))
-		unlink(job_meta_path(id));
-	if (stat(ACTIVE_JOB)) {
-		let row = load_json(ACTIVE_JOB);
-		if (row?.job_id == id) unlink(ACTIVE_JOB);
 	}
-	if (reason)
-		writefile(JOB_ROOT + '/last-cleanup.log', sprintf('%s %s\n', time(), reason));
+	let result;
+	try { result = callback(); }
+	catch (e) {
+		lock.close();
+		return { error: { code: 'INTERNAL', message: e.message || sprintf('%s', e) } };
+	}
+	lock.close();
+	return result;
+};
+
+function job_age(job) {
+	return job.started_uptime != null ? clock(true)[0] - job.started_uptime : time() - job.created_at;
+}
+
+export function job_can_apply(job) {
+	return job?.phase == 'verified' && job_age(job) < VERIFIED_TTL && !!stat(job.path);
+};
+
+export function job_mark_phase(id, phase, extra) {
+	/* Mutations run under the lock. Ignore the worker result here; status reconciles it separately. */
+	let job = load_json(job_meta_path(id));
+	if (job?.job_id != id) return false;
+	job.phase = phase;
+	job.updated_at = time();
+	if (type(extra) == 'object')
+		for (let k, v in extra)
+			job[k] = v;
+	return store_job(job);
+};
+
+function cleanup_job(job) {
+	if (!job) return;
+	unlink(ACTIVE_JOB);
+	unlink(job_image_path(job.job_id));
+	unlink(job_meta_path(job.job_id));
+}
+
+export function job_cleanup(id) {
+	return with_job_lock(() => {
+		let job = id ? job_get(id) : load_active_job();
+		if (job && index(['submitted', 'applying', 'rebooting'], job.phase) < 0)
+			cleanup_job(job);
+	});
 };
 
 function parse_verify_report(raw, status, require_no_flash) {
@@ -231,7 +288,8 @@ function parse_verify_report(raw, status, require_no_flash) {
 }
 
 function run_check(path, require_no_flash) {
-	let child = popen('/usr/sbin/mp716-upgraded check --image ' + shellquote(path) +
+	let timeout = '/bin/busybox timeout -s KILL ' + VERIFY_TIMEOUT + ' ';
+	let child = popen(timeout + '/usr/sbin/mp716-upgraded check --image ' + shellquote(path) +
 		' --meminfo /proc/meminfo --require-memory', 'r');
 	if (child) {
 		let raw = child.read('all');
@@ -241,7 +299,10 @@ function run_check(path, require_no_flash) {
 			return parse_verify_report(raw, status, require_no_flash);
 		} catch (e) { }
 	}
-	child = popen('sh -c "/usr/sbin/mp716-package-verify < ' + path + '"', 'r');
+	// The legacy verifier stages stdin again. Use the file-based verifier when installed.
+	if (stat('/usr/sbin/mp716-upgraded'))
+		return { error: '固件校验器未返回结果' };
+	child = popen(timeout + '/usr/sbin/mp716-package-verify < ' + shellquote(path), 'r');
 	if (!child) return { error: '无法启动固件校验器' };
 	return parse_verify_report(child.read('all'), child.close(), require_no_flash);
 }
@@ -260,73 +321,146 @@ export function reverify_job_image(job) {
 	return check;
 };
 
-export function stream_firmware_upload(size) {
+function verify_staged_job(job) {
+	let cap = firmware_capacity_check(job.size, 'verify');
+	job.capacity.after = cap;
+	if (!cap.ok)
+		return { error: cap };
+	let check = reverify_job_image(job);
+	if (check.error) {
+		let low_memory = check.report?.error == 'low_memory';
+		return { error: { code: low_memory ? 'LOW_MEMORY' : 'VALIDATION',
+			message: check.error, details: check.report } };
+	}
+	job.phase = 'verified';
+	job.updated_at = time();
+	job.verify_report = check.report;
+	job.payload_sha256 = check.report.payload_sha256 || check.report.sha256 || '';
+	if (!store_job(job))
+		return { error: { code: 'INTERNAL', message: '无法保存固件任务' } };
+	return { job: job, report: check.report };
+}
+
+function remove_orphan_images() {
+	for (let orphan in glob(JOB_DIR + '/*.mp716upd') || [])
+		unlink(orphan);
+}
+
+function stream_firmware_body(size, async_verify) {
+	let active = load_active_job();
+	if (active && index(['queued', 'verifying', 'submitted', 'applying', 'rebooting'], active.phase) >= 0)
+		return { error: { code: 'DEVICE_BUSY', message: '已有进行中的升级任务', job_id: active.job_id } };
+	cleanup_job(active);
+	remove_orphan_images();
 	let cap = firmware_capacity_check(size, 'upload');
 	if (!cap.ok) return { error: cap };
-	return with_job_lock(() => {
-		let busy = busy_job_conflict();
-		if (busy)
-			return { error: { code: 'DEVICE_BUSY', message: '已有进行中的升级任务', job_id: busy.job_id } };
-		let id = new_job_id();
-		let path = job_image_path(id);
-		let writer = popen('/bin/sh -c ' + shellquote('cat > ' + path), 'w');
-		if (!writer) return { error: { message: '无法保存固件文件' } };
-		let got = 0;
-		while (got < size) {
-			let n = size - got;
-			if (n > STREAM_CHUNK) n = STREAM_CHUNK;
-			let chunk = stdin.read(n);
-			if (type(chunk) != 'string' || !length(chunk)) {
-				writer.close();
-				unlink(path);
-				return { error: { message: '固件上传不完整' } };
-			}
-			writer.write(chunk);
-			got += length(chunk);
+	let id = new_job_id();
+	let path = job_image_path(id);
+	let writer = open(path, 'wxe', 0600);
+	if (!writer) return { error: { message: '无法保存固件文件' } };
+	let got = 0;
+	let error;
+	while (got < size) {
+		let n = size - got;
+		if (n > STREAM_CHUNK) n = STREAM_CHUNK;
+		let chunk = stdin.read(n);
+		if (type(chunk) != 'string' || !length(chunk)) {
+			error = '固件上传不完整';
+			break;
 		}
-		if (writer.close() != 0) {
-			unlink(path);
-			return { error: { message: '无法保存固件文件' } };
+		if (writer.write(chunk) != length(chunk)) {
+			error = '无法保存固件文件';
+			break;
 		}
-		chmod(path, 0600);
-		let after = firmware_capacity_check(size, 'verify');
-		let check = run_check(path, true);
-		if (check.error) {
-			unlink(path);
-			return { error: { message: check.error, details: check.report, capacity: after } };
-		}
-		let job = {
-			job_id: id,
-			phase: 'verified',
-			path: path,
-			size: size,
-			payload_sha256: check.report?.payload_sha256 || check.report?.sha256 || '',
-			created_at: time(),
-			verify_report: check.report,
-			capacity: { before: cap, after: after },
-		};
-		store_job(job);
-		return { job: job, report: check.report };
+		got += length(chunk);
+	}
+	let closed = writer.close();
+	if (error || !closed || stat(path)?.size != size) {
+		unlink(path);
+		return { error: { message: error || '无法保存固件文件' } };
+	}
+	let job = {
+		job_id: id, phase: 'queued', path: path, size: size,
+		created_at: time(), started_uptime: clock(true)[0], capacity: { before: cap },
+	};
+	if (async_verify) {
+		if (store_job(job)) return { job: job };
+		unlink(path);
+		return { error: { code: 'INTERNAL', message: '无法保存固件任务' } };
+	}
+	let result = verify_staged_job(job);
+	if (result.error) unlink(path);
+	return result;
+}
+
+export function stream_firmware_upload(size, async_verify) {
+	return with_job_lock(() => stream_firmware_body(size, async_verify));
+};
+
+function fail_verification(job, error) {
+	unlink(job.path);
+	job_mark_phase(job.job_id, 'failed', {
+		message: error.message, verify_error: error.code, verify_report: error.details || null,
+		capacity: job.capacity,
 	});
+}
+
+export function run_queued_verification(id) {
+	return with_job_lock(() => {
+		let job = job_get(id);
+		if (job?.phase != 'queued' || !job_mark_phase(id, 'verifying')) return;
+		let result = verify_staged_job(job);
+		if (result.error) fail_verification(job, result.error);
+	});
+};
+
+export function firmware_job_tick() {
+	if (!stat(JOB_DIR)) return;
+	// The worker holds the lock while checking the file. Polling remains lock-free.
+	let pending = with_job_lock(() => {
+		let job = load_active_job();
+		if (!job) {
+			remove_orphan_images();
+			return;
+		}
+		let age = job_age(job);
+		if (index(['queued', 'verifying'], job.phase) >= 0 && age >= VERIFY_DEADLINE) {
+			fail_verification(job, { code: 'TIMEOUT', message: '固件验签超时，请重新上传' });
+		} else if (job.phase == 'queued') {
+			return job.job_id;
+		} else if (age >= VERIFIED_TTL && index(['verified', 'failed'], job.phase) >= 0) {
+			cleanup_job(job);
+		}
+	});
+	if (type(pending) != 'string' || !match(pending, /^[0-9a-f]{16}$/)) return;
+	let worker = '/tmp/mp716-ucb/firmware-verify-task.ucb';
+	if (!stat(worker)) worker = '/usr/share/mp716/firmware-verify-task.uc';
+	let launcher = popen('/bin/busybox setsid /usr/bin/ucode ' + worker + ' ' + pending +
+		' </dev/null >/dev/null 2>&1 &', 'r');
+	launcher?.close();
 };
 
 export function job_status_payload(id) {
 	let job = id ? job_get(id) : load_active_job();
-	let dev = read_device_upgrade_state();
+	let dev = firmware_boot_result().state;
 	if (!job) {
 		return {
-			state: job_public_phase('', dev),
+			state: id ? 'UNKNOWN' : job_public_phase('', dev),
 			message: dev == 'FAILED' ? device_failure_message() : (length(dev) ? 'device state ' + dev : 'no active job'),
 			deviceState: dev || null,
 		};
 	}
-	let state = job_public_phase(job.phase, dev);
+	let expired = job.phase == 'verified' && !job_can_apply(job);
+	let state = expired ? 'FAILED' : job_public_phase(job.phase, dev);
 	let msg = '验签完成';
+	if (state == 'QUEUED') msg = '固件已上传，等待验签';
+	if (state == 'VERIFYING') msg = '正在校验固件签名';
 	if (state == 'SUBMITTED') msg = '升级已提交';
 	if (state == 'APPLYING') msg = '正在刷写';
 	if (state == 'REBOOTING') msg = '设备重启核验中';
 	if (state == 'BOOT_CONFIRMED') msg = '新版本已确认';
-	if (state == 'FAILED') msg = job.message || (dev == 'FAILED' ? device_failure_message() : '升级失败');
+	if (state == 'FAILED') msg = expired ? '验签任务已过期，请重新上传' :
+		job.message || (dev == 'FAILED' ? device_failure_message() : '升级失败');
 	return {
 		state: state,
 		taskId: job.job_id,
@@ -335,27 +469,16 @@ export function job_status_payload(id) {
 		ts: job.updated_at || job.created_at,
 		deviceState: dev || null,
 		verification: job.verify_report || null,
+		verificationError: job.verify_error || null,
+		capacity: job.capacity || null,
 		applyReport: job.apply_report || null,
 	};
 };
 
-export function job_mark_phase(id, phase, extra) {
-	let job = job_get(id);
-	if (!job) return false;
-	job.phase = phase;
-	job.updated_at = time();
-	if (type(extra) == 'object')
-		for (let k, v in extra)
-			job[k] = v;
-	store_job(job);
-	return true;
-};
-
 export function job_mark_boot_confirmed() {
-	let active = load_active_job();
-	if (active) {
-		active.phase = 'boot_confirmed';
-		active.updated_at = time();
-		store_job(active);
-	}
+	return with_job_lock(() => {
+		let active = load_active_job();
+		if (active?.phase == 'rebooting')
+			job_mark_phase(active.job_id, 'boot_confirmed');
+	});
 };

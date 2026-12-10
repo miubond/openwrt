@@ -1,6 +1,12 @@
 import copy
+import hashlib
 import importlib.util
-import shlex
+import io
+import json
+import subprocess
+import sys
+import tarfile
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,8 +16,8 @@ migration = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(migration)
 
 
-def source():
-    values = {
+def source_files():
+    return {
         'network': """config interface lan
 option ifname eth0.1
 option ipaddr 192.168.199.1
@@ -74,14 +80,17 @@ config openvpn unused
 option enabled 0
 """,
     }
-    return {name: migration.parse_uci(text) for name, text in values.items()}
+
+
+def source():
+    return {name: migration.parse_uci(text) for name, text in source_files().items()}
 
 
 class StockMigrationTests(unittest.TestCase):
     def test_plan_preserves_wan_and_excludes_router_from_dhcp_pool(self):
-        batch, report = migration.plan(source())
-        entries = [shlex.split(line)[1].split('=', 1) for line in batch.splitlines() if line.startswith('set ')]
-        values = dict(entries)
+        plan, report = migration.plan(source())
+        self.assertEqual(plan['version'], 1)
+        values = {change[1]: change[2] for change in plan['changes'] if change[0] == 'set'}
         self.assertEqual(values['network.wan.device'], 'eth0.2')
         self.assertEqual(values['network.wan.mtu'], '1499')
         self.assertEqual(values['dhcp.lan.start'], '2')
@@ -91,6 +100,9 @@ class StockMigrationTests(unittest.TestCase):
         self.assertEqual(values['upnpd.config.enabled'], '1')
         self.assertEqual(values['firewall.mp716_stock_http.dest_port'], '80')
         self.assertEqual(values['firewall.@rule[1].enabled'], '0')
+        self.assertIn(['delete', 'network.lan.netmask'], plan['changes'])
+        self.assertIn(['delete', 'system.ntp.server'], plan['changes'])
+        self.assertIn(['add_list', 'system.ntp.server', 'time.example.test'], plan['changes'])
         self.assertNotIn('example-password', str(report))
         self.assertFalse(report['configuration_applied'])
 
@@ -110,9 +122,8 @@ class StockMigrationTests(unittest.TestCase):
         configs = source()
         value = "AP 'quoted' $(echo test);"
         configs['wireless'][1]['options']['ssid'] = value
-        batch, _ = migration.plan(configs)
-        command = next(line for line in batch.splitlines() if '.ssid=' in line)
-        self.assertEqual(shlex.split(command)[1].split('=', 1)[1], value)
+        plan, _ = migration.plan(configs)
+        self.assertIn(['set', 'wireless.default_radio0.ssid', value], plan['changes'])
         configs['wireless'][1]['options']['key'] = 'example\ncommit firewall'
         with self.assertRaisesRegex(ValueError, 'Control characters'):
             migration.plan(configs)
@@ -122,3 +133,40 @@ class StockMigrationTests(unittest.TestCase):
         configs['upnpd'].append(copy.deepcopy(configs['upnpd'][-1]))
         with self.assertRaisesRegex(ValueError, 'permission rule'):
             migration.plan(configs)
+
+    def test_generated_archive_contains_only_private_configuration_data(self):
+        root_hash = '$6$example$' + ('a' * 86)
+        with tempfile.TemporaryDirectory() as directory:
+            backup = Path(directory) / 'backup.tar.gz'
+            output = Path(directory) / 'migration'
+            contents = {'etc/config/' + name: data for name, data in source_files().items()}
+            contents['etc/shadow'] = f'root:{root_hash}:0:0:99999:7:::\n'
+            contents['etc/uci-defaults/99-ignored'] = '#!/bin/sh\nexit 23\n'
+            with tarfile.open(backup, 'w:gz') as archive:
+                for name, data in contents.items():
+                    body = data.encode()
+                    member = tarfile.TarInfo(name)
+                    member.size = len(body)
+                    archive.addfile(member, io.BytesIO(body))
+
+            result = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/plan-stock-migration.py'),
+                                     str(backup), '--output', str(output)],
+                                    check=True, capture_output=True, text=True)
+            expected = {
+                'etc/mp716-migration/migration.json': (output / 'migration.json').read_bytes(),
+                'etc/mp716-migration/root-password.hash': (root_hash + '\n').encode(),
+            }
+            archive_path = output / 'mp716-stock-014-migration.tar.gz'
+            with tarfile.open(archive_path, 'r:gz') as archive:
+                self.assertEqual(archive.getnames(), list(expected))
+                for member in archive:
+                    self.assertTrue(member.isfile())
+                    self.assertEqual((member.mode, member.uid, member.gid), (0o600, 0, 0))
+                    self.assertEqual(archive.extractfile(member).read(), expected[member.name])
+
+            plan, _ = migration.plan(source())
+            self.assertEqual(json.loads(expected['etc/mp716-migration/migration.json']), plan)
+            self.assertNotIn(root_hash, result.stdout)
+            self.assertNotIn('example-password', result.stdout)
+            self.assertEqual(json.loads(result.stdout)['migration_archive_sha256'],
+                             hashlib.sha256(archive_path.read_bytes()).hexdigest())

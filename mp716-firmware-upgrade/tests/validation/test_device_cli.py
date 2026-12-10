@@ -3,16 +3,20 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import unittest
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from packer.image_format import code  # noqa: E402
-from tests.support.images import signed_image, uimage_payload, write_meminfo, write_profile  # noqa: E402
+from packer.image_format import FWTOOL_TRAILER, code  # noqa: E402
+from packer.mp716_fwpack import pack_file  # noqa: E402
+from packer.size_budget import PRODUCTION_MAX_BYTES  # noqa: E402
+from tests.support.images import signed_image, uimage_payload, unified_candidate, write_meminfo, write_profile  # noqa: E402
 
 EXE = ROOT / "build" / "host" / ("mp716-upgraded.exe" if os.name == "nt" else "mp716-upgraded")
 CGI = ROOT / "build" / "host" / ("mp716-upgrade.exe" if os.name == "nt" else "mp716-upgrade")
@@ -31,7 +35,7 @@ class DeviceCliTests(unittest.TestCase):
         if self.root.exists():
             shutil.rmtree(self.root)
         self.root.mkdir()
-        self.blob, _seed, public = signed_image()
+        self.blob, self.seed, public = signed_image()
         self.image = self.root / "good.mp716upd"
         self.image.write_bytes(self.blob)
         (self.root / "upgrade.pub").write_bytes(public)
@@ -45,6 +49,21 @@ class DeviceCliTests(unittest.TestCase):
             args.extend(["--meminfo", str(meminfo), "--require-memory"])
         return run_json(args)
 
+    def sign_unified(self) -> Path:
+        candidate = self.root / "factory.bin"
+        private = self.root / "test.priv"
+        output = self.root / "MP716-1.0.20.bin"
+        candidate.write_bytes(unified_candidate())
+        private.write_bytes(self.seed)
+        report = pack_file(
+            candidate, private, output, hardware_revision="mp716-r0-test", firmware_version="1.0.20",
+            base_firmware="014", web_ui="0.2.8", upgrade_engine="1.0.0",
+            build_time="2026-12-01T11:00:00Z", allow_downgrade=False,
+            expected_public_key=self.public, unified=True,
+        )
+        self.assertTrue(report["ok"], report)
+        return output
+
     def test_c_accepts_python_signature(self) -> None:
         code_rc, report = self.check(self.image, self.root / "meminfo")
         self.assertEqual(report["code"], 0, report)
@@ -55,6 +74,54 @@ class DeviceCliTests(unittest.TestCase):
         self.assertEqual(report["firmware_version"], "1.0.0")
         self.assertFalse(report["historical_offset_match"])
         self.assertTrue(report["signature_checked"])
+        self.assertFalse(report["unified_bin"])
+
+    def test_c_accepts_the_packer_signed_bin_without_extraction(self) -> None:
+        image = self.sign_unified()
+        rc, report = self.check(image, self.root / "meminfo")
+        self.assertEqual(rc, 0, report)
+        self.assertTrue(report["signature_checked"])
+        self.assertTrue(report["unified_bin"])
+        self.assertFalse(report["flash_write"])
+        self.assertEqual(report["firmware_version"], "1.0.20")
+
+        extracted = self.root / "extracted.bin"
+        rc, report = run_json(["check", "--root", str(self.root), "--image", str(image), "--extract", str(extracted)])
+        self.assertEqual(rc, code("usage"), report)
+        self.assertFalse(extracted.exists())
+
+        write_profile(self.root / "device.profile", installed_custom_firmware="1.0.20")
+        rc, report = self.check(image)
+        self.assertEqual(rc, code("downgrade"), report)
+        self.assertFalse(report["unified_bin"])
+
+    def test_c_rejects_unsigned_tampered_and_oversized_bins(self) -> None:
+        image = self.sign_unified()
+        original = image.read_bytes()
+        trailer = len(original) - FWTOOL_TRAILER.size
+        bad_sig = bytearray(original)
+        last_hex = trailer - 3
+        bad_sig[last_hex] = ord("0") if bad_sig[last_hex] != ord("0") else ord("1")
+        struct.pack_into(">I", bad_sig, trailer + 4, zlib.crc32(bad_sig[:trailer]) ^ 0xFFFFFFFF)
+        bad_crc = bytearray(original)
+        bad_crc[trailer + 4] ^= 1
+        bad_size = bytearray(original)
+        struct.pack_into(">I", bad_size, trailer + 12, 32769)
+
+        for contents, error in (
+            (unified_candidate(), "format"),
+            (bad_sig, "signature"),
+            (bad_crc, "hash"),
+            (bad_size, "format"),
+            (original + bytes(PRODUCTION_MAX_BYTES - len(original) + 1), "size"),
+        ):
+            with self.subTest(error=error):
+                image.write_bytes(contents)
+                rc, report = self.check(image)
+                self.assertEqual(rc, code(error), report)
+                self.assertFalse(report["signature_checked"])
+                self.assertFalse(report["unified_bin"])
+                self.assertFalse(report["flash_write"])
 
     def test_raw_public_key_preserves_trailing_space(self) -> None:
         blob, _, public = signed_image(seed=(230).to_bytes(32, "little"))

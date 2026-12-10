@@ -2,17 +2,23 @@
 
 面向 MP716（YUNXM / HUAYI，MT7628、64 MiB RAM、8 MiB SPI NOR）的 OpenWrt 固件工程。仓库维护板级配置、镜像配方、Vue 3 固件管理后台、签名验证和 Fake MTD 测试。上游版本固定为 OpenWrt v25.12.6，精确提交见 [config/openwrt.commit](config/openwrt.commit)。
 
+正式固件将 OpenWrt、Vue、Native API 和 VPN 打入同一个升级包。生产签名、Image Builder 快速构建和设备验收见 [固件与 Web 联合发布](docs/joint-firmware-release.md)。
+
+1.0.28 的签名产物、真机 Wi-Fi 检查和待验收项见 [1.0.28 发布候选与验收记录](docs/mp716-1.0.28-release-and-acceptance.md)。
+
+3CF6 的 1.0.33 保留配置升级及各项冷启动恢复时间见 [1.0.33 真机验收记录](docs/mp716-1.0.33-device-test.md)。
+
 ## 构建测试镜像
 
 在有 OpenWrt 构建依赖的 Linux 主机上使用下列命令。Vue 构建按 `web/package-lock.json` 安装依赖，需 Node.js 22.12 或更新的 LTS。
 
 ```sh
 npm ci --prefix web
-npm run --prefix web build
+npm run --prefix web build:openwrt
 git init build/openwrt-source
 git -C build/openwrt-source fetch --depth 1 https://github.com/openwrt/openwrt.git "$(cat config/openwrt.commit)"
 git -C build/openwrt-source checkout --detach FETCH_HEAD
-bash scripts/build-openwrt-test.sh --lan-candidate web/dist \
+bash scripts/build-openwrt-test.sh --lan-candidate web/dist-openwrt \
     build/openwrt-source config/test-device.profile build/lan-candidate
 ```
 
@@ -49,9 +55,9 @@ GitHub 托管 runner 在同一次任务内共享上述工具链缓存。Actions 
 
 防变砖指严格校验、限制写入范围、减少升级风险，以及一条可重复的人工恢复路径。MP716 还没有验证过可靠的串口恢复，也没有 A/B 分区，所以不能把“失败后一定自动恢复”当成已有能力。
 
-## 版本要分开记
+## 历史版本记录（1.0.7）
 
-| 项目 | 当前值 |
+| 项目 | 当时的值 |
 |---|---|
 | 产品 | MP716 |
 | 原厂软件（历史/救砖对照） | 014 |
@@ -75,11 +81,11 @@ python packer/mp716_fwpack.py --help
 python packer/mp716_fwverify.py --help
 ```
 
-私钥必须放在仓库外。`scripts/release.sh` 会拒绝仓库内的私钥、占位硬件修订，以及 `--allow-flash-upgrade`。
+正式签名时，向 `scripts/release.sh` 提供设备已经信任的公钥副本（`--trusted-public-key`）及仓库外的配套私钥（`--private-key`）。公钥不匹配时不会生成升级包。硬件与恢复验收见 [生产验收](docs/production-acceptance.md)。
 
 自研升级选型是 OpenWrt Chaos Calmer 15.05.1 的 sysupgrade 机制，加上 Shell/C 校验。第一阶段参考仓库是 `openwrt/chaos_calmer` 标签 `v15.05.1`。入口在 `integration/openwrt-package`。它不自写 `mtd write`，也不带 Go 或数据库服务。官方 15.05.1 内核是 3.18.23，设备是 3.10.108，所以不能把官方镜像或官方 sysupgrade 装进当前系统。平台文件默认 `unconfirmed`，准入文件默认 `closed`。兼容性结论见 `docs/mp716-hardware-compatibility.md`。
 
-## 还不能做的事
+## 历史实验限制（1.0.7）
 
 - 原厂升级包 `HUAYI_ZC-AP_MT7628DA_spi_8M64M_None_014_2024-11-13.bin` 不在本工作区，参考 SHA-256 尚未核对。
 - 当前路由器 firmware 分区副本已核对：8060928 字节，uImage 名称 `ZC-AP`，SquashFS 在 `0x12DB89`。这不是可写回的升级包。

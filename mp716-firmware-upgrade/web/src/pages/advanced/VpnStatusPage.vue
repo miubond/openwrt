@@ -55,31 +55,35 @@ onUnmounted(() => {
   <div>
     <LoadingState v-if="loading" />
     <UiCard v-else>
-      <p v-if="!users.length" class="empty">{{ t('vpn.emptyOnlineUsers') }}</p>
-      <table v-else class="table">
-        <thead>
-          <tr>
-            <th>{{ t('vpn.account') }}</th>
-            <th>{{ t('vpn.type') }}</th>
-            <th>{{ t('vpn.dialIp') }}</th>
-            <th>{{ t('vpn.assignIp') }}</th>
-            <th>{{ t('vpn.joinedAt') }}</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="user in users" :key="user.pid || user.username">
-            <td>{{ user.username || '—' }}</td>
-            <td>{{ user.type || '—' }}</td>
-            <td>{{ user.dialIp || '—' }}</td>
-            <td>{{ user.assignIp || '—' }}</td>
-            <td>{{ user.joinedAt || '—' }}</td>
-            <td class="actions">
-              <button type="button" @click="disconnectPid = user.pid">{{ t('vpn.disconnect') }}</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>{{ t('vpn.username') }}</th>
+              <th>{{ t('vpn.userType') }}</th>
+              <th>{{ t('vpn.dialIp') }}</th>
+              <th>{{ t('vpn.assignIp') }}</th>
+              <th>{{ t('vpn.joinedAt') }}</th>
+              <th class="op">{{ t('common.action') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="!users.length">
+              <td colspan="6" class="empty">{{ t('vpn.emptyOnlineUsers') }}</td>
+            </tr>
+            <tr v-for="user in users" :key="user.pid || user.username">
+              <td>{{ user.username || '—' }}</td>
+              <td>{{ user.type || '—' }}</td>
+              <td>{{ user.dialIp || '—' }}</td>
+              <td>{{ user.assignIp || '—' }}</td>
+              <td>{{ user.joinedAt || '—' }}</td>
+              <td class="op actions">
+                <button type="button" @click="disconnectPid = user.pid">{{ t('vpn.disconnect') }}</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </UiCard>
     <UiModal
       :open="!!disconnectPid"
@@ -95,9 +99,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.empty {
-  margin: 0;
-  color: var(--color-muted);
+.table-wrap {
+  overflow-x: auto;
 }
 .table {
   width: 100%;
@@ -109,6 +112,18 @@ onUnmounted(() => {
   padding: 8px 6px;
   border-bottom: 1px solid var(--color-border);
   text-align: left;
+}
+.table th {
+  background: var(--color-table-head);
+}
+.table td.empty {
+  text-align: center;
+  color: var(--color-muted);
+  padding: 1.25rem 6px;
+}
+.table .op {
+  white-space: nowrap;
+  width: 1%;
 }
 .actions button {
   border: 0;

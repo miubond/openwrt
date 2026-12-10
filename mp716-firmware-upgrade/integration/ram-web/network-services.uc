@@ -57,7 +57,7 @@ function write_ddns(c, cfg) {
 }
 
 function read_cellular() {
-	return { supported: false, installed: false, reason: 'no_modem', wanModes: ['wired'] };
+	return { supported: false, installed: false, reason: 'no_modem', wanModes: ['wired', 'usb'] };
 }
 
 export function route_network_services(bus, method, path, body, owner) {

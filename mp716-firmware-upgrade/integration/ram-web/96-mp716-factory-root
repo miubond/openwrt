@@ -1,0 +1,54 @@
+#!/bin/sh
+
+hash_file=/etc/mp716-upgrade/factory-root.sha512
+web_hash_file=/etc/mp716-upgrade/factory-web.sha512
+shadow=/etc/shadow
+stock=/etc/mp716-migration
+
+[ -s "$hash_file" ] || exit 0
+# The original 014 migration owns the credential while its import is pending.
+[ ! -d "$stock/stock-014" ] && [ ! -f "$stock/migration.json" ] || exit 1
+[ -f "$shadow" ] && [ ! -L "$shadow" ] || exit 1
+
+umask 077
+temporary="$(mktemp /etc/.mp716-factory-shadow.XXXXXX)" || exit 1
+trap 'rm -f "$temporary"' EXIT
+awk '
+	BEGIN { FS = OFS = ":" }
+	FILENAME == ARGV[1] {
+		if (FNR != 1 || $0 !~ /^\$6\$/) invalid = 1
+		hash = $0
+		next
+	}
+	$1 == "root" {
+		roots++
+		if ($2 == "") {
+			$2 = hash
+			changed = 1
+		}
+	}
+	{ print }
+	END {
+		if (invalid || !length(hash) || roots != 1) exit 1
+		if (!changed) exit 2
+	}
+' "$hash_file" "$shadow" > "$temporary"
+case $? in
+	0)
+		if [ -s "$web_hash_file" ] && [ "$(uci -q get rpcd.mp716_web)" != login ]; then
+			IFS= read -r web_hash < "$web_hash_file" || exit 1
+			uci -q batch <<EOF || exit 1
+set rpcd.mp716_web=login
+set rpcd.mp716_web.username='admin'
+set rpcd.mp716_web.password='$web_hash'
+add_list rpcd.mp716_web.read='*'
+add_list rpcd.mp716_web.write='*'
+commit rpcd
+EOF
+			chmod 0600 /etc/config/rpcd || exit 1
+		fi
+		chmod 0600 "$temporary" && mv -f "$temporary" "$shadow"
+		;;
+	2) exit 0 ;;
+	*) exit 1 ;;
+esac

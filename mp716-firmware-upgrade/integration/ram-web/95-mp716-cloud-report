@@ -1,0 +1,36 @@
+#!/bin/sh
+# netifd calls hotplug-call iface without a kernel SUBSYSTEM variable.
+case "${HOTPLUG_TYPE:-}:${ACTION:-}" in
+	iface:ifup)
+		case "${INTERFACE:-}" in
+			wan|wan6|wan_usb) ;;
+			*) exit 0 ;;
+		esac
+		;;
+	tty:add|usbmisc:add)
+		name="${DEVNAME:-${DEVICENAME:-}}"
+		name="${name#/dev/}"
+		case "$HOTPLUG_TYPE:$name" in
+			tty:ttyUSB*|tty:ttyACM*)
+				suffix="${name#ttyUSB}"
+				suffix="${suffix#ttyACM}"
+				case "$suffix" in ''|*[!0-9]*) exit 0 ;; esac
+				[ "$(uci -q get mp716_cloud.main.imei_at_port)" = "/dev/$name" ] || exit 0
+				[ -z "$(uci -q get mp716_cloud.main.imei_qmi_device)" ] || exit 0
+				;;
+			usbmisc:cdc-wdm*)
+				suffix="${name#cdc-wdm}"
+				case "$suffix" in ''|*[!0-9]*) exit 0 ;; esac
+				[ -z "$(uci -q get mp716_cloud.main.imei_at_port)" ] || exit 0
+				device="$(uci -q get mp716_cloud.main.imei_qmi_device)"
+				[ -z "$device" ] || [ "$device" = "/dev/$name" ] || exit 0
+				driver="$(readlink "/sys/class/usbmisc/$name/device/driver")"
+				[ "${driver##*/}" = 'qmi_wwan' ] || exit 0
+				;;
+			*) exit 0 ;;
+		esac
+		;;
+	*) exit 0 ;;
+esac
+
+/etc/init.d/mp716-cloud-report report_now >/dev/null 2>&1 || :

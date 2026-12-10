@@ -169,7 +169,7 @@ function protect_management(c,configure) {
 // installs a forward reject so LAN traffic cannot use that route when the
 // tunnel is down. useDns also pauses DHCP DNS; a manual peerdns=0 is left alone.
 function hold_wan_dns(c, hold) {
-	for(let name in ['wan','wan6']) {
+	for(let name in ['wan','wan6','wan_usb']) {
 		if(type(c.get('network',name))!='string')continue;
 		let mark='mp716_wg_hold_peerdns';
 		if(hold) {
@@ -471,7 +471,7 @@ function iface_status(bus,name) {
 	let errors=[];
 	for(let e in s.errors || []) {
 		let msg=type(e)=='object'?(e.code || e.subsystem || ''):trim(sprintf('%s',e));
-		if(length(msg)>0 && length(msg)<120 && !match(msg,/[;|&`$]/))push(errors,msg);
+		if(length(msg)>0 && length(msg)<120 && index(msg,'\x60')<0 && !match(msg,/[;|&$]/))push(errors,msg);
 	}
 	let link=link_is_up(name), up=s.up==true || link;
 	if(link)errors=[];

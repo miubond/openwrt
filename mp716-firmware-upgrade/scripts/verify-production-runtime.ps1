@@ -22,7 +22,12 @@ $sshPlat = (ssh "root@$RouterHost" "cat /etc/mp716-upgrade/platform 2>/dev/null"
 $allowLab = ssh "root@$RouterHost" "test -e /etc/mp716/allow-flash-upgrade && echo yes || echo no"
 if ($allowLab -match 'yes') { throw 'remove /etc/mp716/allow-flash-upgrade on production' }
 if ($sshPolicy -ne 'production') { throw "upgrade-policy=$sshPolicy (want production)" }
-if ($sshGate -ne 'serial-recovery-verified') { throw "flash-gate=$sshGate" }
+if ($sshGate -eq 'operator-approved') {
+  $waiver = ssh "root@$RouterHost" "cat /etc/mp716-upgrade/recovery-policy 2>/dev/null"
+  if ($waiver -ne 'operator-waived') { throw 'Production recovery waiver is missing' }
+} elseif ($sshGate -ne 'serial-recovery-verified') {
+  throw "flash-gate=$sshGate"
+}
 if ($sshPlat -ne 'confirmed') { throw "platform=$sshPlat" }
 if ($d.flashUpgradeEnabled -ne $true) { throw 'API flashUpgradeEnabled must be true' }
 if ($d.validationOnly -eq $true) { throw 'API validationOnly must be false' }

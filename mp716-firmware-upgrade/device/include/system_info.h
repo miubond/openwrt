@@ -37,6 +37,7 @@ struct mp716_report {
 	int historical_offset_match;
 	int memory_checked;
 	int signature_checked;
+	int unified_bin;
 	int unrecoverable;
 	int erased;
 	int fake_mtd;

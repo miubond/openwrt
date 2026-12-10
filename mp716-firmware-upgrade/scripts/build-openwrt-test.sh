@@ -1,6 +1,7 @@
 #!/bin/bash
 # Build a TEST image from a dedicated Linux checkout. This script only touches build files.
 set -euo pipefail
+umask 022
 
 project=$(cd "$(dirname "$0")/.." && pwd -P)
 pin=$(cat "$project/config/openwrt.commit")
@@ -9,6 +10,12 @@ serial_rx=0
 web_input=""
 lan_candidate=0
 test_public_key=${MP716_TEST_PUBLIC_KEY:-${MP716_RAM_TEST_PUBLIC_KEY:-}}
+production_public_key=${MP716_PRODUCTION_PUBLIC_KEY:-}
+image_public_key=${production_public_key:-$test_public_key}
+if [ -n "$production_public_key" ] && [ -n "$test_public_key" ]; then
+	echo "Production and test public keys cannot be mixed." >&2
+	exit 2
+fi
 case "${1:-}" in
 	--ram-web|--lan-candidate)
 		web_input=$(realpath -e "${2:?Missing Web input}")
@@ -66,15 +73,59 @@ cd "$tree"
 packages_pin=093d551675b1119a06ef224d419905e8d6b2af1a
 grep -Fxq "src-git packages https://git.openwrt.org/feed/packages.git^$packages_pin" feeds.conf.default
 [ ! -e feeds.conf ] || { echo "Custom feed overrides are not allowed." >&2; exit 2; }
-./scripts/feeds update packages
+if [ "${MP716_USE_PINNED_FEEDS:-0}" = 1 ]; then
+	[ "$(git -C feeds/packages rev-parse HEAD)" = "$packages_pin" ] || {
+		echo "The offline build requires the pinned packages feed." >&2; exit 2;
+	}
+	./scripts/feeds update -i packages
+else
+	./scripts/feeds update packages
+fi
 [ "$(git -C feeds/packages rev-parse HEAD)" = "$packages_pin" ] || {
 	echo "Unexpected packages feed commit." >&2; exit 2;
 }
 ./scripts/feeds install miniupnpd-nftables
 if [ -n "$web_input" ]; then
-	./scripts/feeds install pptpd xl2tpd openvpn-mbedtls strongswan-isakmp
-	python3 "$project/scripts/prepare-native-services.py" "$tree"
-	export MP716_DISABLED_SERVICES='pptpd xl2tpd openvpn ipsec'
+	./scripts/feeds install openvpn-mbedtls sqm-scripts
+	install -m 0644 "$project/openwrt-overlay/scripts/mp716-squashfs.py" "$tree/scripts/mp716-squashfs.py"
+	python3 "$project/scripts/prepare-native-services.py" "$tree" --without-ipsec
+	export MP716_DISABLED_SERVICES=openvpn
+
+	tc_patch=package/network/utils/iproute2/patches/910-mp716-tc-tiny-size.patch
+	install -D -m 0644 "$project/openwrt-overlay/$tc_patch" "$tree/$tc_patch"
+	xz_patch=tools/squashfs4/patches/910-mp716-xz-contexts.patch
+	install -D -m 0644 "$project/openwrt-overlay/$xz_patch" "$tree/$xz_patch"
+
+	dropbear_patch=package/network/services/dropbear/patches/990-mp716-lan-auth.patch
+	install -D -m 0644 "$project/openwrt-overlay/$dropbear_patch" "$tree/$dropbear_patch"
+
+	ustream=package/libs/ustream-ssl
+	ustream_patch=900-mbedtls-require-peer-verification.patch
+	grep -Fxq 'PKG_SOURCE_VERSION:=99f1c0db5a729f615bc5114b3b52fd8ac8083f34' "$ustream/Makefile"
+	install -D -m 0644 "$project/openwrt-overlay/$ustream/patches/$ustream_patch" \
+		"$ustream/patches/$ustream_patch"
+	# Keep the enabling marker with the patched APK, so replacing or reusing the
+	# library cannot leave an unrelated overlay advertising strict TLS.
+	python3 - "$ustream/Makefile" <<'PY'
+from pathlib import Path
+import sys
+
+recipe = Path(sys.argv[1])
+source = recipe.read_text(encoding="utf-8")
+stock = "Package/libustream-mbedtls/install = $(Package/libustream/default/install)\n"
+strict = """define Package/libustream-mbedtls/install
+\t$(call Package/libustream/default/install,$(1))
+\tgrep -aFq MP716_USTREAM_MBEDTLS_STRICT_X509_V1 $(1)/lib/libustream-ssl.so
+\t$(INSTALL_DIR) $(1)/usr/share/mp716
+\tprintf '%s\\n' MP716_USTREAM_MBEDTLS_STRICT_X509_V1 > $(1)/usr/share/mp716/strict-uclient-tls
+endef
+"""
+if source.count(stock) == 1 and source.count("PKG_RELEASE:=1\n") == 1:
+    recipe.write_text(source.replace(stock, strict).replace("PKG_RELEASE:=1\n", "PKG_RELEASE:=2\n"),
+                      encoding="utf-8")
+elif strict not in source or "PKG_RELEASE:=2\n" not in source:
+    raise SystemExit("Unexpected pinned ustream-ssl package recipe")
+PY
 fi
 
 overlay="$project/openwrt-overlay/target/linux/ramips"
@@ -87,14 +138,16 @@ if [ -n "$web_input" ]; then
 		stage_args+=(--web-dist "$web_input")
 		web_input="$project/integration/ram-web/web-input.zip"
 	fi
-	if [ "$lan_candidate" -eq 1 ] && [ -z "$test_public_key" ]; then
+	if [ "$lan_candidate" -eq 1 ] && [ -z "$image_public_key" ]; then
 		[ ! -e files/etc/mp716-upgrade/upgrade.pub ] || { echo "Use a checkout without a staged test key." >&2; exit 2; }
 		stage_args+=(--no-test-key)
 	else
 		if [ "$lan_candidate" -eq 0 ]; then
 			cat "$project/integration/ram-web/ram-web.dtsi" >> target/linux/ramips/dts/mt7628an_yunxm_mp716.dts
 		fi
-		if [ -n "$test_public_key" ]; then
+		if [ -n "$production_public_key" ]; then
+			stage_args+=(--production-public-key "$production_public_key")
+		elif [ -n "$test_public_key" ]; then
 			stage_args+=(--test-public-key "$test_public_key")
 		fi
 	fi
@@ -124,10 +177,19 @@ CONFIG_TARGET_ramips_mt76x8=y
 CONFIG_TARGET_ramips_mt76x8_DEVICE_yunxm_mp716=y
 CONFIG_PACKAGE_mp716-sysupgrade=y
 CONFIG
+if [ -n "${MP716_CCACHE_DIR:-}" ]; then
+	mkdir -p "$MP716_CCACHE_DIR"
+	printf 'CONFIG_CCACHE=y\nCONFIG_CCACHE_DIR="%s"\n' "$MP716_CCACHE_DIR" >> .config
+	export CCACHE_STATSLOG="$output/ccache-stats.log"
+	: > "$CCACHE_STATSLOG"
+fi
 if [ "$lan_candidate" -eq 0 ]; then
 	echo CONFIG_TARGET_ROOTFS_INITRAMFS=y >> .config
 else
 	echo '# CONFIG_TARGET_ROOTFS_INITRAMFS is not set' >> .config
+	if [ "${MP716_EXPORT_IMAGEBUILDER:-0}" = 1 ]; then
+		printf '%s\n' CONFIG_IB=y CONFIG_IB_STANDALONE=y >> .config
+	fi
 fi
 if [ "$serial_rx" -eq 1 ]; then
 	cat >> .config <<'CONFIG'
@@ -142,10 +204,17 @@ if [ -n "$web_input" ]; then
 	cat >> .config <<'CONFIG'
 CONFIG_PACKAGE_uhttpd=y
 CONFIG_PACKAGE_rpcd=y
+# Keep system debugfs and mesh. The native UI reads wireless status via nl80211/ubus.
+CONFIG_KERNEL_DEBUG_FS=y
+CONFIG_PACKAGE_MAC80211_MESH=y
+# CONFIG_PACKAGE_MAC80211_DEBUGFS is not set
 CONFIG_PACKAGE_ucode=y
 CONFIG_PACKAGE_ucode-mod-fs=y
 CONFIG_PACKAGE_ucode-mod-ubus=y
 CONFIG_PACKAGE_ucode-mod-uci=y
+CONFIG_PACKAGE_ucode-mod-uclient=y
+CONFIG_PACKAGE_ucode-mod-uloop=y
+CONFIG_PACKAGE_libustream-mbedtls=y
 CONFIG_BUSYBOX_CUSTOM=y
 CONFIG_BUSYBOX_CONFIG_SETSID=y
 CONFIG_BUSYBOX_CONFIG_TIMEOUT=y
@@ -153,20 +222,31 @@ CONFIG_BUSYBOX_CONFIG_PING=y
 CONFIG_BUSYBOX_CONFIG_FEATURE_FANCY_PING=y
 CONFIG_BUSYBOX_CONFIG_TRACEROUTE=y
 CONFIG_BUSYBOX_CONFIG_NSLOOKUP=y
+CONFIG_BUSYBOX_CONFIG_NC=y
+CONFIG_BUSYBOX_CONFIG_BASE64=y
+CONFIG_BUSYBOX_CONFIG_CRYPTPW=y
 CONFIG_PACKAGE_ppp=y
-CONFIG_PACKAGE_ppp-mod-pptp=y
 CONFIG_PACKAGE_ppp-mod-pppoe=y
-CONFIG_PACKAGE_pptpd=y
-CONFIG_PACKAGE_xl2tpd=y
 CONFIG_PACKAGE_openvpn-mbedtls=y
-CONFIG_PACKAGE_strongswan=y
-CONFIG_PACKAGE_strongswan-isakmp=y
-CONFIG_PACKAGE_strongswan-mod-kdf=y
-CONFIG_PACKAGE_strongswan-mod-sha2=y
-CONFIG_PACKAGE_kmod-nft-xfrm=y
 CONFIG_PACKAGE_kmod-wireguard=y
 CONFIG_PACKAGE_wireguard-tools=y
+CONFIG_PACKAGE_ca-bundle=y
+CONFIG_PACKAGE_resolveip=y
+CONFIG_PACKAGE_sqm-scripts=y
+CONFIG_PACKAGE_kmod-sched-cake=y
+CONFIG_PACKAGE_kmod-usb2=y
+CONFIG_PACKAGE_kmod-usb-ohci=y
+CONFIG_PACKAGE_kmod-usb-net=y
+CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y
+CONFIG_PACKAGE_kmod-usb-net-rndis=y
+CONFIG_PACKAGE_kmod-usb-net-asix=y
+CONFIG_PACKAGE_kmod-usb-net-rtl8152=y
+CONFIG_PACKAGE_uqmi=y
+CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y
+CONFIG_PACKAGE_kmod-usb-serial-option=y
+CONFIG_PACKAGE_kmod-usb-acm=y
 CONFIG
+
 fi
 make defconfig 2>&1 | tee "$output/defconfig.log"
 # Preserve the resolved configuration even if a required dependency was dropped.
@@ -175,6 +255,12 @@ required_config=(CONFIG_TARGET_ramips_mt76x8_DEVICE_yunxm_mp716 CONFIG_PACKAGE_m
 	CONFIG_PACKAGE_kmod-mt7603 CONFIG_PACKAGE_wpad-basic-mbedtls
 	CONFIG_PACKAGE_firewall4 CONFIG_PACKAGE_miniupnpd-nftables CONFIG_PACKAGE_swconfig
 	CONFIG_PACKAGE_dnsmasq)
+if [ -n "${MP716_CCACHE_DIR:-}" ]; then
+	required_config+=(CONFIG_CCACHE)
+fi
+if [ "$lan_candidate" -eq 1 ] && [ "${MP716_EXPORT_IMAGEBUILDER:-0}" = 1 ]; then
+	required_config+=(CONFIG_IB CONFIG_IB_STANDALONE)
+fi
 if [ "$lan_candidate" -eq 0 ]; then
 	required_config+=(CONFIG_TARGET_ROOTFS_INITRAMFS)
 elif ! grep -Fxq '# CONFIG_TARGET_ROOTFS_INITRAMFS is not set' .config; then
@@ -188,18 +274,28 @@ else
 	required_config+=(CONFIG_TARGET_ROOTFS_SQUASHFS)
 fi
 if [ -n "$web_input" ]; then
+	grep -Fxq '# CONFIG_PACKAGE_MAC80211_DEBUGFS is not set' .config || {
+		echo 'Native image unexpectedly enables mac80211 debugfs' >&2; exit 2;
+	}
+	required_config+=(CONFIG_KERNEL_DEBUG_FS CONFIG_PACKAGE_MAC80211_MESH)
 	required_config+=(CONFIG_PACKAGE_uhttpd CONFIG_PACKAGE_rpcd CONFIG_PACKAGE_ucode
 		CONFIG_PACKAGE_ucode-mod-fs CONFIG_PACKAGE_ucode-mod-ubus CONFIG_PACKAGE_ucode-mod-uci
+		CONFIG_PACKAGE_ucode-mod-uclient CONFIG_PACKAGE_ucode-mod-uloop CONFIG_PACKAGE_libustream-mbedtls
 		CONFIG_BUSYBOX_CONFIG_SETSID CONFIG_BUSYBOX_CONFIG_TIMEOUT CONFIG_BUSYBOX_CONFIG_TRACEROUTE
 		CONFIG_BUSYBOX_CONFIG_PING CONFIG_BUSYBOX_CONFIG_FEATURE_FANCY_PING CONFIG_BUSYBOX_CONFIG_NSLOOKUP
-		CONFIG_PACKAGE_ppp CONFIG_PACKAGE_ppp-mod-pptp CONFIG_PACKAGE_ppp-mod-pppoe CONFIG_PACKAGE_ppp-mod-pppol2tp
-		CONFIG_PACKAGE_pptpd CONFIG_PACKAGE_xl2tpd CONFIG_PACKAGE_openvpn-mbedtls
-		CONFIG_PACKAGE_strongswan CONFIG_PACKAGE_strongswan-isakmp CONFIG_PACKAGE_strongswan-mod-kdf CONFIG_PACKAGE_strongswan-mod-sha2
-		CONFIG_PACKAGE_strongswan-charon CONFIG_PACKAGE_strongswan-ipsec CONFIG_PACKAGE_strongswan-mod-stroke
-		CONFIG_PACKAGE_kmod-ppp CONFIG_PACKAGE_kmod-pptp CONFIG_PACKAGE_kmod-pppoe
-		CONFIG_PACKAGE_kmod-pppol2tp CONFIG_PACKAGE_kmod-mppe CONFIG_PACKAGE_kmod-tun
-		CONFIG_PACKAGE_kmod-ipsec CONFIG_PACKAGE_kmod-ipsec4 CONFIG_PACKAGE_kmod-nft-xfrm
-		CONFIG_PACKAGE_kmod-wireguard CONFIG_PACKAGE_wireguard-tools)
+		CONFIG_BUSYBOX_CONFIG_NC CONFIG_BUSYBOX_CONFIG_BASE64 CONFIG_BUSYBOX_CONFIG_CRYPTPW
+		CONFIG_PACKAGE_ppp CONFIG_PACKAGE_ppp-mod-pppoe CONFIG_PACKAGE_openvpn-mbedtls
+		CONFIG_PACKAGE_kmod-ppp CONFIG_PACKAGE_kmod-pppoe CONFIG_PACKAGE_kmod-tun
+		CONFIG_PACKAGE_kmod-wireguard CONFIG_PACKAGE_wireguard-tools
+		CONFIG_PACKAGE_ca-bundle CONFIG_PACKAGE_resolveip CONFIG_PACKAGE_sqm-scripts CONFIG_PACKAGE_kmod-sched-cake
+		CONFIG_PACKAGE_kmod-usb2 CONFIG_PACKAGE_kmod-usb-ohci
+		CONFIG_PACKAGE_kmod-usb-net CONFIG_PACKAGE_kmod-usb-net-cdc-ether
+		CONFIG_PACKAGE_kmod-usb-net-rndis CONFIG_PACKAGE_kmod-usb-net-asix
+		CONFIG_PACKAGE_kmod-usb-net-rtl8152
+		CONFIG_PACKAGE_uqmi CONFIG_PACKAGE_wwan
+		CONFIG_PACKAGE_kmod-usb-net-qmi-wwan CONFIG_PACKAGE_kmod-usb-wdm
+		CONFIG_PACKAGE_kmod-usb-serial-option CONFIG_PACKAGE_kmod-usb-serial-wwan
+		CONFIG_PACKAGE_kmod-usb-serial CONFIG_PACKAGE_kmod-usb-acm)
 fi
 for required in "${required_config[@]}"; do
 	grep -Fxq "$required=y" .config || { echo "Missing build configuration: $required" >&2; exit 2; }
@@ -208,6 +304,11 @@ done
 jobs=${JOBS:-2}
 make -j"$jobs" download V=s 2>&1 | tee "$output/download.log"
 make -j"$jobs" V=s 2>&1 | tee "$output/build.log"
+if [ -n "${MP716_CCACHE_DIR:-}" ]; then
+	if ! CCACHE_DIR="$MP716_CCACHE_DIR" staging_dir/host/bin/ccache --show-log-stats > "$output/ccache.log"; then
+		echo 'Unable to report OpenWrt compiler cache statistics' >&2
+	fi
+fi
 
 target=bin/targets/ramips/mt76x8
 shopt -s nullglob
@@ -216,64 +317,7 @@ initramfs=("$target"/*-yunxm_mp716-initramfs-kernel.bin)
 wireless_entries=(usr/sbin/wpad lib/firmware/mt7628_e1.bin lib/firmware/mt7628_e2.bin)
 network_entries=(sbin/swconfig sbin/fw4 usr/sbin/nft usr/sbin/dnsmasq
 	usr/sbin/miniupnpd etc/init.d/miniupnpd etc/config/firewall etc/config/upnpd)
-# BEGIN NATIVE ROOTFS CLOSURE
-# Inspect the final CPIO and SquashFS with the same dependency contract. Package
-# selection alone cannot prove that an overlay, plugin or rc.d policy was shipped.
-native_entries=(usr/sbin/uhttpd sbin/rpcd usr/bin/ucode usr/bin/jsonfilter
-	usr/lib/ucode/fs.so usr/lib/ucode/ubus.so usr/lib/ucode/uci.so
-	www/mp716/index.html www/cgi-bin/mp716
-	etc/init.d/mp716-admin etc/init.d/mp716-vpn etc/init.d/mp716-timefix
-	etc/rc.d/S18mp716-admin etc/rc.d/S59mp716-vpn etc/rc.d/S99mp716-timefix
-	etc/uci-defaults/94-mp716-port-map-defaults etc/uci-defaults/97-mp716-wireless-defaults
-	etc/uci-defaults/98-mp716-admin etc/mp716-build.version etc/mp716-build.date
-	usr/share/mp716/port-map-chassis-default.json usr/share/mp716/mp716-port-map-defaults.sh
-	usr/share/mp716/build-meta.uc
-	lib/upgrade/keep.d/mp716-admin usr/share/rpcd/acl.d/mp716.json
-	usr/sbin/mp716-package-verify usr/sbin/mp716-upgraded usr/sbin/mp716-dhcp-discover
-	etc/board.d/03_mp716_ram_web
-	usr/sbin/pppd usr/sbin/pptpd usr/sbin/pptpctrl usr/sbin/xl2tpd usr/sbin/xl2tpd-control
-	usr/sbin/openvpn usr/lib/ipsec/starter usr/lib/ipsec/charon usr/lib/ipsec/stroke
-	lib/netifd/proto/ppp.sh lib/netifd/proto/l2tp.sh lib/netifd/proto/wireguard.sh usr/bin/wg
-	lib/netifd/ppp-up lib/netifd/ppp-down etc/ppp/options.pptp etc/ppp/chap-secrets)
-for module in httpd admin admin-state admin-tick apply-task network-values system-values dispatch capabilities \
-	system-admin system-apply diagnostics vpn vpn-config vpn-runtime vpn-render vpn-hook vpn-services vpn-health wireguard wg-health; do
-	native_entries+=("usr/share/mp716/$module.uc")
-done
-native_entries+=(usr/share/mp716/native-routes.json)
-for hook in diagnostic-worker vpn-ppp-up vpn-ppp-down vpn-openvpn-up vpn-openvpn-down timefix; do
-	native_entries+=("usr/share/mp716/$hook.sh")
-done
-native_patterns=()
-for plugin in pptp pppoe pppol2tp; do
-	native_patterns+=("usr/lib/pppd/[^/]+/$plugin\\.so")
-done
-# strongswan-isakmp's dependency closure plus the explicitly selected KDF/SHA2.
-for plugin in nonce aes des gmpdh hmac kdf kernel-netlink md5 mgf1 pubkey random sha1 sha2 socket-default stroke updown; do
-	native_entries+=("usr/lib/ipsec/plugins/libstrongswan-$plugin.so" "etc/strongswan.d/charon/$plugin.conf")
-done
-for module in ppp_generic ppp_async pppox pppoe pptp ppp_mppe gre ip_gre \
-	l2tp_core l2tp_netlink l2tp_ppp tun xfrm_user esp4 nft_xfrm wireguard; do
-	native_patterns+=("lib/modules/[^/]+/$module\\.ko(\\.(xz|zst|gz))?")
-done
-check_native_rootfs() {
-	local listing="$1" prefix="$2" entry pattern
-	for entry in "${native_entries[@]}"; do
-		grep -Fxq "$prefix$entry" "$listing" || {
-			echo "Missing native rootfs entry: $entry" >&2; return 2;
-		}
-	done
-	for pattern in "${native_patterns[@]}"; do
-		grep -Eq "^$prefix$pattern$" "$listing" || {
-			echo "Missing native rootfs dependency: $pattern" >&2; return 2;
-		}
-	done
-	if grep -Eq "^${prefix}etc/rc.d/[SK][0-9]+(pptpd|xl2tpd|openvpn|ipsec)$" "$listing"; then
-		echo 'Stock VPN service autostart conflicts with mp716-vpn ownership.' >&2; return 2
-	fi
-}
-# END NATIVE ROOTFS CLOSURE
-# RAM-only WireGuard bundle for a running image of the same kernel: insmod and
-# overlay mounts under /tmp via scripts/wg-ram-overlay.sh, never written to flash.
+source "$project/scripts/check-native-rootfs.sh"
 export_wireguard_ram_bundle() {
 	local roots=(build_dir/target-*/root-ramips) linux_dirs root kver stage
 	[ "${#roots[@]}" -eq 1 ] || { echo "Missing target rootfs staging directory." >&2; return 2; }
@@ -317,7 +361,7 @@ if [ "$serial_rx" -eq 1 ]; then
 	grep -Eq '^(\./)?lib/modules/[^/]+/mt7603e\.ko(\.(xz|zst|gz))?$' "$output/initramfs-files.txt"
 	name=openwrt-ramips-mt76x8-yunxm_mp716-initramfs-rx-kernel.bin
 	if [ -n "$web_input" ]; then
-		entries+=(etc/mp716-upgrade/upgrade.pub)
+		entries+=(etc/mp716-upgrade/upgrade.pub usr/share/mp716/strict-uclient-tls)
 		name=openwrt-ramips-mt76x8-yunxm_mp716-initramfs-ram-web-kernel.bin
 	fi
 	for entry in "${entries[@]}"; do
@@ -330,12 +374,18 @@ if [ "$serial_rx" -eq 1 ]; then
 		# CPIO implementations may prefix relative entries with ./.
 		sed 's@^\./@@' "$output/initramfs-files.txt" > "$output/native-rootfs-files.txt"
 		check_native_rootfs "$output/native-rootfs-files.txt" ''
+		staging_dir/host/bin/cpio -itv < "${archives[0]}" > "$output/native-rootfs-modes.txt"
+		check_native_rootfs_access "$output/native-rootfs-modes.txt" ''
+		if [ "${MP716_REQUIRE_UCODE_COMPILE:-0}" = 1 ]; then
+			bash "$project/scripts/check-target-ucode.sh" initramfs staging_dir/host/bin/cpio "${archives[0]}" \
+				2>&1 | tee "$output/ucode-compile.log"
+		fi
 	fi
-	if [ -n "$web_input" ] && [ -n "$test_public_key" ]; then
+	if [ -n "$web_input" ] && [ -n "$image_public_key" ]; then
 		staging_dir/host/bin/cpio -i --to-stdout 'etc/mp716-upgrade/upgrade.pub' './etc/mp716-upgrade/upgrade.pub' \
 			< "${archives[0]}" > "$output/ram-upgrade.pub"
-		if ! cmp -s "$test_public_key" "$output/ram-upgrade.pub"; then
-			echo "The compiled RAM image has the wrong CI test public key." >&2
+		if ! cmp -s "$image_public_key" "$output/ram-upgrade.pub"; then
+			echo "The compiled RAM image has the wrong upgrade public key." >&2
 			exit 2
 		fi
 	fi
@@ -382,11 +432,23 @@ done
 entries=(usr/sbin/mp716-upgraded usr/sbin/mp716-sysupgrade etc/rc.d/S95mp716-sysupgrade "${wireless_entries[@]}" "${network_entries[@]}")
 grep -Eq '^squashfs-root/lib/modules/[^/]+/mt7603e\.ko(\.(xz|zst|gz))?$' "$output/rootfs-files.txt"
 if [ "$lan_candidate" -eq 1 ]; then
+	entries+=(usr/share/mp716/strict-uclient-tls)
 	check_native_rootfs "$output/rootfs-files.txt" 'squashfs-root/'
-	if [ -n "$test_public_key" ]; then
+	"$unsquashfs" -offset "$offset" -ll "${sysupgrade[0]}" > "$output/native-rootfs-modes.txt"
+	check_native_rootfs_access "$output/native-rootfs-modes.txt" 'squashfs-root/'
+	if [ -n "${MP716_WEB_RELEASE_REPORT:-}" ]; then
+		python3 "$project/scripts/verify-joint-image.py" "${sysupgrade[0]}" "$unsquashfs" \
+			--web-report "$MP716_WEB_RELEASE_REPORT" --staged-root "$tree/files" \
+			--report "$output/joint-image.json"
+	fi
+	if [ "${MP716_REQUIRE_UCODE_COMPILE:-0}" = 1 ]; then
+		bash "$project/scripts/check-target-ucode.sh" sysupgrade "$unsquashfs" "${sysupgrade[0]}" "$offset" \
+			2>&1 | tee "$output/ucode-compile.log"
+	fi
+	if [ -n "$image_public_key" ]; then
 		entries+=(etc/mp716-upgrade/upgrade.pub)
 		"$unsquashfs" -offset "$offset" -cat "${sysupgrade[0]}" etc/mp716-upgrade/upgrade.pub > "$output/sysupgrade-upgrade.pub"
-		cmp "$test_public_key" "$output/sysupgrade-upgrade.pub"
+		cmp "$image_public_key" "$output/sysupgrade-upgrade.pub"
 	elif grep -Fxq 'squashfs-root/etc/mp716-upgrade/upgrade.pub' "$output/rootfs-files.txt"; then
 		echo "Unexpected test public key in the sysupgrade candidate." >&2
 		exit 2
@@ -401,3 +463,8 @@ cp .config "$output/openwrt.config"
 names=("${images[@]##*/}")
 (cd "$output" && sha256sum "${names[@]}" > SHA256SUMS)
 python3 "$project/scripts/record-test-build.py" "$output" "$pin" sysupgrade
+if [ "$lan_candidate" -eq 1 ] && [ "${MP716_EXPORT_IMAGEBUILDER:-0}" = 1 ]; then
+	builders=("$target"/*-imagebuilder-*.tar.zst)
+	[ "${#builders[@]}" -eq 1 ] || { echo "Missing standalone MP716 Image Builder." >&2; exit 2; }
+	python3 "$project/scripts/imagebuilder-pin.py" create "${builders[0]}" .config "$output/imagebuilder"
+fi

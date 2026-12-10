@@ -17,12 +17,39 @@ function options(cfg,name) {
 export function read_models(c) {
 	let m={};
 	for(let name in VPN_KINDS) {
-		let raw=c.get('mp716_vpn',name,'data');
+		// Older backups may contain enabled PPP tunnels or credentials. Only the
+		// OpenVPN client can be activated by this firmware.
+		let raw=name=='openvpn' ? c.get('mp716_vpn',name,'data') : null;
 		try {m[name]=raw?{...defaults(name),...json(raw)}:defaults(name);} catch(e) {die('VPN 配置无效: '+name);}
 	}
 	// A configuration restore must not bypass the same validation as a save.
 	for(let name in VPN_KINDS)m[name]=validate_vpn(name,m[name],null,m);
 	return m;
+};
+function add_openvpn_files(files,cfg,read) {
+	files['openvpn.auth']=cfg.username+'\n'+cfg.password+'\n';
+	let ovpn='';
+	if(cfg.enabled) {
+		if(cfg.mode==1) {
+			let raw=read('/etc/mp716-vpn/client.ovpn');if(raw==null)die('请先上传 OpenVPN 配置');ovpn=validate_openvpn(raw);
+			if(match(ovpn,/(^|\n)auth-user-pass([ \t]|\n|$)/)&&!length(cfg.username))die('该 OpenVPN 配置需要用户名与密码');
+		}else {
+			if(!read('/etc/mp716-vpn/ca.pem'))die('OpenVPN 表单模式需要上传 CA 证书');
+			ovpn='client\ndev tun-mp716\nproto udp\nremote '+cfg.host+' '+cfg.port+'\nnobind\npersist-key\npersist-tun\nremote-cert-tls server\nca /etc/mp716-vpn/ca.pem\n';
+			if(length(cfg.username))ovpn+='auth-user-pass '+VPN_RUNTIME+'/openvpn.auth\n';
+			if(read('/etc/mp716-vpn/client.crt')&&read('/etc/mp716-vpn/client.key'))ovpn+='cert /etc/mp716-vpn/client.crt\nkey /etc/mp716-vpn/client.key\n';
+		}
+		// --up runs before peer authentication. Only --route-up establishes a
+		// connected state; restart/down hooks clear it even with persist-tun.
+		ovpn+='\nclient\ndev tun-mp716\nauth-nocache\nscript-security 2\nroute-up /usr/share/mp716/vpn-openvpn-up.sh\nroute-pre-down /usr/share/mp716/vpn-openvpn-down.sh\ndown /usr/share/mp716/vpn-openvpn-down.sh\ndown-pre\nup-restart\n';
+	}
+	files['openvpn.conf']=ovpn;
+}
+export function openvpn_plan(m,read) {
+	let files={};
+	add_openvpn_files(files,m.openvpn,read);
+	files['services.json']=sprintf('%J',{openvpn:!!m.openvpn.enabled});
+	return files;
 };
 export function vpn_plan(m,read,base_chap) {
 	for(let name in VPN_KINDS)m[name]=validate_vpn(name,m[name],null,m);
@@ -47,23 +74,7 @@ export function vpn_plan(m,read,base_chap) {
 	// access control is off and no outer-peer lac selector matches.
 	if(m.xl2tpd.enabled)l2tp+='[lns default]\nip range = '+m.xl2tpd.startIp+'-'+m.xl2tpd.endIp+'\nlocal ip = '+m.xl2tpd.server+'\nrequire authentication = yes\nrefuse pap = yes\nname = mp716-l2tp\npppoptfile = '+VPN_RUNTIME+'/l2tp.options\nlength bit = yes\n';
 	files['xl2tpd.conf']=l2tp;files['xl2tp-secrets']='';
-	files['openvpn.auth']=m.openvpn.username+'\n'+m.openvpn.password+'\n';
-	let ovpn='';
-	if(m.openvpn.enabled) {
-		if(m.openvpn.mode==1) {
-			let raw=read('/etc/mp716-vpn/client.ovpn');if(raw==null)die('请先上传 OpenVPN 配置');ovpn=validate_openvpn(raw);
-			if(match(ovpn,/(^|\n)auth-user-pass([ \t]|\n|$)/)&&!length(m.openvpn.username))die('该 OpenVPN 配置需要用户名与密码');
-		}else {
-			if(!read('/etc/mp716-vpn/ca.pem'))die('OpenVPN 表单模式需要上传 CA 证书');
-			ovpn='client\ndev tun-mp716\nproto udp\nremote '+m.openvpn.host+' '+m.openvpn.port+'\nnobind\npersist-key\npersist-tun\nremote-cert-tls server\nca /etc/mp716-vpn/ca.pem\n';
-			if(length(m.openvpn.username))ovpn+='auth-user-pass '+VPN_RUNTIME+'/openvpn.auth\n';
-			if(read('/etc/mp716-vpn/client.crt')&&read('/etc/mp716-vpn/client.key'))ovpn+='cert /etc/mp716-vpn/client.crt\nkey /etc/mp716-vpn/client.key\n';
-		}
-		// --up runs before peer authentication. Only --route-up establishes a
-		// connected state; restart/down hooks clear it even with persist-tun.
-		ovpn+='\nclient\ndev tun-mp716\nauth-nocache\nscript-security 2\nroute-up /usr/share/mp716/vpn-openvpn-up.sh\nroute-pre-down /usr/share/mp716/vpn-openvpn-down.sh\ndown /usr/share/mp716/vpn-openvpn-down.sh\ndown-pre\nup-restart\n';
-	}
-	files['openvpn.conf']=ovpn;
+	add_openvpn_files(files,m.openvpn,read);
 	let server=m.xl2tpd.enabled&&m.xl2tpd.ipsecEnabled, key=server?m.xl2tpd.ipsecKey:m.xl2tp.ipsecKey;
 	files['ipsec.conf']='config setup\n  uniqueids=no\n';
 	if(services.ipsec)files['ipsec.conf']+='conn mp716-l2tp\n  keyexchange=ikev1\n  type=transport\n  authby=psk\n  reqid=902\n  left=%defaultroute\n  leftprotoport=17/'+(server?'1701':'%any')+'\n  right='+(server?'%any':m.xl2tp.server)+'\n  rightprotoport=17/'+(server?'%any':'1701')+'\n  dpddelay=30s\n  dpdtimeout=120s\n  dpdaction='+(server?'clear':'restart')+'\n  rekey=no\n  auto='+(server?'add':'start')+'\n';
@@ -77,15 +88,15 @@ export function vpn_plan(m,read,base_chap) {
 export function render_vpn() {
 	let c=cursor(), m=read_models(c);
 	check_vpn_services(m);
-	mkdir(VPN_RUNTIME,0700);chmod(VPN_RUNTIME,0700);mkdir(VPN_RUNTIME+'/sessions',0700);
-	let base=readfile(VPN_RUNTIME+'/chap-original');
-	if(base==null)base=readfile('/etc/ppp/chap-secrets') || '';
-	let plan=vpn_plan(m,readfile,base);
-	for(let name,raw in plan.files) {
+	mkdir(VPN_RUNTIME,0700);chmod(VPN_RUNTIME,0700);
+	let files=openvpn_plan(m,readfile);
+	// The supervisor reads the plan only after the client configuration is ready.
+	for(let name in ['openvpn.auth','openvpn.conf','services.json']) {
+		let raw=files[name];
 		if(readfile(VPN_RUNTIME+'/'+name)==raw)continue;
 		if(writefile(VPN_RUNTIME+'/'+name+'.new',raw)==null)die('无法生成 VPN 服务配置');
 		chmod(VPN_RUNTIME+'/'+name+'.new',0600);
 		if(!rename(VPN_RUNTIME+'/'+name+'.new',VPN_RUNTIME+'/'+name))die('无法提交 VPN 服务配置');
 	}
-	return plan.services;
+	return {openvpn:!!m.openvpn.enabled};
 };

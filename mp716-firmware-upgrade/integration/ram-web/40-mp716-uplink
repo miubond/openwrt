@@ -1,0 +1,4 @@
+#!/bin/sh
+# /etc/hotplug.d/net/40-mp716-uplink
+[ -x /usr/share/mp716/mp716-uplink.sh ] || exit 0
+/usr/share/mp716/mp716-uplink.sh "$ACTION" "$INTERFACE"

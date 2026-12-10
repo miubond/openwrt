@@ -5,7 +5,9 @@ param(
   [string]$WebDist = '',
   [string]$ReleasePubPath = '',
   [switch]$SkipWeb,
-  [switch]$KeepLaboratoryPolicy
+  [switch]$KeepLaboratoryPolicy,
+  # 默认开启生产刷写门；仅在需要“仅验签”时传 -ClosedFlash
+  [switch]$ClosedFlash
 )
 $ErrorActionPreference = 'Stop'
 if ($env:ROUTER_HOST) { $RouterHost = $env:ROUTER_HOST }
@@ -33,7 +35,7 @@ function Push-RawFile {
 
 $files = @(
   'httpd.uc', 'build-meta.uc', 'capabilities.uc', 'dispatch.uc', 'native-routes.json',
-  'firmware-job.uc', 'firmware-boot-confirm.uc', 'upgrade-policy.uc',
+  'firmware-job.uc', 'firmware-verify-task.uc', 'firmware-boot-confirm.uc', 'upgrade-policy.uc',
   'mp716-open-production-gate.sh'
 )
 foreach ($f in $files) {
@@ -44,6 +46,10 @@ foreach ($f in $files) {
   $mode = if ($f -match '\.sh$') { '755' } else { '644' }
   Push-RawFile -LocalPath (Join-Path $RamWeb $f) -RemotePath "/usr/share/mp716/$f" -Mode $mode -Text
 }
+$cgiLocal = Join-Path $RamWeb 'cgi-mp716'
+if (Test-Path $cgiLocal) {
+  Push-RawFile -LocalPath (Resolve-Path $cgiLocal).Path -RemotePath '/www/cgi-bin/mp716' -Mode '755' -Text
+}
 
 $sysupLocal = Join-Path $RamWeb '..\openwrt-package\files\usr\sbin\mp716-sysupgrade'
 if (Test-Path $sysupLocal) {
@@ -52,18 +58,38 @@ if (Test-Path $sysupLocal) {
 
 $policyRemote = if ($KeepLaboratoryPolicy) {
   @'
-mkdir -p /etc/mp716-upgrade
+mkdir -p /etc/mp716-upgrade /etc/mp716
 [ -f /etc/mp716-upgrade/upgrade-policy ] || echo laboratory > /etc/mp716-upgrade/upgrade-policy
+touch /etc/mp716/allow-flash-upgrade
+chmod 600 /etc/mp716/allow-flash-upgrade
+'@
+} elseif ($ClosedFlash) {
+  @'
+mkdir -p /etc/mp716-upgrade
+echo production > /etc/mp716-upgrade/upgrade-policy
+[ -f /etc/mp716-upgrade/flash-gate ] || echo closed > /etc/mp716-upgrade/flash-gate
+[ -f /etc/mp716-upgrade/platform ] || echo unconfirmed > /etc/mp716-upgrade/platform
+chmod 644 /etc/mp716-upgrade/upgrade-policy /etc/mp716-upgrade/flash-gate /etc/mp716-upgrade/platform
+rm -f /etc/mp716/allow-flash-upgrade
+for p in /etc/mp716-upgrade/flash-gate /etc/mp716-upgrade/platform /etc/mp716-upgrade/upgrade-policy; do
+  grep -qxF "$p" /lib/upgrade/keep.d/mp716-admin 2>/dev/null || echo "$p" >> /lib/upgrade/keep.d/mp716-admin
+done
 '@
 } else {
   @'
 mkdir -p /etc/mp716-upgrade
 echo production > /etc/mp716-upgrade/upgrade-policy
-echo serial-recovery-verified > /etc/mp716-upgrade/flash-gate
-echo confirmed > /etc/mp716-upgrade/platform
-chmod 644 /etc/mp716-upgrade/upgrade-policy /etc/mp716-upgrade/flash-gate /etc/mp716-upgrade/platform
+printf '%s\n' operator-waived > /etc/mp716-upgrade/recovery-policy
+printf '%s\n' operator-approved > /etc/mp716-upgrade/flash-gate
+printf '%s\n' confirmed > /etc/mp716-upgrade/platform
+if [ -f /etc/mp716-upgrade/upgrade.pub ] && [ "$(wc -c < /etc/mp716-upgrade/upgrade.pub)" -eq 32 ]; then
+  sha256sum /etc/mp716-upgrade/upgrade.pub | awk '{print $1}' > /etc/mp716-upgrade/production-release.sha256
+fi
+chmod 644 /etc/mp716-upgrade/upgrade-policy /etc/mp716-upgrade/flash-gate /etc/mp716-upgrade/platform \
+  /etc/mp716-upgrade/recovery-policy /etc/mp716-upgrade/production-release.sha256 2>/dev/null || true
 rm -f /etc/mp716/allow-flash-upgrade
-for p in /etc/mp716-upgrade/flash-gate /etc/mp716-upgrade/platform /etc/mp716-upgrade/upgrade-policy; do
+for p in /etc/mp716-upgrade/flash-gate /etc/mp716-upgrade/platform /etc/mp716-upgrade/upgrade-policy \
+  /etc/mp716-upgrade/recovery-policy /etc/mp716-upgrade/production-release.sha256; do
   grep -qxF "$p" /lib/upgrade/keep.d/mp716-admin 2>/dev/null || echo "$p" >> /lib/upgrade/keep.d/mp716-admin
 done
 '@
@@ -123,5 +149,33 @@ sh /usr/share/mp716/mp716-ucode-compile.sh 2>/dev/null || true
 '@
 }
 
+$cloudFiles = @(
+  'cloud-report-lib.uc', 'cloud-report.uc', 'cloud-wan.uc', 'cloud-wg-decrypt.sh', 'mp716-cloud-bootstrap.sh'
+)
+foreach ($f in $cloudFiles) {
+  $p = Join-Path $RamWeb $f
+  if (Test-Path $p) {
+    $mode = if ($f -match '\.sh$') { '755' } else { '644' }
+    Push-RawFile -LocalPath $p -RemotePath "/usr/share/mp716/$f" -Mode $mode -Text
+  }
+}
+$cloudSecret = $env:ROUTER_REPORT_SECRET
+if (-not $cloudSecret) { $cloudSecret = $env:MP716_CLOUD_SECRET }
+if ($cloudSecret) {
+  $secretStage = Join-Path $env:TEMP 'router-report.secret'
+  Set-Content -Path $secretStage -Value $cloudSecret.Trim() -Encoding ascii -NoNewline
+  Push-RawFile -LocalPath $secretStage -RemotePath '/etc/mp716-upgrade/router-report.secret' -Mode '600' -Text
+  Remove-Item -Force $secretStage -ErrorAction SilentlyContinue
+  ssh "root@$RouterHost" @'
+mkdir -p /etc/mp716-upgrade
+grep -qxF /etc/mp716-upgrade/router-report.secret /lib/upgrade/keep.d/mp716-admin 2>/dev/null || \
+  echo /etc/mp716-upgrade/router-report.secret >> /lib/upgrade/keep.d/mp716-admin
+'@
+}
+Push-RawFile -LocalPath (Join-Path $RamWeb 'mp716-cloud-report.init') -RemotePath '/etc/init.d/mp716-cloud-report' -Mode '755' -Text
+ssh "root@$RouterHost" 'sh /usr/share/mp716/mp716-cloud-bootstrap.sh && /etc/init.d/mp716-cloud-report restart && /etc/init.d/mp716-cloud-report running'
+if ($LASTEXITCODE -ne 0) { throw "Cloud Agent failed to start on $RouterHost" }
+
 ssh "root@$RouterHost" 'rm -rf /tmp/mp716-api-cache; echo DEPLOY_ADMIN_OK'
-Write-Host "Deployed admin + upgrade stack to $RouterHost (policy=production unless -KeepLaboratoryPolicy)"
+$flashNote = if ($KeepLaboratoryPolicy) { 'laboratory+allow-flash' } elseif ($ClosedFlash) { 'production closed-flash' } else { 'production flash-open' }
+Write-Host "Deployed admin + upgrade stack to $RouterHost ($flashNote)"

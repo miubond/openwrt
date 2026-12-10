@@ -1,7 +1,7 @@
 #!/usr/bin/env ucode
 'use strict';
 import { popen } from 'fs';
-import { record_firmware_installed } from '/usr/share/mp716/build-meta.uc';
+import { record_firmware_installed, record_firmware_upload } from '/usr/share/mp716/build-meta.uc';
 import { job_mark_boot_confirmed, job_cleanup } from '/usr/share/mp716/firmware-job.uc';
 
 function device_state_name() {
@@ -14,9 +14,10 @@ function device_state_name() {
 }
 
 let st = device_state_name();
+if (st == 'SUCCESS' || st == 'FAILED') record_firmware_upload();
 if (st == 'SUCCESS') {
 	record_firmware_installed();
 	job_mark_boot_confirmed();
 } else if (st == 'FAILED') {
-	job_cleanup('', 'boot-verify failed');
+	job_cleanup('');
 }

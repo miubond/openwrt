@@ -7,7 +7,7 @@ const RUNTIME = '/tmp/mp716-admin';
 const PENDING = STATE + '/pending.json';
 const PACKAGES = /^(network|wireless|dhcp|system|firewall|upnpd|ddns|sqm|mp716_system|mp716_vpn|pptpd|xl2tp|ipsec|openvpn)$/;
 function snapshot_path(path) {
-	return path == '/etc/shadow' || match(path,/^\/etc\/mp716-vpn\/(client\.ovpn|ca\.pem|client\.crt|client\.key|ta\.key|auth)$/);
+	return path == '/etc/shadow' || path == '/etc/config/rpcd' || match(path,/^\/etc\/mp716-vpn\/(client\.ovpn|ca\.pem|client\.crt|client\.key|ta\.key|auth)$/);
 }
 
 export function command(text) {

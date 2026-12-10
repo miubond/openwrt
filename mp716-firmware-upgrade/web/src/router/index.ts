@@ -1,4 +1,5 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+import { navAdapterMode } from '@/nav'
 import { useAuthStore } from '@/stores/auth'
 
 const router = createRouter({
@@ -136,7 +137,7 @@ const router = createRouter({
           path: 'advanced/vpn/wireguard-client',
           name: 'vpn-wireguard-client',
           component: () => import('@/pages/advanced/WireGuardClientPage.vue'),
-          meta: { title: '智能加速' },
+          meta: { title: '智能加速', ownApplyBanner: true },
         },
 
         // Bundle 安全（不进 29 叶侧栏，深链 / 旧 URL 可达）
@@ -255,8 +256,14 @@ const router = createRouter({
         { path: 'advanced/static-route', redirect: '/network/static-route' },
         { path: 'advanced/ddns', redirect: '/network/ddns' },
         { path: 'advanced/upnp', redirect: '/advanced/security/upnp' },
-        { path: 'advanced/vpn', redirect: '/advanced/vpn/pptpd' },
-        { path: 'advanced', redirect: '/advanced/vpn/pptpd' },
+        {
+          path: 'advanced/vpn',
+          redirect: navAdapterMode() === 'device' ? '/advanced/vpn/wireguard-client' : '/advanced/vpn/pptpd',
+        },
+        {
+          path: 'advanced',
+          redirect: navAdapterMode() === 'device' ? '/advanced/vpn/wireguard-client' : '/advanced/vpn/pptpd',
+        },
         { path: 'system/info', redirect: '/advanced/system/device' },
         { path: 'system/password', redirect: '/advanced/system/admin' },
         { path: 'system/time', redirect: '/advanced/system/time' },
@@ -273,6 +280,8 @@ const router = createRouter({
         { path: 'logs', redirect: '/advanced/system/log' },
       ],
     },
+    /** 未匹配路由（含原厂路径如 /Network/Ethernet/Settings）回首页 */
+    { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })
 
@@ -310,6 +319,20 @@ router.beforeEach(async (to) => {
   } else if (!auth.isSessionTrusted()) {
     const ok = await auth.refreshSession()
     if (!ok) return { name: 'login', query: { redirect: to.fullPath, expired: '1' } }
+  }
+  if (navAdapterMode() === 'device') {
+    const hiddenVpn = new Set([
+      'vpn-pptpd',
+      'vpn-xl2tpd',
+      'vpn-pptp',
+      'vpn-xl2tp',
+      'vpn-users',
+      'vpn-status',
+      'vpn-openvpn',
+    ])
+    if (typeof to.name === 'string' && hiddenVpn.has(to.name)) {
+      return { name: 'vpn-wireguard-client' }
+    }
   }
   return true
 })

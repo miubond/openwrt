@@ -90,8 +90,6 @@
     "POST vpn/xl2tpd",
     "POST vpn/wireguard/client",
     "POST vpn/wireguard/client/import",
-    "POST vpn/wireguard/server",
-    "POST vpn/wireguard/server/peer-config",
     "POST wireless/acl",
     "POST wireless/advanced",
     "POST wireless/config",

@@ -16,14 +16,13 @@ import zipfile
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from packer.image_format import inspect_payload
+from packer.image_format import FWTOOL_TRAILER, inspect_payload, split_sysupgrade_metadata
 
 
 BASE_SHA256 = "9c7367233b2eb7af815eb32907b0a872d2a1a468cfb7ed160bdb7bb20e920c58"
 PARTITION_BYTES = 0x7B0000
 ROOTFS_BLOCK_SIZE = 65536
 JFFS_END = b"\xde\xad\xc0\xde"
-FWTOOL_TRAILER = struct.Struct(">4sIB3sI")
 FDT_HEADER = struct.Struct(">10I")
 ETH = "/ethernet@10100000"
 SWITCH = "/esw@10110000"
@@ -111,15 +110,9 @@ def make_kernel(original, binary, dtb):
 
 
 def split_metadata(blob):
-    magic, crc, kind, reserved, size = FWTOOL_TRAILER.unpack_from(blob, len(blob) - FWTOOL_TRAILER.size)
-    check((magic, kind, reserved) == (b"FWx0", 1, bytes(3)), "Expected unsigned OpenWrt metadata")
-    check(FWTOOL_TRAILER.size + 8 < size < len(blob), "Invalid metadata length")
-    check(crc == (zlib.crc32(blob[:-FWTOOL_TRAILER.size]) ^ 0xFFFFFFFF), "Metadata CRC mismatch")
-    record = blob[-size:-FWTOOL_TRAILER.size]
-    check(record[:8] == bytes(8), "Unexpected metadata record header")
-    metadata = json.loads(record[8:])
+    body, record, metadata = split_sysupgrade_metadata(blob)
     check(metadata["supported_devices"] == [BOARD], "Wrong OpenWrt supported_devices")
-    return blob[:-size], record
+    return body, record
 
 
 def rootfs_bytes(blob):

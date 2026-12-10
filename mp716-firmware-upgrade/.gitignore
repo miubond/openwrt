@@ -15,6 +15,7 @@ keys/
 *.fault
 .DS_Store
 web/node_modules/
+web/.firmware-*/
 web/dist/
 web/dist-openwrt/
 .pytest_cache/

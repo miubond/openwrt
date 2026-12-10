@@ -6,14 +6,16 @@ The SquashFS offset is deliberately not the historical 0x12DB89 value.
 from __future__ import annotations
 
 import binascii
+import json
 import struct
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from packer.image_format import HISTORICAL_SQUASHFS_OFFSET
+from packer.image_format import FWTOOL_TRAILER, HISTORICAL_SQUASHFS_OFFSET
 from packer.mp716_fwpack import build_container, build_manifest, public_from_seed
+from packer.size_budget import ERASE_BLOCK_BYTES
 
 
 def uimage_payload() -> bytes:
@@ -40,6 +42,21 @@ def uimage_payload() -> bytes:
     if payload.find(b"hsqs") == HISTORICAL_SQUASHFS_OFFSET:
         raise RuntimeError("test payload accidentally used the historical rootfs offset")
     return payload
+
+
+def unified_candidate(*, board: str = "yunxm,mp716", model: bytes = b"ZC-AP", pad_to_erase: bool = False) -> bytes:
+    """Create a synthetic stock-compatible payload with ordinary fwtool info metadata."""
+    body = bytearray(uimage_payload() + b"\xff" * 16)
+    body[32:64] = model.ljust(32, b"\0")
+    struct.pack_into(">I", body, 4, 0)
+    struct.pack_into(">I", body, 4, binascii.crc32(body[:64]))
+    metadata = {"version": {"target": "ramips/mt76x8"}, "supported_devices": [board]}
+    record = bytes(8) + json.dumps(metadata).encode("ascii")
+    record_size = len(record) + FWTOOL_TRAILER.size
+    if pad_to_erase:
+        body.extend(b"\xff" * (ERASE_BLOCK_BYTES - len(body) - record_size))
+    info = bytes(body) + record
+    return info + FWTOOL_TRAILER.pack(b"FWx0", binascii.crc32(info) ^ 0xFFFFFFFF, 1, bytes(3), record_size)
 
 
 def new_seed() -> bytes:

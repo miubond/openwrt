@@ -1,0 +1,9 @@
+#!/bin/sh /etc/rc.common
+START=98
+USE_PROCD=1
+
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh /usr/share/mp716/wifi-recover.sh
+	procd_close_instance
+}

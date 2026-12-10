@@ -6,7 +6,7 @@ S=/usr/share/mp716
 D=/tmp/mp716-ucb
 mkdir -p "$D"
 rc=0
-for n in httpd admin-tick; do
+for n in httpd admin-tick firmware-verify-task; do
 	if /usr/bin/ucode -c -s -o "$D/$n.ucb.tmp" "$S/$n.uc" 2>/dev/null; then
 		mv -f "$D/$n.ucb.tmp" "$D/$n.ucb"
 	else

@@ -4,7 +4,7 @@
 
 ## 1. 签名 release 刷机 E2E
 
-**前置：** 与设备 `/etc/mp716-upgrade/upgrade.pub` 匹配的 **RELEASE** `.mp716upd`（CI `stage-versioned-release` 或 Linux `build-openwrt-test.sh` 产出）。
+**前置** 为完成生产验收的设备及镜像使用 `scripts/release.sh --trusted-public-key` 签发 `.mp716upd`。公钥副本来自设备的 `/etc/mp716-upgrade/upgrade.pub`。GitHub 测试产物使用 CI 公钥。
 
 ```powershell
 # 仅验签
@@ -12,12 +12,12 @@ powershell -File scripts/run-release-flash-e2e.ps1 -PackagePath D:\path\to\relea
 
 # 刷写（设备将重启）
 $env:CONFIRM_RELEASE_FLASH='YES'
-$env:DEPLOY_ENABLE_FLASH='1'   # 或已执行 mp716-open-production-gate.sh
 powershell -File scripts/run-release-flash-e2e.ps1 -PackagePath .\release.mp716upd -Flash
 
-# 重启后
+# 重启后使用上一条命令输出的 version 与 previousBootId
 $env:POST_REBOOT_CHECK='1'
-powershell -File scripts/run-release-flash-e2e.ps1 -PackagePath .\release.mp716upd
+powershell -File scripts/run-release-flash-e2e.ps1 -ExpectedVersion '<version>' -PreviousBootId '<previousBootId>'
+Remove-Item Env:POST_REBOOT_CHECK
 ```
 
 记录：刷写前后 `softwareVersion`、Web 可登录、LAN/WAN 上网。
@@ -27,7 +27,7 @@ powershell -File scripts/run-release-flash-e2e.ps1 -PackagePath .\release.mp716u
 1. 按 [recovery-plan.md](./recovery-plan.md) 备份当前 `firmware` 分区或保留原厂 recovery 包路径。  
 2. 串口中断 U-Boot，确认 RAM/TFTP 参数（设备实勘记入 `production-acceptance.md`）。  
 3. 演练刷回 **已知可启动** 镜像并开机。  
-4. 在设备执行：`sh /usr/share/mp716/mp716-open-production-gate.sh`（或拷贝 `scripts/mp716-open-production-gate.sh`）。  
+4. 将验收结果和正式发布公钥指纹写入 [放行记录](mp716-production-flash-release.md)，在设备执行 `sh /usr/share/mp716/mp716-open-production-gate.sh --acceptance-record /path/to/acceptance-record`。
 5. 确认 `flash-gate=serial-recovery-verified`、`platform=confirmed`，且无 `allow-flash-upgrade`。
 
 ## 3. 断电恢复

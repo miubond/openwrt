@@ -11,6 +11,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define MP716_BIN_MAGIC "MP716BIN"
+#define MP716_BIN_MAX_BYTES (MP716_FIRMWARE_BYTES - 1024u * 1024u)
+#define MP716_BIN_RECORD_MAX (30u * 1024u + 8u + 16u)
+
+static const uint8_t bin_model[32] = "ZC-AP";
+static const char bin_auth_field[] = ",\"mp716_auth\":\"";
+
 static uint32_t rdbe32(const uint8_t *p)
 {
 	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
@@ -595,12 +602,14 @@ static void finish_scan(struct scan_state *scan)
 		note_structure(scan, MP716_ERR_ROOTFS);
 }
 
-static int parse_header(const uint8_t header[64], uint32_t *manifest_size, uint32_t *payload_size, char *detail, size_t detail_len)
+static int parse_header(const uint8_t header[64], int is_bin, uint32_t *manifest_size, uint32_t *payload_size,
+			char *detail, size_t detail_len)
 {
 	uint32_t version, header_size, flags, i;
 	uint64_t total;
-	if (memcmp(header, MP716_MAGIC, MP716_MAGIC_LEN) != 0)
-		return fail_detail(detail, detail_len, MP716_ERR_MAGIC, "magic is not MP716UPD");
+	if (memcmp(header, is_bin ? MP716_BIN_MAGIC : MP716_MAGIC, MP716_MAGIC_LEN) != 0)
+		return fail_detail(detail, detail_len, MP716_ERR_MAGIC,
+				   is_bin ? "magic is not MP716BIN" : "magic is not MP716UPD");
 	version = rdle32(header + 8);
 	header_size = rdle32(header + 12);
 	*manifest_size = rdle32(header + 16);
@@ -619,6 +628,79 @@ static int parse_header(const uint8_t header[64], uint32_t *manifest_size, uint3
 		return fail_detail(detail, detail_len, MP716_ERR_OVERFLOW, "declared lengths overflow");
 	if (*manifest_size == 0 || *manifest_size > MP716_MANIFEST_MAX || *payload_size == 0 || *payload_size > MP716_FIRMWARE_BYTES)
 		return fail_detail(detail, detail_len, MP716_ERR_SIZE, "declared lengths are not allowed");
+	return MP716_OK;
+}
+
+struct bin_metadata {
+	uint8_t *record;
+	uint32_t record_len;
+	uint32_t body_size;
+	uint32_t prefix_len;
+	uint32_t crc;
+	const uint8_t *auth_hex;
+	size_t auth_hex_len;
+};
+
+static int hex_digit(uint8_t c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	return -1;
+}
+
+/* This decoder consumes only the span already checked by read_bin_metadata. */
+static void decode_bin_hex(const uint8_t *hex, uint8_t *out, size_t len)
+{
+	size_t i;
+	for (i = 0; i < len; i++)
+		out[i] = (uint8_t)((hex_digit(hex[2 * i]) << 4) | hex_digit(hex[2 * i + 1]));
+}
+
+static int read_bin_metadata(FILE *fp, uint64_t file_size, struct bin_metadata *meta,
+			     char *detail, size_t detail_len)
+{
+	static const uint8_t info_start[] = { 0, 0, 0, 0, 0, 0, 0, 0, '{' };
+	const size_t field_len = sizeof(bin_auth_field) - 1;
+	const uint32_t min_hex_len = 2u * (MP716_HEADER_BYTES + 1u + MP716_SIGNATURE_BYTES);
+	uint8_t trailer[16];
+	const uint8_t *end, *auth;
+	uint32_t size;
+
+	if (file_size > MP716_BIN_MAX_BYTES)
+		return fail_detail(detail, detail_len, MP716_ERR_SIZE, "BIN exceeds the MP716 flash budget");
+	if (fseek(fp, (long)(file_size - sizeof(trailer)), SEEK_SET) != 0 ||
+	    fread(trailer, 1, sizeof(trailer), fp) != sizeof(trailer))
+		return fail_detail(detail, detail_len, MP716_ERR_IO, "BIN metadata trailer cannot be read");
+	size = rdbe32(trailer + 12);
+	if (memcmp(trailer, "FWx0", 4) != 0 || memcmp(trailer + 8, "\x01\0\0\0", 4) != 0 ||
+	    size < sizeof(trailer) + sizeof(info_start) + field_len + min_hex_len + 2 ||
+	    size > MP716_BIN_RECORD_MAX || file_size < (uint64_t)size + MP716_HEADER_BYTES + 13 + 96)
+		return fail_detail(detail, detail_len, MP716_ERR_FORMAT, "BIN metadata trailer is invalid or unsigned");
+
+	meta->crc = rdbe32(trailer + 4);
+	meta->body_size = (uint32_t)(file_size - size);
+	meta->record_len = size - (uint32_t)sizeof(trailer);
+	meta->record = (uint8_t *)malloc(meta->record_len);
+	if (!meta->record)
+		return fail_detail(detail, detail_len, MP716_ERR_LOW_MEMORY, "BIN metadata could not be allocated");
+	if (fseek(fp, (long)meta->body_size, SEEK_SET) != 0 ||
+	    fread(meta->record, 1, meta->record_len, fp) != meta->record_len)
+		return fail_detail(detail, detail_len, MP716_ERR_IO, "BIN metadata cannot be read");
+	end = meta->record + meta->record_len - 2;
+	if (memcmp(meta->record, info_start, sizeof(info_start)) != 0 || memcmp(end, "\"}", 2) != 0)
+		return fail_detail(detail, detail_len, MP716_ERR_FORMAT, "BIN metadata record is invalid");
+	auth = end;
+	while (auth > meta->record + sizeof(info_start) && hex_digit(auth[-1]) >= 0)
+		auth--;
+	if ((size_t)(end - auth) < min_hex_len ||
+	    (size_t)(auth - meta->record) <= sizeof(info_start) + field_len ||
+	    memcmp(auth - field_len, bin_auth_field, field_len) != 0)
+		return fail_detail(detail, detail_len, MP716_ERR_SIGNATURE, "BIN signing field is missing or invalid");
+	meta->prefix_len = (uint32_t)(auth - field_len - meta->record);
+	meta->auth_hex = auth;
+	meta->auth_hex_len = (size_t)(end - auth);
 	return MP716_OK;
 }
 
@@ -661,11 +743,14 @@ int mp716_verify_image_to(const char *image_path, const char *pubkey_path, const
 	char key_id[17];
 	struct mp716_manifest manifest;
 	struct scan_state scan;
+	struct bin_metadata metadata = { 0 };
 	SHA256_CTX sha;
 	uint64_t file_size = 0;
 	uint32_t manifest_size = 0, payload_size = 0;
+	uint32_t metadata_crc = mp716_crc32_begin();
 	uint32_t remaining;
 	char detail[180];
+	int is_bin;
 	int rc;
 
 	detail[0] = 0;
@@ -687,17 +772,43 @@ int mp716_verify_image_to(const char *image_path, const char *pubkey_path, const
 		mp716_report_fail(report, rc, "header is short");
 		goto done;
 	}
-	rc = parse_header(header, &manifest_size, &payload_size, detail, sizeof(detail));
+	is_bin = rdbe32(header) == MP716_IH_MAGIC;
+	if (is_bin) {
+		if (payload_out) {
+			rc = MP716_ERR_USAGE;
+			mp716_report_fail(report, rc, "BIN cannot be extracted");
+			goto done;
+		}
+		if (memcmp(header + 32, bin_model, sizeof(bin_model)) != 0 ||
+		    rdbe32(header + 16) != 0x80000000u || rdbe32(header + 20) != 0x80000000u) {
+			rc = MP716_ERR_UIMAGE;
+			mp716_report_fail(report, rc, "BIN uImage model or load address is invalid");
+			goto done;
+		}
+		rc = read_bin_metadata(fp, file_size, &metadata, detail, sizeof(detail));
+		if (rc != MP716_OK) {
+			mp716_report_fail(report, rc, detail);
+			goto done;
+		}
+		decode_bin_hex(metadata.auth_hex, header, sizeof(header));
+	}
+	rc = parse_header(header, is_bin, &manifest_size, &payload_size, detail, sizeof(detail));
 	if (rc != MP716_OK) {
 		mp716_report_fail(report, rc, detail);
 		goto done;
 	}
-	if (file_size < 64ull + manifest_size + payload_size + 64ull) {
+	if (is_bin && (payload_size != metadata.body_size + metadata.prefix_len ||
+		       metadata.auth_hex_len != 2u * (MP716_HEADER_BYTES + manifest_size + MP716_SIGNATURE_BYTES))) {
+		rc = MP716_ERR_SIZE;
+		mp716_report_fail(report, rc, "BIN lengths do not match the signed header");
+		goto done;
+	}
+	if (!is_bin && file_size < 64ull + manifest_size + payload_size + 64ull) {
 		rc = MP716_ERR_TRUNCATED;
 		mp716_report_fail(report, rc, "file is shorter than the lengths in the header");
 		goto done;
 	}
-	if (file_size > 64ull + manifest_size + payload_size + 64ull) {
+	if (!is_bin && file_size > 64ull + manifest_size + payload_size + 64ull) {
 		rc = MP716_ERR_TRAILING;
 		mp716_report_fail(report, rc, "file has bytes after the signature");
 		goto done;
@@ -709,7 +820,16 @@ int mp716_verify_image_to(const char *image_path, const char *pubkey_path, const
 		mp716_report_fail(report, rc, "verifier could not allocate the manifest buffer");
 		goto done;
 	}
-	if (fread(manifest_bytes, 1, manifest_size, fp) != manifest_size) {
+	if (is_bin) {
+		const uint8_t *manifest_hex = metadata.auth_hex + 2u * MP716_HEADER_BYTES;
+		decode_bin_hex(manifest_hex, manifest_bytes, manifest_size);
+		decode_bin_hex(manifest_hex + 2u * manifest_size, signature, sizeof(signature));
+		if (fseek(fp, 0, SEEK_SET) != 0) {
+			rc = MP716_ERR_IO;
+			mp716_report_fail(report, rc, "BIN payload cannot be read");
+			goto done;
+		}
+	} else if (fread(manifest_bytes, 1, manifest_size, fp) != manifest_size) {
 		rc = MP716_ERR_TRUNCATED;
 		mp716_report_fail(report, rc, "manifest is short");
 		goto done;
@@ -748,7 +868,7 @@ int mp716_verify_image_to(const char *image_path, const char *pubkey_path, const
 		}
 	}
 	memset(&scan, 0, sizeof(scan));
-	scan.payload_size = payload_size;
+	scan.payload_size = is_bin ? metadata.body_size : payload_size;
 	sha256_init(&sha);
 	remaining = payload_size;
 	while (remaining) {
@@ -766,8 +886,24 @@ int mp716_verify_image_to(const char *image_path, const char *pubkey_path, const
 			goto done;
 		}
 		sha256_update(&sha, chunk, got);
-		feed_scan(&scan, chunk, (uint32_t)got);
+		if (is_bin) {
+			uint32_t scan_left = scan.payload_size - scan.payload_got;
+			mp716_crc32_feed(&metadata_crc, chunk, got);
+			feed_scan(&scan, chunk, ask < scan_left ? ask : scan_left);
+		} else {
+			feed_scan(&scan, chunk, (uint32_t)got);
+		}
 		remaining -= (uint32_t)got;
+	}
+	if (is_bin) {
+		mp716_crc32_feed(&metadata_crc, metadata.record + metadata.prefix_len,
+				metadata.record_len - metadata.prefix_len);
+		/* OpenWrt's trailer stores the cumulative CRC before the final XOR. */
+		if (metadata_crc != metadata.crc) {
+			rc = MP716_ERR_HASH;
+			mp716_report_fail(report, rc, "BIN metadata CRC does not match");
+			goto done;
+		}
 	}
 	sha256_final(&sha, digest);
 	mp716_hex32(digest, report->payload_sha256);
@@ -777,7 +913,7 @@ int mp716_verify_image_to(const char *image_path, const char *pubkey_path, const
 		mp716_report_fail(report, rc, "manifest hash does not match the payload");
 		goto done;
 	}
-	if (fread(signature, 1, 64, fp) != 64) {
+	if (!is_bin && fread(signature, 1, 64, fp) != 64) {
 		rc = MP716_ERR_TRUNCATED;
 		mp716_report_fail(report, rc, "signature is short");
 		goto done;
@@ -821,8 +957,10 @@ int mp716_verify_image_to(const char *image_path, const char *pubkey_path, const
 	snprintf(report->error, sizeof(report->error), "ok");
 	report->detail[0] = 0;
 	report->upgraded = 0;
+	report->unified_bin = is_bin;
 	rc = MP716_OK;
 done:
+	free(metadata.record);
 	free(manifest_bytes);
 	free(message);
 	if (fp)

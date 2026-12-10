@@ -34,6 +34,7 @@ static void usage(void)
 	fprintf(stderr,
 		"usage: mp716-upgraded info|check|verify|apply|recover|boot-verify|status|history|reset|error-name ...\n"
 		"check --image FILE [--extract NEW_FILE] verifies the container and can stage its payload.\n"
+		"With --pending-state FILE, check prepares a boot record for an extracted payload or a verified unified BIN.\n"
 		"recover restores a separate known-good image onto a .fakemtd file after FAILED;\n"
 		"it is not automatic rollback. real flash writes and --allow-flash-upgrade are refused\n");
 }
@@ -86,13 +87,13 @@ int main(int argc, char **argv)
 			mp716_report_write_json(stdout, &report);
 			return MP716_ERR_USAGE;
 		}
-		if (option_flag(argc, argv, "--pending-state") && (!pending_path || !payload_path)) {
-			mp716_report_fail(&report, MP716_ERR_USAGE, "--pending-state requires a path and --extract");
+		if (option_flag(argc, argv, "--pending-state") && !pending_path) {
+			mp716_report_fail(&report, MP716_ERR_USAGE, "missing pending state path");
 			mp716_report_write_json(stdout, &report);
 			return MP716_ERR_USAGE;
 		}
 		rc = mp716_cmd_check(&paths, option_value(argc, argv, "--image"),
-				     payload_path || option_flag(argc, argv, "--require-memory") ? paths.meminfo : meminfo,
+				     payload_path || pending_path || option_flag(argc, argv, "--require-memory") ? paths.meminfo : meminfo,
 				     option_flag(argc, argv, "--allow-downgrade"), payload_path, pending_path, &report);
 	} else if (strcmp(command, "status") == 0)
 		rc = mp716_cmd_status(&paths, &report);

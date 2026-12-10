@@ -29,7 +29,8 @@ class NativeAdminStageTests(unittest.TestCase):
         for file in files:
             if file.suffix not in ('.uc', '.sh') and file.parent.name != 'init.d':
                 continue
-            for absolute in re.findall(r'/usr/share/mp716/[A-Za-z0-9_.-]+\.(?:uc|sh|json)', file.read_text()):
+            source = file.read_text(encoding='utf-8')
+            for absolute in re.findall(r'/usr/share/mp716/[A-Za-z0-9_.-]+\.(?:uc|sh|json)', source):
                 if not (self.root / absolute.lstrip('/')).is_file():
                     missing.add(f'{file.name}: {absolute}')
         self.assertEqual(missing, set())
@@ -65,8 +66,10 @@ class NativeAdminStageTests(unittest.TestCase):
         )
 
     def test_lan_candidate_includes_release_upgrade_overlay_paths(self):
-        uci96 = (self.root / 'etc/uci-defaults/96-mp716-upgrade-policy').read_text()
-        self.assertIn('serial-recovery-verified', uci96)
+        uci96 = (self.root / 'etc/uci-defaults/96-mp716-upgrade-policy').read_text(encoding='utf-8')
+        self.assertIn('closed', uci96)
+        self.assertIn('unconfirmed', uci96)
+        self.assertNotIn('serial-recovery-verified', uci96)
         self.assertIn('production', uci96)
 
     def test_factory_port_map_defaults_installed(self):
@@ -77,24 +80,63 @@ class NativeAdminStageTests(unittest.TestCase):
     def test_factory_wireless_defaults_enable_radio(self):
         script = self.root / 'etc/uci-defaults/97-mp716-wireless-defaults'
         self.assertTrue(script.is_file())
-        body = script.read_text()
+        body = script.read_text(encoding='utf-8')
         self.assertIn('default_radio0', body)
         self.assertIn('delete "wireless.$sec.disabled"', body)
         self.assertIn('/sbin/wifi up', body)
 
+    def test_ssh_lan_defaults_and_upgrade_normalization_are_staged(self):
+        config = (self.root / 'etc/config/dropbear').read_bytes()
+        self.assertIn(b"option enable '1'\n", config)
+        self.assertIn(b"option DirectInterface 'lan'\n", config)
+        self.assertIn(b"option Port '22'\n", config)
+        hook = self.root / 'etc/uci-defaults/95-mp716-ssh-lan'
+        self.assertEqual(hook.read_bytes(), (SOURCE / hook.name).read_bytes().replace(b'\r\n', b'\n'))
+
+    def test_cloud_reporting_trigger_hooks_are_staged(self):
+        name = '95-mp716-cloud-report'
+        expected = (SOURCE / name).read_bytes().replace(b'\r\n', b'\n')
+        for subsystem in ('iface', 'tty', 'usbmisc'):
+            with self.subTest(subsystem=subsystem):
+                hook = self.root / 'etc/hotplug.d' / subsystem / name
+                self.assertEqual(hook.read_bytes(), expected)
+                if os.name != 'nt':
+                    self.assertEqual(hook.stat().st_mode & 0o777, 0o755)
+        cloud_init = self.root / 'etc/init.d/mp716-cloud-report'
+        self.assertIn('extra_command "report_now"', cloud_init.read_text())
+
+    def test_stock_migration_program_is_staged_before_admin_and_without_private_inputs(self):
+        scripts = sorted(path.name for path in (self.root / 'etc/uci-defaults').iterdir())
+        migration = '98-mp716-014-migration'
+        self.assertLess(scripts.index('97-mp716-wireless-defaults'), scripts.index(migration))
+        self.assertLess(scripts.index(migration), scripts.index('98-mp716-admin'))
+        self.assertTrue((self.root / 'usr/share/mp716/stock-014-migration.uc').is_file())
+        self.assertTrue((self.root / 'usr/share/mp716/stock-014-web.uc').is_file())
+        self.assertFalse((self.root / 'etc/mp716-migration').exists())
+        self.assertNotIn('mp716-migration/', (self.root / 'lib/upgrade/mp716-config.allow').read_text())
+
     def test_native_services_survive_boot_and_upgrade_configuration_retention(self):
         defaults = (self.root / 'etc/uci-defaults/98-mp716-admin').read_text()
-        for service in ('mp716-admin', 'mp716-vpn', 'mp716-timefix'):
+        for service in ('mp716-admin', 'mp716-vpn', 'mp716-timefix', 'mp716-wifi-recover'):
             self.assertIn(f'/etc/init.d/{service} enable', defaults)
             self.assertIn(f'/etc/init.d/{service} start', defaults)
             self.assertTrue((self.root / 'etc/init.d' / service).is_file())
-        tick = (self.root / 'usr/share/mp716/admin-tick.uc').read_text()
+        self.assertNotIn('mp716-cloud-report', defaults)
+        cloud_config = (self.root / 'etc/config/mp716_cloud').read_text(encoding='ascii')
+        self.assertIn("option enabled '1'", cloud_config)
+        self.assertIn("option report_url 'https://vpn.x.cloudlink.hk/api/v1/router/report'", cloud_config)
+        self.assertIn("option allow_trusted_tcp '0'", cloud_config)
+        self.assertIn("option factory_imei_fallback '1'", cloud_config)
+        tick = (self.root / 'usr/share/mp716/admin-tick.uc').read_text(encoding='utf-8')
         self.assertIn('tick_system()', tick)
         self.assertIn('warm_api_cache', tick)
         keep = (self.root / 'lib/upgrade/keep.d/mp716-admin').read_text()
-        self.assertIn('/etc/mp716-vpn/', keep)
-        self.assertIn('/etc/mp716-admin/', keep)
-        for name in ('flash-gate', 'platform', 'upgrade-policy'):
+        paths = keep.splitlines()
+        self.assertIn('/etc/mp716-vpn/client.ovpn', paths)
+        self.assertIn('/etc/mp716-admin/port-map.json', paths)
+        self.assertFalse(any(path.endswith('/') or path.startswith('/www/') for path in paths))
+        for name in ('flash-gate', 'platform', 'upgrade-policy', 'device.profile', 'upgrade.pub',
+                     'production-release.sha256', 'recovery-policy'):
             self.assertIn(f'/etc/mp716-upgrade/{name}', keep)
 
     def test_root_and_legacy_entries_share_vue_assets_and_preserve_native_api(self):
@@ -103,12 +145,17 @@ class NativeAdminStageTests(unittest.TestCase):
         html = b'<html><script src="/mp716/assets/app.js"></script></html>'
         (dist / 'index.html').write_bytes(html)
         (dist / 'assets/app.js').write_bytes(b'const api="/cgi-bin/mp716";')
+        old_assets = self.root / 'www/mp716/assets'
+        old_assets.mkdir(parents=True, exist_ok=True)
+        (old_assets / 'old.js.map').write_text('old build output', encoding='utf-8')
         api = (self.root / 'www/cgi-bin/mp716').read_bytes()
         module.stage(SOURCE / 'web-input.zip', self.root, web_dist=dist)
         self.assertEqual((self.root / 'www/index.html').read_bytes(), html)
         self.assertEqual((self.root / 'www/mp716/index.html').read_bytes(), html)
         self.assertEqual((self.root / 'www/mp716/assets/app.js').read_bytes(),
                          (dist / 'assets/app.js').read_bytes())
+        self.assertFalse((old_assets / 'old.js.map').exists())
+        self.assertTrue((self.root / 'usr/share/mp716/firmware-verify-task.uc').is_file())
         self.assertEqual((self.root / 'www/cgi-bin/mp716').read_bytes(), api)
 
     @unittest.skipIf(os.name == 'nt', 'Windows does not preserve Unix executable mode bits')

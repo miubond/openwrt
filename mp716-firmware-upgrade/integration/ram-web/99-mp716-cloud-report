@@ -1,0 +1,55 @@
+#!/bin/sh
+# Production HTTPS reporting defaults + optional shared secret from upgrade partition.
+mp716_cloud_bootstrap() {
+	[ -f /etc/config/mp716_cloud ] || return 0
+	changed=0
+	if [ "$(uci -q get mp716_cloud.main.enabled)" != '1' ]; then
+		uci set mp716_cloud.main.enabled='1'
+		changed=1
+	fi
+	if [ "$(uci -q get mp716_cloud.main.report_url)" != \
+		'https://vpn.x.cloudlink.hk/api/v1/router/report' ]; then
+		url="$(uci -q get mp716_cloud.main.report_url)"
+		if [ -z "$url" ]; then
+			uci set mp716_cloud.main.report_url='https://vpn.x.cloudlink.hk/api/v1/router/report'
+			changed=1
+		fi
+	fi
+	if [ "$(uci -q get mp716_cloud.main.factory_imei_fallback)" != '1' ]; then
+		uci set mp716_cloud.main.factory_imei_fallback='1'
+		changed=1
+	fi
+	secret_file='/etc/mp716-upgrade/router-report.secret'
+	if [ -f "$secret_file" ] && [ -s "$secret_file" ]; then
+		cur="$(uci -q get mp716_cloud.main.secret)"
+		if [ -z "$cur" ]; then
+			secret="$(tr -d '\r\n' < "$secret_file" | head -c 256)"
+			if [ -n "$secret" ]; then
+				uci set mp716_cloud.main.secret="$secret"
+				changed=1
+			fi
+		fi
+	fi
+	[ "$changed" = 1 ] && uci commit mp716_cloud
+}
+
+[ -f /etc/config/mp716_cloud ] || {
+	mkdir -p /etc/config
+	cat > /etc/config/mp716_cloud <<'EOF'
+config main 'main'
+	option enabled '1'
+	option report_url 'https://vpn.x.cloudlink.hk/api/v1/router/report'
+	option allow_trusted_tcp '0'
+	option factory_imei_fallback '1'
+	option wg_download_host ''
+	option secret ''
+	option imei ''
+	option imei_at_port ''
+	option imei_qmi_device ''
+EOF
+	chmod 600 /etc/config/mp716_cloud
+}
+mp716_cloud_bootstrap
+mkdir -p /etc/mp716-cloud
+chmod 700 /etc/mp716-cloud
+exit 0

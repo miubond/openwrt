@@ -3,12 +3,16 @@ import { cursor } from 'uci';
 import { connect } from 'ubus';
 import { readfile, writefile, mkdir, chmod, rename, unlink, rmdir, stat, popen } from 'fs';
 import { validate_openvpn } from '/usr/share/mp716/vpn-config.uc';
+import { prune_retired_vpn, saved_openvpn_enabled } from '/usr/share/mp716/vpn-retired.uc';
+import { save_web_password_hash, web_login_account, web_password_hash_valid } from '/usr/share/mp716/auth-bootstrap.uc';
 import { command, store, load, acquire, release, expire, pending, blocking_pending, dismiss_failed_pending, begin, applied, rollback, uptime, ensure_dirs } from '/usr/share/mp716/admin-state.uc';
 
 const ADMIN_RUNTIME = '/tmp/mp716-admin';
+const ACTION_FILE = ADMIN_RUNTIME + '/system-action';
+const RESET_MARKER = '/etc/mp716-admin/factory-reset-marker';
 
 /**
- * 在 CGI 里用 `(...) &` 起的后台任务会随 CGI 退出被 SIGHUP/进程组清理杀掉；
+ * 在 CGI 里用 (...) & 起的后台任务会随 CGI 退出被 SIGHUP/进程组清理杀掉；
  * 必须用 start-stop-daemon -b（setsid + 脱离）托管延时动作。
  */
 function detached(name, body) {
@@ -18,13 +22,55 @@ function detached(name, body) {
 	chmod(script, 0700);
 	return command('/sbin/start-stop-daemon -S -b -x ' + script).code == 0;
 }
-function request_reboot() {
-	if (detached('reboot-request', 'sync\nsleep 3\nexec /sbin/reboot\n')) return true;
-	return command('/sbin/reboot >/dev/null 2>&1').code == 0;
+export function system_action_status() {
+	let row = trim(readfile(ACTION_FILE) || '');
+	let result = match(row, /^([0-9a-f-]{36}) (pending|failed)$/);
+	return {
+		systemAction: result ? { id: result[1], state: result[2] } : null,
+		factoryResetMarker: !!stat(RESET_MARKER),
+	};
+};
+
+function start_system_action(reset) {
+	let previous = stat(ACTION_FILE);
+	if (system_action_status().systemAction?.state == 'pending' && previous && time() - previous.mtime < 300)
+		return { error: 'DEVICE_BUSY', message: '已有重启或恢复出厂请求正在执行' };
+	let id = trim(readfile('/proc/sys/kernel/random/uuid') || '');
+	let boot = trim(readfile('/proc/sys/kernel/random/boot_id') || '');
+	if (!match(id, /^[0-9a-f-]{36}$/) || !match(boot, /^[0-9a-f-]{36}$/))
+		die('无法创建可核验的重启任务');
+	ensure_dirs();
+	if (reset) {
+		if (!stat('/overlay/upper')) die('未发现可恢复出厂的持久配置分区');
+		if (writefile(RESET_MARKER, id + '\n') == null) die('无法保存恢复确认标记');
+	}
+	if (writefile(ACTION_FILE, id + ' pending\n') == null) die('无法保存重启任务');
+	let fail = "printf '%s\\n' '" + id + " failed' > '" + ACTION_FILE + "'\n";
+	let script = 'sync\nsleep 3\n';
+	if (reset)
+		script += 'if ! /bin/sh /usr/share/mp716/cloud-factory-reset.sh; then\n' + fail + 'exit 1\nfi\n';
+	script += 'if ! /sbin/reboot; then\n' + fail + 'exit 1\nfi\n';
+	if (!detached('system-action', script)) {
+		unlink(ACTION_FILE);
+		die('无法提交重启任务');
+	}
+	return { data: { accepted: true, rollbackSec: 0, systemAction: { id: id, boot: boot } } };
 }
-function request_factory_reset() {
-	if (detached('factory-reset', 'sync\nsleep 3\n/sbin/firstboot -y && exec /sbin/reboot\n')) return true;
-	return command('/sbin/firstboot -y && /sbin/reboot >/dev/null 2>&1').code == 0;
+
+export function parse_log_limit(value) {
+	if (value == null) return 100;
+	if (type(value) != 'string' || !match(value, /^[1-9][0-9]{0,2}$/) || int(value) > 500)
+		return null;
+	return int(value);
+};
+
+function read_system_logs(c, requested_limit) {
+	let limit = parse_log_limit(requested_limit);
+	if (limit == null) return {error:'VALIDATION',message:'日志条数须为 1–500 的整数'};
+	if (c.get('mp716_system','main','logging') == '0') return {data:{enabled:false,content:''}};
+	let logs = command('/sbin/logread -l ' + limit);
+	if (logs.code != 0) return {error:'INTERNAL',message:'无法读取系统日志'};
+	return {data:{enabled:true,content:logs.output}};
 }
 
 export const CONFIGS=['network','wireless','dhcp','system','firewall','upnpd','mp716_system','mp716_vpn','pptpd','xl2tp','ipsec','openvpn'];
@@ -142,6 +188,12 @@ function backup() {
 	let shadow=readfile('/etc/shadow');
 	if(total+length(shadow || '')>1048576)die('配置备份超过 1 MiB 限制');
 	let document={format:'MP716-CONFIG',version:1,product:'MP716',files:files,absentConfigs:absent,vpnFiles:vpnFiles,rootShadow:shadow?b64enc(shadow):null};
+	let c = cursor();
+	if (web_login_account(c) == 'admin') {
+		let hash = c.get('rpcd', 'mp716_web', 'password');
+		if (!web_password_hash_valid(hash)) die('Web 管理员凭据无效');
+		document.webPasswordHash = hash;
+	}
 	return sprintf('%J',document);
 };
 function validate_shadow(value) {
@@ -198,6 +250,10 @@ function restore(c,owner,doc) {
 		shadow=b64dec(doc.rootShadow);if(type(shadow)!='string'||b64enc(shadow)!=doc.rootShadow)die('账号备份无效');
 		validate_shadow(shadow);total+=length(shadow);push(extras,'/etc/shadow');
 	}
+	if (doc.webPasswordHash != null) {
+		if (!web_password_hash_valid(doc.webPasswordHash)) die('Web 管理员凭据备份无效');
+		push(extras, '/etc/config/rpcd');
+	}
 	if(total>1048576 || !length(packages))die('配置备份大小无效');
 	let nonce=replace(trim(readfile('/proc/sys/kernel/random/uuid') || ''),/-/g,'');
 	if(!match(nonce,/^[a-f0-9]{32}$/))die('无法准备配置恢复');
@@ -208,6 +264,11 @@ function restore(c,owner,doc) {
 	for(let name,raw in decoded) { if(writefile(dir+'/'+name,raw)==null)die('无法准备配置');chmod(dir+'/'+name,0600); }
 	let check=cursor(dir,dir+'/uci');
 	for(let name in keys(decoded)) if(!check.load(name))die('UCI 配置格式无效');
+	let keep_openvpn=index(absent,'mp716_vpn')<0 && saved_openvpn_enabled(decoded.mp716_vpn!=null?check:c);
+	for(let name in ['network','firewall']) {
+		if(decoded[name]!=null && prune_retired_vpn(check,name,keep_openvpn))
+			decoded[name]=readfile(dir+'/'+name);
+	}
 	// A restored countdown begins now; old monotonic deadlines are never reused.
 	if(index(packages,'mp716_system')>=0 && check.get('mp716_system','schedule')) {
 		let s=check.get_all('mp716_system','schedule');
@@ -240,6 +301,7 @@ function restore(c,owner,doc) {
 			chmod('/etc/shadow.mp716-new',0600);
 			if(!rename('/etc/shadow.mp716-new','/etc/shadow'))die('无法恢复管理员凭据');
 		}
+		if (doc.webPasswordHash != null) save_web_password_hash(c, doc.webPasswordHash);
 	},extras);
 	}catch(e){clean_restore(dir);die(e);}
 	clean_restore(dir);return result;
@@ -321,7 +383,7 @@ export function route_system(bus,method,path,body,owner) {
 	if(method=='GET') {
 		if(path=='system/time')return {data:time_config(c)};
 		if(path=='system/sche-reboot')return {data:schedule(c)};
-		if(path=='system/logs') {let enabled=c.get('mp716_system','main','logging')!='0';return {data:{enabled:enabled,content:enabled?command('/sbin/logread -l 100').output:''}};}
+		if(path=='system/logs') return read_system_logs(c, body?.limit);
 		return {error:'VALIDATION',message:'此操作需要 POST'};
 	}
 	if(method!='POST')return {error:'VALIDATION',message:'无效请求方式'};
@@ -374,9 +436,27 @@ export function route_system(bus,method,path,body,owner) {
 		}
 		if(path=='system/password') {
 			validate_password_change(body);
-			let auth=bus.call('session','login',{username:'root',password:body.oldPassword,timeout:1});
+			let username = web_login_account(c);
+			let auth=bus.call('session','login',{username,password:body.oldPassword,timeout:1});
 			if(!auth?.ubus_rpc_session)die('原密码不正确');
 			bus.call('session','destroy',{ubus_rpc_session:auth.ubus_rpc_session});
+			if (username == 'admin') {
+				let hash_file = ADMIN_RUNTIME + '/web-password.sha512';
+				let hasher = popen('/bin/busybox cryptpw -m sha512 -P 0 > ' + hash_file + ' 2>/dev/null', 'w');
+				if (!hasher) die('无法启动 Web 管理员密码修改');
+				let hash;
+				try {
+					hasher.write(body.newPassword + '\n');
+					if (hasher.close() != 0) die('无法生成 Web 管理员密码哈希');
+					hash = trim(readfile(hash_file, 257) || '');
+				} catch (e) {
+					unlink(hash_file);
+					die(e);
+				}
+				unlink(hash_file);
+				save_web_password_hash(c, hash);
+				return {data:null};
+			}
 			let process=popen('/bin/busybox passwd root >/dev/null 2>&1','w');if(!process)die('无法启动密码修改');
 			process.write(body.newPassword+'\n'+body.newPassword+'\n');if(process.close()!=0)die('无法修改密码');
 			return {data:null};
@@ -390,13 +470,11 @@ export function route_system(bus,method,path,body,owner) {
 			if(command('/etc/init.d/log '+action+' >/dev/null 2>&1').code!=0)die('无法清空日志');return {data:null};
 		}
 		if(path=='system/reboot') {
-			if (!request_reboot()) die('无法提交重启请求');
-			return {data:{accepted:true,rollbackSec:0}};
+			return start_system_action(false);
 		}
 		if(path=='system/factory-reset') {
 			if(body.confirmToken!='RESET')die('请确认恢复出厂设置');
-			if (!request_factory_reset()) die('无法提交恢复出厂请求');
-			return {data:{accepted:true,rollbackSec:0}};
+			return start_system_action(true);
 		}
 	})();}catch(e){result={error:'VALIDATION',message:e.message || sprintf('%s', e)};}
 	release();return result;

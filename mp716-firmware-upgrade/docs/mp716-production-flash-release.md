@@ -8,7 +8,7 @@
 |------|----------|------------------------|------|
 | **development** | TEST / 开发 | 仅 `allow-flash-upgrade` | 默认禁止 Web 刷写 |
 | **laboratory** | 实验室 | `allow-flash-upgrade` **或** gate+platform | 不改变生产逻辑 |
-| **production** | **RELEASE** | **仅** `flash-gate` + `platform` | **不**依赖 `allow-flash-upgrade` |
+| **production** | **RELEASE** | 平台已验收，恢复已验证或有管理员豁免，设备公钥与批准的指纹一致 | 使用已验签任务提交刷写 |
 
 配置：`/etc/mp716-upgrade/upgrade-policy`  
 实现：`integration/ram-web/upgrade-policy.uc`
@@ -24,20 +24,22 @@ bash scripts/write-release-upgrade-policy-overlay.sh "$STAGING_ROOT"
 写入：
 
 - `upgrade-policy` = `production`
-- `flash-gate` = `serial-recovery-verified`
-- `platform` = `confirmed`
+- `flash-gate` = `closed`
+- `platform` = `unconfirmed`
 
-**前提**：串口救砖演练已记录；RELEASE 签名公钥已内置；`production-acceptance.md` 刷写项全部为 PASS。
+镜像默认等待设备验收。放行前须记录串口恢复演练、登记已确认的硬件修订、配置与正式包匹配的 RELEASE 公钥，并完成 [生产验收](production-acceptance.md)。
 
 ## 在线设备转生产（非 SSH touch）
 
-串口演练后仅执行：
+记录真实串口恢复演练和平台验收结果。验收记录包含 `board=yunxm,mp716`、实际 `hardware_revision`、`serial_recovery=PASS`、`platform_validation=PASS` 和 `release_key_sha256`。签名公钥从正式发布流程登记。
 
 ```sh
-sh /usr/share/mp716/mp716-open-production-gate.sh
+sh /usr/share/mp716/mp716-open-production-gate.sh --acceptance-record /path/to/acceptance-record
 ```
 
-效果：打开 gate、写入 `production`、**删除** `allow-flash-upgrade`。
+脚本在板型、硬件修订、验收结果及公钥指纹全部匹配时写入放行状态，并移除实验室开关。公钥变更需要重新核对放行记录。
+
+管理员明确同意免除本设备的恢复验收时，在该设备的 `/etc/mp716-upgrade/recovery-policy` 登记 `operator-waived`，并在放行记录中如实填写 `serial_recovery=NOT_VERIFIED`。验证板型、硬件修订、平台与发布公钥后，放行脚本以 `operator-approved` 登记刷写门。设备会继续报告恢复未验证。
 
 ## 用户可见流程（UpgradeNativePage）
 
@@ -46,7 +48,7 @@ sh /usr/share/mp716/mp716-open-production-gate.sh
 3. `POST firmware-v2/apply` 再验签 → `mp716-sysupgrade` 异步刷写
 4. 重启等待页 → `boot-verify` → `BOOT_CONFIRMED` → 写 `installed.at`
 
-**禁止**：单 POST `mode=flash` 跳过确认（仍兼容 API，UI 不用）。
+生产策略拒绝单次上传直接刷写。通过 `firmware-v2/apply` 提交已验签任务。
 
 ## 状态机（对外）
 

@@ -1,0 +1,135 @@
+--- a/squashfs-tools/xz_wrapper_extended.c
++++ b/squashfs-tools/xz_wrapper_extended.c
+@@ -69,6 +69,7 @@
+ static int lc = -1;
+ static int lp = -1;
+ static int pb = -1;
++static int try_contexts = 0;
+ 
+ /*
+  * This function is called by the options parsing code in mksquashfs.c
+@@ -98,6 +99,11 @@
+ {
+ 	int i;
+ 	char *name;
++
++	if(strcmp(argv[0], "-Xtry-contexts") == 0) {
++		try_contexts = 1;
++		return 0;
++	}
+ 
+ 	if(strcmp(argv[0], "-Xbcj") == 0) {
+ 		if(argc < 2) {
+@@ -528,6 +534,25 @@
+ }
+ 
+ 
++/* Keep the data and the encoder options from the smallest valid stream. */
++static lzma_ret try_xz_block(struct filter *filter, const void *src, size_t size,
++		unsigned char *scratch, size_t capacity, const lzma_options_lzma *options,
++		lzma_options_lzma *best)
++{
++	size_t length = 0;
++	lzma_ret ret = lzma_stream_buffer_encode(filter->filter, LZMA_CHECK_CRC32,
++			NULL, src, size, scratch, &length, capacity);
++
++	if(ret == LZMA_BUF_ERROR)
++		return LZMA_OK;
++	if(ret == LZMA_OK && (!filter->length || length < filter->length)) {
++		memcpy(filter->buffer, scratch, length);
++		filter->length = length;
++		*best = *options;
++	}
++	return ret;
++}
++
+ static int xz_compress(void *strm, void *dest, void *src,  int size,
+ 	int block_size, int *error)
+ {
+@@ -535,6 +560,7 @@
+         lzma_ret res = 0;
+ 	struct xz_stream *stream = strm;
+ 	struct filter *selected = NULL;
++	unsigned char *trial = try_contexts ? MALLOC(block_size) : NULL;
+ 
+ 	stream->filter[0].buffer = dest;
+ 
+@@ -584,13 +610,55 @@
+ 			LZMA_CHECK_CRC32, NULL, src, size, filter->buffer,
+ 			&filter->length, block_size);
+ 
+-		if(res == LZMA_OK) {
+-			if(!selected || selected->length > filter->length)
+-				selected = filter;
+-		} else if(res != LZMA_BUF_ERROR)
+-			goto failed;
+-	}
+-
++		if(res == LZMA_BUF_ERROR)
++			filter->length = 0;
++		else if(res != LZMA_OK)
++			goto failed;
++
++		if(trial != NULL) {
++			/* All alternatives use the original dictionary, filter chain and checksum. */
++			static const uint8_t contexts[][3] = {
++				{2, 0, 2}, {2, 0, 0}, {1, 1, 1},
++				{0, 2, 0}, {1, 0, 0}, {0, 0, 0},
++				{0, 0, 2}, {0, 1, 3}, {0, 2, 3},
++				{0, 3, 3}, {0, 3, 4}, {0, 4, 0},
++				{1, 2, 2}, {1, 2, 3}, {2, 1, 1},
++				{2, 2, 2}, {2, 2, 3}, {3, 0, 0},
++				{3, 1, 1}
++			};
++			const lzma_options_lzma base = stream->opt;
++			lzma_options_lzma best = base;
++			unsigned int j;
++
++			for(j = 0; j < sizeof(contexts) / sizeof(contexts[0]); j++) {
++				const uint8_t *c = contexts[j];
++				/* Linux XZ preallocates all 16 literal and position states. */
++				if(c[0] == base.lc && c[1] == base.lp && c[2] == base.pb)
++					continue;
++				stream->opt.lc = c[0];
++				stream->opt.lp = c[1];
++				stream->opt.pb = c[2];
++				res = try_xz_block(filter, src, size, trial,
++						block_size, &stream->opt, &best);
++				if(res != LZMA_OK)
++					goto failed;
++			}
++			/* One shorter match search using the best context; host-only cost. */
++			if(best.nice_len > 64) {
++				stream->opt = best;
++				stream->opt.nice_len = 64;
++				res = try_xz_block(filter, src, size, trial,
++						block_size, &stream->opt, &best);
++				if(res != LZMA_OK)
++					goto failed;
++			}
++		}
++
++		if(filter->length && (!selected || selected->length > filter->length))
++			selected = filter;
++	}
++
++	free(trial);
+ 	if(!selected)
+ 		/*
+ 		 * Output buffer overflow.  Return out of buffer space
+@@ -607,6 +675,7 @@
+ 	 * All other errors return failure, with the compressor
+ 	 * specific error code in *error
+ 	 */
++	free(trial);
+ 	*error = res;
+ 	return -1;
+ }
+@@ -653,6 +722,7 @@
+ 	autowrap_print(stream, "\t  -Xe\n", cols);
+ 	autowrap_print(stream, "\t\tEnable additional compression settings by "
+ 		"passing the EXTREME flag to the compression flags.\n", cols);
++	autowrap_print(stream, "\t  -Xtry-contexts  Try alternative LZMA2 literal contexts for each block.\n", cols);
+ 	autowrap_print(stream, "\t  -Xlc <value>\n", cols);
+ 	autowrap_print(stream, "\t  -Xlp <value>\n", cols);
+ 	autowrap_print(stream, "\t  -Xpb <value>\n", cols);

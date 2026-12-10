@@ -17,6 +17,7 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('@/api', () => ({
   getRouterApi: () => api,
+  getApiMode: () => 'device',
   unwrap: (r: { data: unknown }) => r.data,
   formatApiError: (e: Error) => e.message,
   isUnauthorizedError: () => false,
@@ -30,7 +31,11 @@ afterEach(() => {
   wrapper?.unmount()
   vi.resetAllMocks()
 })
-async function open(mappingVerified?: boolean, overrides: Partial<PhysicalPortStatus> = {}) {
+async function open(
+  mappingVerified?: boolean,
+  overrides: Partial<PhysicalPortStatus> = {},
+  ports?: Promise<{ data: PhysicalPortStatus[] }>,
+) {
   api.getSystemInfo.mockResolvedValue({
     data: {
       model: 'MP716',
@@ -67,7 +72,7 @@ async function open(mappingVerified?: boolean, overrides: Partial<PhysicalPortSt
       security: 'wpa2-psk',
     },
   })
-  api.getPhysicalPorts.mockResolvedValue({
+  api.getPhysicalPorts.mockReturnValue(ports ?? Promise.resolve({
     data: [
       {
         id: 'port4',
@@ -79,11 +84,34 @@ async function open(mappingVerified?: boolean, overrides: Partial<PhysicalPortSt
         ...overrides,
       },
     ],
-  })
+  }))
   api.getConnectedDevices.mockResolvedValue({ data: [] })
   wrapper = mount(DashboardPage, { global: { plugins: [createPinia()] } })
   await flushPromises()
 }
+it('leaves the loading slots unlabeled and renders the chassis order from the response', async () => {
+  let reportPorts!: (result: { data: PhysicalPortStatus[] }) => void
+  const pending = new Promise<{ data: PhysicalPortStatus[] }>((resolve) => { reportPorts = resolve })
+  await open(true, {}, pending)
+  expect(wrapper.get('.ports').attributes('aria-busy')).toBe('true')
+  expect(wrapper.findAll('.port')).toHaveLength(5)
+  expect(wrapper.findAll('.port strong, .port .port-status')).toHaveLength(0)
+
+  const labels = ['LAN4', 'LAN3', 'LAN2', 'LAN1', 'WAN']
+  reportPorts({ data: labels.map((label, index) => ({
+    id: 'port' + index,
+    label,
+    role: label === 'WAN' ? 'wan' : 'lan',
+    linkUp: label === 'LAN1',
+    speedMbps: label === 'LAN1' ? 100 : 0,
+    mappingVerified: true,
+  })) })
+  await flushPromises()
+  expect(wrapper.get('.ports').attributes('aria-busy')).toBe('false')
+  expect(wrapper.findAll('.port strong').map((node) => node.text())).toEqual(labels)
+  expect(wrapper.findAll('.port.up strong').map((node) => node.text())).toEqual(['LAN1'])
+})
+
 it('keeps unverified switch indices without inventing chassis roles', async () => {
   await open(false)
   expect(wrapper.get('.port strong').text()).toBe('P4')

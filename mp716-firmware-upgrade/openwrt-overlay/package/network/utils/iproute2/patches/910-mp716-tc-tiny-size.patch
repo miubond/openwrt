@@ -1,0 +1,53 @@
+--- a/tc/Makefile
++++ b/tc/Makefile
+@@ -174,12 +174,17 @@
+ 
+ ifneq ($(SHARED_LIBS),y)
+ 
++ifeq ($(BUILD_VARIANT),tctiny)
++CFLAGS += -Oz
++LDFLAGS += -Oz
++endif
++
+ tc: static-syms.o
+ static-syms.o: static-syms.h
+ static-syms.h: $(wildcard *.c)
+ 	files="$^" ; \
+ 	for s in `grep -B 3 '\<dlsym' $$files | sed -n '/snprintf/{s:.*"\([^"]*\)".*:\1:;s:%s::;p}'` ; do \
+-		sed -n '/'$$s'[^ ]* =/{s:.* \([^ ]*'$$s'[^ ]*\) .*:extern char \1[] __attribute__((weak)); if (!strcmp(sym, "\1")) return \1;:;p}' $$files ; \
+-	done > $@
++		sed -n '/'$$s'[^ ]* =/{s:.* \([^ ]*'$$s'[^ ]*\) .*:TC_SYMBOL(\1):;p}' $$files ; \
++	done | LC_ALL=C sort -u > $@
+ 
+ endif
+--- a/tc/static-syms.c
++++ b/tc/static-syms.c
+@@ -8,8 +8,27 @@
+ #include <string.h>
+ #include "dlfcn.h"
+ 
++/* The generator lists the same weak symbols for every compiled-in tc plugin. */
++#define TC_SYMBOL(name) extern char name[] __attribute__((weak));
++#include "static-syms.h"
++#undef TC_SYMBOL
++
++static const struct {
++	const char *name;
++	void *address;
++} symbols[] = {
++#define TC_SYMBOL(name) { #name, name },
++#include "static-syms.h"
++#undef TC_SYMBOL
++};
++
+ void *_dlsym(const char *sym)
+ {
+-#include "static-syms.h"
++	size_t i;
++
++	for (i = 0; i < sizeof(symbols) / sizeof(symbols[0]); i++)
++		if (strcmp(sym, symbols[i].name) == 0)
++			return symbols[i].address;
++
+ 	return NULL;
+ }

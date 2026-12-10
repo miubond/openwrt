@@ -1,0 +1,117 @@
+#!/bin/sh
+# This hook runs after mount_root and before OpenWrt restores the upgrade tar.
+# Capture the allowlist from the new root before the old overlay is mounted.
+MP716_CONFIG_PATHS="$(cat /lib/upgrade/mp716-config.allow)"
+
+mp716_filter_backup() (
+	archive="$1"
+	format="$2"
+	umask 077
+	work="$(mktemp -d /tmp/mp716-config.XXXXXX)" || exit 1
+	trap 'rm -rf "$work"' EXIT
+	mkdir "$work/files" || exit 1
+	tar "-t${format}f" "$archive" > "$work/list" || exit 1
+	# Read names independently of verbose link targets and directory annotations.
+	kind="$(awk '
+		{
+			name = $0
+			sub(/^(\.\/|\/)+/, "", name)
+			sub(/\/+$/, "", name)
+			if (name == "etc/config/huayi_firewall") stock = 1
+			if (name ~ /^etc\/mp716-migration(\/|$)/) migration = 1
+		}
+		END {
+			if (stock && migration) exit 1
+			if (stock) print "stock"
+			else if (migration) print "migration"
+		}
+	' "$work/list")" || exit 1
+	paths="$MP716_CONFIG_PATHS etc/mp716-upgrade/sysupgrade.pending etc/mp716-upgrade/sysupgrade.upload etc/mp716-upgrade/uploaded.at"
+	required=''
+	case "$kind" in
+		migration)
+			required='etc/mp716-migration/migration.json etc/mp716-migration/root-password.hash'
+			paths="$required"
+			;;
+		stock)
+			required='etc/config/network etc/config/wireless etc/config/dhcp etc/config/system etc/config/upnpd etc/config/huayi_firewall etc/shadow'
+			paths="$required etc/config/ddns etc/config/ppl2tp etc/config/pptpd etc/config/xl2tpd etc/config/openvpn etc/config/huayi_qos"
+			;;
+	esac
+	total=0
+	: > "$work/selected"
+	for path in $paths; do
+		entry="$(awk -v wanted="$path" '
+			{
+				name = $0
+				sub(/^(\.\/|\/)+/, "", name)
+				sub(/\/+$/, "", name)
+				if (name != wanted) next
+				count++
+				selected = $0
+			}
+			END {
+				if (count > 1) exit 1
+				if (selected) print selected
+			}
+		' "$work/list")" || exit 1
+		if [ -z "$entry" ]; then
+			case " $required " in *" $path "*) exit 1;; esac
+			continue
+		fi
+		case "$entry" in "$path"|"./$path") ;; *) exit 1;; esac
+		# Ask tar about this name alone so a link target or a suffix of
+		# another filename cannot count as an allowed regular member.
+		tar "-tv${format}f" "$archive" "$entry" > "$work/member" || exit 1
+		awk 'NR == 1 && /^-/ { regular = 1 } END { exit !(NR == 1 && regular) }' "$work/member" || exit 1
+		target="$path"
+		if [ "$kind" = stock ]; then
+			# Keep original UCI and shadow in a private migration area,
+			# away from the generated OpenWrt configuration.
+			case "$path" in
+				etc/shadow) target=etc/mp716-migration/stock-014/shadow;;
+				*) target="etc/mp716-migration/stock-014/uci/${path##*/}";;
+			esac
+		fi
+		mkdir -p "$work/files/${target%/*}" || exit 1
+		if [ -n "$kind" ]; then
+			limit=65536
+			[ "$path" != etc/mp716-migration/root-password.hash ] || limit=256
+			( tar "-xO${format}f" "$archive" "$entry"; printf '%s\n' "$?" > "$work/extract-status" ) |
+				head -c "$((limit + 1))" > "$work/files/$target" || exit 1
+			size="$(wc -c < "$work/files/$target")" || exit 1
+			[ "$size" -le "$limit" ] || exit 1
+			[ "$(cat "$work/extract-status")" = 0 ] || exit 1
+			case " $required " in *" $path "*) [ "$size" -gt 0 ] || exit 1;; esac
+			total=$((total + size))
+			[ "$total" -le 262144 ] || exit 1
+		else
+			(ulimit -f 1024; tar "-xO${format}f" "$archive" "$entry") > "$work/files/$target" || exit 1
+		fi
+		printf '%s\n' "$target" >> "$work/selected"
+	done
+	# Mark only wireless settings that passed the native archive filter.
+	if [ -z "$kind" ] && [ -f "$work/files/etc/config/wireless" ]; then
+		marker=etc/mp716-upgrade/wireless-restored
+		mkdir -p "$work/files/${marker%/*}" || exit 1
+		: > "$work/files/$marker" || exit 1
+		printf '%s\n' "$marker" >> "$work/selected" || exit 1
+	fi
+	tar "-c${format}f" "$archive.mp716-filtered" -C "$work/files" -T "$work/selected" &&
+		mv -f "$archive.mp716-filtered" "$archive"
+)
+
+mp716_filter_upgrade_config() {
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = 'yunxm,mp716' ] || return 0
+	for archive in /sysupgrade.tgz /tmp/sysupgrade.tar; do
+		[ -f "$archive" ] || continue
+		format=''
+		[ "$archive" != /sysupgrade.tgz ] || format=z
+		if ! mp716_filter_backup "$archive" "$format"; then
+			echo "MP716: rejected unsafe configuration archive $archive"
+			mv -f "$archive" "$archive.mp716-rejected" || rm -f "$archive"
+		fi
+	done
+}
+
+boot_hook_add preinit_mount_root mp716_filter_upgrade_config

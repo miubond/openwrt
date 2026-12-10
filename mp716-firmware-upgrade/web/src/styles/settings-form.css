@@ -159,6 +159,12 @@
 }
 
 @media (max-width: 640px) {
+  .settings-form .browser-row,
+  .settings-form .clone-row {
+    grid-template-columns: 1fr;
+    column-gap: 0;
+  }
+
   .settings-form .browser-row .spacer,
   .settings-form .clone-row .clone-spacer {
     display: none;
@@ -229,6 +235,12 @@
 }
 
 @media (max-width: 640px) {
+  .settings-form,
+  .wifi-settings-form,
+  .vpn-settings-form {
+    max-width: none;
+  }
+
   .settings-form .switch-row,
   .settings-form .status-row,
   .settings-form .adv-toggle-row,
@@ -240,6 +252,36 @@
   .vpn-settings-form div.field,
   .settings-form div.field:not(.field--horizontal) {
     grid-template-columns: 1fr;
+    column-gap: 0;
+    row-gap: 8px;
+    margin-bottom: 14px;
+  }
+
+  .wifi-settings-form div.field > .label,
+  .vpn-settings-form div.field > .label,
+  .settings-form div.field:not(.field--horizontal) > .label {
+    grid-column: 1;
+    grid-row: 1;
+    padding-top: 0;
+  }
+
+  .wifi-settings-form div.field > .control,
+  .vpn-settings-form div.field > .control,
+  .settings-form div.field:not(.field--horizontal) > .control {
+    grid-column: 1;
+    grid-row: 2;
+    max-width: none;
+  }
+
+  .wifi-settings-form div.field > .hint,
+  .wifi-settings-form div.field > .error,
+  .vpn-settings-form div.field > .hint,
+  .vpn-settings-form div.field > .error,
+  .settings-form div.field:not(.field--horizontal) > .hint,
+  .settings-form div.field:not(.field--horizontal) > .error {
+    grid-column: 1;
+    grid-row: 3;
+    max-width: none;
   }
 
   .settings-form .mode-hint,
@@ -248,5 +290,12 @@
   .vpn-settings-form .adv-check {
     grid-column: 1;
     max-width: none;
+  }
+
+  .settings-form .form-actions :deep(.btn),
+  .wifi-settings-form .form-actions :deep(.btn),
+  .vpn-settings-form .form-actions :deep(.btn) {
+    width: 100%;
+    min-width: 0;
   }
 }

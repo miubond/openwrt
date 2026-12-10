@@ -14,7 +14,6 @@ import { useToastStore } from '@/stores/toast'
 import { isIpv4 } from '@/utils/validate'
 
 const { t } = useI18n()
-const isNative = import.meta.env.VITE_ROUTER_ADAPTER === 'device'
 
 const modeOptions = [
   { value: 'dhcp', label: 'DHCP' },
@@ -261,11 +260,7 @@ onMounted(() => void load())
     <LoadingState v-if="loading" />
     <UiCard v-else>
       <div class="settings-form wan-form">
-        <UiField
-          layout="horizontal"
-          :label="t('wan.networkPolicy')"
-          :hint="isNative ? t('wan.nativeWiredOnly') : undefined"
-        >
+        <UiField layout="horizontal" :label="t('wan.networkPolicy')">
           <div class="radios">
             <label class="radio">
               <input
@@ -282,7 +277,6 @@ onMounted(() => void load())
                 type="radio"
                 name="wan-mode"
                 value="mobile"
-                :disabled="isNative"
                 :checked="form.wanMode === 'mobile'"
                 @change="onWanModeChange('mobile')"
               />
@@ -432,8 +426,8 @@ onMounted(() => void load())
 }
 .radios {
   display: flex;
-  flex-wrap: nowrap;
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 16px 24px;
   min-height: 36px;
   align-items: center;
 }
@@ -461,9 +455,27 @@ onMounted(() => void load())
   display: grid;
   grid-template-columns: 140px minmax(0, 1fr);
   column-gap: 20px;
+  align-items: center;
   margin: -6px 0 18px;
 }
 .clone-spacer {
   display: block;
+}
+
+@media (max-width: 640px) {
+  .wan-form {
+    max-width: none;
+  }
+  .clone-row {
+    grid-template-columns: 1fr;
+    column-gap: 0;
+    margin: -2px 0 14px;
+  }
+  .clone-spacer {
+    display: none;
+  }
+  .radios {
+    gap: 12px 20px;
+  }
 }
 </style>

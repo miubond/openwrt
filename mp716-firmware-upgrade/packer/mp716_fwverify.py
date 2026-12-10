@@ -1,4 +1,4 @@
-"""Verify an .mp716upd container without writing flash."""
+"""Verify an MP716 signed image without writing flash."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from packer.image_format import (
     FIRMWARE_BYTES,
     HEADER_BYTES,
+    IH_MAGIC,
     SIGNATURE_BYTES,
     UPLOAD_RESERVE_BYTES,
     VERIFY_RESERVE_BYTES,
@@ -26,8 +28,11 @@ from packer.image_format import (
     inspect_payload,
     parse_header,
     signing_message,
+    split_sysupgrade_metadata,
 )
 from packer.manifest import loads_manifest, parse_semver
+from packer.size_budget import PRODUCTION_MAX_BYTES
+from packer.unified_image import parse_image as parse_unified_image
 
 NAMES = {
     0: "ok",
@@ -164,6 +169,7 @@ def verify_file(
     meminfo_path: Path | None = None,
     require_memory: bool = False,
     operator_allow_downgrade: bool = False,
+    extract_sysupgrade: Path | None = None,
 ) -> dict:
     report = _base_report("verify")
     report["vendor_software_version"] = ""
@@ -201,6 +207,24 @@ def verify_file(
                 raise ImageError(code("low_memory"), "low_memory", "not enough free memory to verify")
         else:
             report["memory_checked"] = False
+        if extract_sysupgrade is not None:
+            if public["container_format"] == "MP716BIN":
+                raise ImageError(code("usage"), "usage", "the unified BIN is already a native sysupgrade image")
+            if profile.get("base_firmware") != "014":
+                raise ImageError(code("base_firmware"), "base_firmware", "sysupgrade export targets stock firmware 014")
+            payload = parsed["payload"]
+            body, _, metadata = split_sysupgrade_metadata(payload)
+            if structure.squashfs_offset + structure.squashfs_bytes_used > len(body):
+                raise ImageError(code("rootfs"), "rootfs", "SquashFS overlaps the sysupgrade metadata")
+            version = metadata.get("version")
+            if (metadata.get("supported_devices") != ["yunxm,mp716"]
+                    or not isinstance(version, dict) or version.get("target") != "ramips/mt76x8"):
+                raise ImageError(code("product"), "product", "sysupgrade metadata does not target MP716")
+            if len(payload) > PRODUCTION_MAX_BYTES:
+                raise ImageError(code("size"), "size", "sysupgrade does not leave the MP716 overlay budget")
+            write_sysupgrade(extract_sysupgrade, payload)
+            report["extracted_sysupgrade"] = str(extract_sysupgrade)
+            report["stock_014_compatibility"] = "REQUIRES_SYSUPGRADE_TEST"
     except ImageError as exc:
         report["code"] = exc.code
         report["error"] = exc.error
@@ -216,6 +240,22 @@ def verify_file(
     report["upgraded"] = False
     report["flash_write"] = False
     return report
+
+
+def write_sysupgrade(path: Path, payload: bytes) -> None:
+    if path.suffix.lower() != ".bin":
+        raise ImageError(code("path"), "path", "sysupgrade output must use a .bin filename")
+    try:
+        stream = path.open("xb")
+    except OSError as exc:
+        raise ImageError(code("io"), "io", f"cannot create sysupgrade output: {exc}") from exc
+    try:
+        with stream:
+            stream.write(payload)
+    except OSError as exc:
+        with suppress(OSError):
+            path.unlink()
+        raise ImageError(code("io"), "io", f"cannot write sysupgrade output: {exc}") from exc
 
 
 def compare_files(left: Path, right: Path) -> dict:
@@ -273,26 +313,29 @@ def _read_container(path: Path) -> dict:
         raise ImageError(code("io"), "io", "image cannot be read") from exc
     if len(blob) < HEADER_BYTES + SIGNATURE_BYTES:
         raise ImageError(code("truncated"), "truncated", "file is shorter than a header and signature")
-    header_info = parse_header(blob[:HEADER_BYTES])
-    total = header_info["total_size"]
-    if len(blob) < total:
-        raise ImageError(code("truncated"), "truncated", "file is shorter than the lengths in the header")
-    if len(blob) > total:
-        raise ImageError(code("trailing"), "trailing", "file has bytes after the signature")
-    manifest_end = HEADER_BYTES + header_info["manifest_size"]
-    payload_end = manifest_end + header_info["payload_size"]
-    manifest_bytes = blob[HEADER_BYTES:manifest_end]
-    payload = blob[manifest_end:payload_end]
-    signature = blob[payload_end:payload_end + SIGNATURE_BYTES]
-    if len(payload) != header_info["payload_size"] or len(signature) != SIGNATURE_BYTES:
-        raise ImageError(code("format"), "format", "section bounds do not match")
-    # Reject overlapping or inverted ranges. The arithmetic above is exact, so
-    # this guards a future edit that introduces another length field.
-    if not (HEADER_BYTES <= manifest_end <= payload_end <= total):
-        raise ImageError(code("overflow"), "overflow", "sections overlap")
+    if blob.startswith(IH_MAGIC.to_bytes(4, "big")):
+        payload, header, header_info, manifest_bytes, signature, digest = parse_unified_image(blob)
+        container_format = "MP716BIN"
+        within_partition = len(blob) <= FIRMWARE_BYTES
+    else:
+        header = blob[:HEADER_BYTES]
+        header_info = parse_header(header)
+        total = header_info["total_size"]
+        if len(blob) < total:
+            raise ImageError(code("truncated"), "truncated", "file is shorter than the lengths in the header")
+        if len(blob) > total:
+            raise ImageError(code("trailing"), "trailing", "file has bytes after the signature")
+        manifest_end = HEADER_BYTES + header_info["manifest_size"]
+        payload_end = manifest_end + header_info["payload_size"]
+        manifest_bytes = blob[HEADER_BYTES:manifest_end]
+        payload = blob[manifest_end:payload_end]
+        signature = blob[payload_end:total]
+        digest = hashlib.sha256(payload).digest()
+        container_format = "MP716UPD"
+        within_partition = header_info["payload_size"] <= FIRMWARE_BYTES
     manifest, canonical = loads_manifest(manifest_bytes)
-    digest = hashlib.sha256(payload).digest()
     public = {
+        "container_format": container_format,
         "format_version": header_info["format_version"],
         "manifest_size": header_info["manifest_size"],
         "payload_size": header_info["payload_size"],
@@ -308,8 +351,8 @@ def _read_container(path: Path) -> dict:
         "signing_key_id": manifest.get("signing_key_id", ""),
         "build_time": manifest.get("build_time", ""),
         "allow_downgrade": manifest.get("allow_downgrade", False),
-        "container_bytes": total,
-        "within_firmware_partition": header_info["payload_size"] <= FIRMWARE_BYTES,
+        "container_bytes": len(blob),
+        "within_firmware_partition": within_partition,
     }
     return {
         "public": public,
@@ -317,8 +360,8 @@ def _read_container(path: Path) -> dict:
         "manifest_bytes": canonical,
         "payload": payload,
         "signature": signature,
-        "signed": signing_message(blob[:HEADER_BYTES], manifest_bytes, digest),
-        "header": blob[:HEADER_BYTES],
+        "signed": signing_message(header, manifest_bytes, digest),
+        "header": header,
     }
 
 
@@ -336,6 +379,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--meminfo")
     parser.add_argument("--require-memory", action="store_true")
     parser.add_argument("--allow-downgrade", action="store_true")
+    parser.add_argument("--extract-sysupgrade", type=Path, metavar="OUTPUT.bin",
+                        help="after verification, export the MP716 payload for stock 014 sysupgrade -T")
     args = parser.parse_args(argv)
     report = verify_file(
         Path(args.image),
@@ -344,6 +389,7 @@ def main(argv: list[str] | None = None) -> int:
         meminfo_path=Path(args.meminfo) if args.meminfo else None,
         require_memory=args.require_memory,
         operator_allow_downgrade=args.allow_downgrade,
+        extract_sysupgrade=args.extract_sysupgrade,
     )
     return _emit(report)
 

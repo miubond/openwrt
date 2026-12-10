@@ -1,0 +1,24 @@
+#!/bin/sh
+# A retained configuration can include listeners on other interfaces.
+# Use named UCI IDs so anonymous section indexes cannot shift during updates.
+config="$(uci -q -X show dropbear)" || exit 1
+sections="$(printf '%s\n' "$config" | sed -n 's/^dropbear\.\([^=]*\)=dropbear$/\1/p')"
+primary=main
+if [ "$(uci -q get dropbear.main)" != dropbear ]; then
+	primary="$(printf '%s\n' "$sections" | head -n 1)"
+	if [ -z "$primary" ]; then
+		primary=main
+		uci set dropbear.main=dropbear || exit 1
+	fi
+fi
+
+for section in $sections; do
+	[ "$section" = "$primary" ] || uci set "dropbear.$section.enable=0" || exit 1
+done
+uci set "dropbear.$primary.enable=1" || exit 1
+uci set "dropbear.$primary.DirectInterface=lan" || exit 1
+uci set "dropbear.$primary.Port=22" || exit 1
+if uci -q get "dropbear.$primary.Interface" >/dev/null; then
+	uci delete "dropbear.$primary.Interface" || exit 1
+fi
+uci commit dropbear

@@ -23,7 +23,14 @@ for(let row in [{...map.mappings[0],verified:false},{...map.mappings[0],evidence
 assert(!length(keys(mapping_labels(sprintf('%J',{...map,mappings:[map.mappings[0],{...map.mappings[0],switch_port:2}]}),board,mac))),'duplicate_labels_rejected');
 assert(!length(keys(mapping_labels(sprintf('%J',{...map,mappings:[{...map.mappings[0],evidence:[map.mappings[0].evidence[0],map.mappings[0].evidence[0]]}]}),board,mac))),'duplicate_evidence_is_not_two_samples');
 let calls=0, ports=physical_ports((command)=>{calls++;return cmd('unavailable',1);},{'3':'LAN4'});
-assert(calls==1 && length(ports)==5 && ports[3].label=='LAN4' && ports[3].mappingVerified,'verified_label_independent_of_live_link');
+assert(calls==2 && length(ports)==5 && ports[3].label=='LAN4' && ports[3].mappingVerified,'verified_label_independent_of_live_link');
 assert(ports[4].role=='unknown' && ports[4].label=='P4' && !ports[4].mappingVerified,'p4_not_guessed_wan');
 assert(ports[3].linkUp==null && !ports[3].linkKnown,'mapped_port_query_failure_unknown');
+let known = physical_ports(() => cmd('port:0 link:up speed:100baseT full-duplex\nport:1 link:down\nport:2 link:down\nport:3 link:down\nport:4 link:up speed:100baseT full-duplex'),
+	{'0':'LAN1', '1':'LAN2', '2':'LAN3', '3':'LAN4', '4':'WAN'});
+let ordered_labels=[];
+for (let port in known) push(ordered_labels,port.label);
+assert(join(',', ordered_labels) == 'LAN4,LAN3,LAN2,LAN1,WAN', 'verified_ports_follow_chassis_order');
+assert(known[0].id == 'port3' && known[0].linkUp == false && known[3].id == 'port0' && known[3].linkUp == true,
+	'chassis_sort_preserves_switch_link_association');
 printf('%J\n',{passed:passed,pure_parser_only:true,device_commands_executed:0});

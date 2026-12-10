@@ -1,11 +1,14 @@
 #!/bin/sh
 # Front door for sysupgrade on an OpenWrt image built for MP716.
 # Installing this onto the vendor firmware does not make that firmware upgradable.
-# Platform format and recovery must both be confirmed. Never calls mtd and never accepts -F.
+# Requires a confirmed platform and an approved recovery status. Never accepts -F.
 set -eu
 
-GATE_FILE="${MP716_GATE_FILE:-/etc/mp716-upgrade/flash-gate}"
-PLATFORM_FILE="${MP716_PLATFORM_FILE:-/etc/mp716-upgrade/platform}"
+POLICY_DIR=/etc/mp716-upgrade
+CONFIG_ALLOWLIST=/lib/upgrade/mp716-config.allow
+APPLY_STAGING_PATH=/tmp/mp716-firmware-upload-apply.mp716upd
+GATE_FILE="${MP716_GATE_FILE:-$POLICY_DIR/flash-gate}"
+PLATFORM_FILE="${MP716_PLATFORM_FILE:-$POLICY_DIR/platform}"
 if [ -n "${MP716_TEST_ROOT:-}" ]; then
 	RESULT_FILE="$MP716_TEST_ROOT/apply-result.json"
 else
@@ -13,7 +16,17 @@ else
 fi
 APPLY_SERVICES="wpad mp716-vpn sysntpd odhcpd log urngd uhttpd mp716-admin dnsmasq cron miniupnpd"
 
+# The web request will already have returned "submitted" in the detached child.
+record_failure() {
+	mkdir -p "$(dirname "$RESULT_FILE")" 2>/dev/null || true
+	printf '%s\n' "$1" > "$RESULT_FILE" 2>/dev/null || true
+	printf '%s\n' "$1"
+}
+
 usage() {
+	if [ "${MP716_APPLY_CHILD:-}" = 1 ]; then
+		record_failure '{"ok":false,"error":"apply_arguments","flash_write":false,"detail":"invalid detached upgrade arguments or upload metadata"}'
+	fi
 	echo "usage: mp716-sysupgrade identify|verify|plan|apply FILE [--keep-config]" >&2
 	exit 1
 }
@@ -47,6 +60,20 @@ case "$file" in
 	/*) ;;
 	*) file="./$file" ;;
 esac
+upload_at=${MP716_UPLOAD_COMPLETED_AT:-}
+upload_job=${MP716_UPLOAD_JOB_ID:-}
+if [ -n "$upload_at$upload_job" ]; then
+	[ "$cmd" = apply ] && [ "${#upload_job}" -eq 16 ] &&
+		[ "${#upload_at}" -le 10 ] || usage
+	if [ "${MP716_APPLY_CHILD:-}" = 1 ]; then
+		# The parent has already checked the job filename and moved it here.
+		[ "$file" = "$APPLY_STAGING_PATH" ] || usage
+	else
+		[ "${file##*/}" = "$upload_job.mp716upd" ] || usage
+	fi
+	case "$upload_job" in *[!0-9a-f]*) usage ;; esac
+	case "$upload_at" in ''|0*|*[!0-9]*) usage ;; esac
+fi
 [ -f "$file" ] || {
 	printf '%s\n' '{"ok":false,"error":"io","flash_write":false}'
 	exit 2
@@ -73,14 +100,66 @@ plan_command() {
 
 gate_open() {
 	[ -f "$GATE_FILE" ] || return 1
-	value=$(tr -d '\r\n' < "$GATE_FILE")
-	[ "$value" = "serial-recovery-verified" ]
+	gate=$(tr -d '\r\n' < "$GATE_FILE")
+	if [ "$(cat "$POLICY_DIR/upgrade-policy" 2>/dev/null || true)" != production ]; then
+		[ "$gate" = serial-recovery-verified ]
+		return
+	fi
+	[ "$GATE_FILE" = "$POLICY_DIR/flash-gate" ] &&
+		[ "$PLATFORM_FILE" = "$POLICY_DIR/platform" ] || return 1
+	case "$gate" in
+		serial-recovery-verified) ;;
+		operator-approved)
+			[ "$(cat "$POLICY_DIR/recovery-policy" 2>/dev/null)" = operator-waived ] || return 1 ;;
+		*) return 1 ;;
+	esac
+	pub="$POLICY_DIR/upgrade.pub"
+	[ -f "$pub" ] && [ "$(wc -c < "$pub")" -eq 32 ] || return 1
+	digest=$(sha256sum "$pub") || return 1
+	approved=$(cat "$POLICY_DIR/production-release.sha256" 2>/dev/null) || return 1
+	[ "${digest%% *}" = "$approved" ]
 }
 
 platform_confirmed() {
 	[ -f "$PLATFORM_FILE" ] || return 1
 	value=$(tr -d '\r\n' < "$PLATFORM_FILE")
 	[ "$value" = "confirmed" ]
+}
+
+managed_image() {
+	local name
+	case "$1" in
+		"$APPLY_STAGING_PATH") return 0 ;;
+		/tmp/mp716-upgrade/jobs/*.mp716upd)
+			name=${1##*/}
+			name=${name%.mp716upd}
+			[ "$1" = "/tmp/mp716-upgrade/jobs/$name.mp716upd" ] && [ "${#name}" -eq 16 ] || return 1
+			case "$name" in *[!0-9a-f]*) return 1 ;; esac
+			return 0
+			;;
+		/tmp/mp716-firmware-upload-*.mp716upd)
+			name=${1##*/}
+			[ "$1" = "/tmp/$name" ]
+			;;
+		*) return 1 ;;
+	esac
+}
+
+private_ram_image() {
+	managed_image "$1" && [ "$(readlink -f "$1")" = "$1" ] || return 1
+	ucode -e '
+		import { lstat, stat } from "fs";
+		let image = lstat(ARGV[0]), ram = stat("/tmp");
+		exit(image?.type == "file" && image.uid == 0 && image.mode == 0600 &&
+		     image.dev && ram?.type == "directory" && ram.dev &&
+		     image.dev.major == ram.dev.major && image.dev.minor == ram.dev.minor ? 0 : 1);
+	' "$1"
+}
+
+remove_managed_image() {
+	if managed_image "$file"; then
+		rm -f -- "$file" || true
+	fi
 }
 
 restore_services() {
@@ -97,30 +176,17 @@ restore_services() {
 	) >/dev/null 2>&1 &
 }
 
-# The web request has already returned "submitted"; the job status API reads this file.
-record_failure() {
-	mkdir -p "$(dirname "$RESULT_FILE")" 2>/dev/null || true
-	printf '%s\n' "$1" > "$RESULT_FILE" 2>/dev/null || true
-	printf '%s\n' "$1"
-}
-
 apply_failed() {
 	restore_services
-	case "$file" in /tmp/mp716-firmware-upload-*.mp716upd|/tmp/mp716-firmware-upload-apply.mp716upd) rm -f -- "$file" ;; esac
+	remove_managed_image
 	record_failure "$1"
 }
 
 check_container() {
-	case "$kind" in
-		unknown)
-			printf '%s\n' '{"ok":false,"error":"format","flash_write":false}'
-			return 3
-			;;
-		vendor)
-			printf '%s\n' '{"ok":false,"error":"vendor_image_not_audited","flash_write":false}'
-			return 9
-			;;
-	esac
+	if [ "$kind" = unknown ]; then
+		printf '%s\n' '{"ok":false,"error":"format","flash_write":false}'
+		return 3
+	fi
 	if ! command -v mp716-upgraded >/dev/null 2>&1; then
 		printf '%s\n' '{"ok":false,"error":"checker_missing","flash_write":false}'
 		return 1
@@ -147,12 +213,28 @@ case "$cmd" in
 			printf '%s\n' '{"ok":false,"error":"flash_disabled","flash_write":false}'
 			exit 24
 		fi
-		# uhttpd kills the CGI after 60s. Extracting on MT7628 takes longer than that,
-		# so the web request only moves the image aside and returns. The child waits
-		# until that CGI has exited, then extracts and flashes.
+		if [ "$kind" = unknown ]; then
+			check_container
+		fi
+		if [ "$kind" = vendor ] && [ -z "${MP716_TEST_ROOT:-}" ]; then
+			# Keep a single copy under /tmp. Upstream sysupgrade copies images
+			# outside /tmp, and the CGI owns the managed upload throughout apply.
+			if ! private_ram_image "$file"; then
+				printf '%s\n' '{"ok":false,"error":"stage_path","flash_write":false,"detail":"use a managed private upload under tmpfs for a unified BIN"}'
+				exit 23
+			fi
+		fi
+		# Move managed uploads within tmpfs and let the CGI finish before the child
+		# performs verification, preparation and flashing.
 		if [ -z "${MP716_TEST_ROOT:-}" ] && [ -z "${MP716_APPLY_CHILD:-}" ]; then
-			stable=/tmp/mp716-firmware-upload-apply.mp716upd
-			mv -f "$file" "$stable"
+			stable=$file
+			if managed_image "$file"; then
+				stable=$APPLY_STAGING_PATH
+			fi
+			if [ "$file" != "$stable" ] && ! mv -f "$file" "$stable"; then
+				printf '%s\n' '{"ok":false,"error":"stage_container","flash_write":false}'
+				exit 1
+			fi
 			if [ "$keep" -eq 1 ]; then
 				MP716_APPLY_CHILD=1 MP716_GATE_FILE="$GATE_FILE" MP716_PLATFORM_FILE="$PLATFORM_FILE" \
 					setsid "$0" apply "$stable" --keep-config >/tmp/sysupgrade-run.log 2>&1 </dev/null &
@@ -168,9 +250,12 @@ case "$cmd" in
 		fi
 		rm -f -- "$RESULT_FILE"
 		_services_stopped=0
-		_payload_kb=$(( $(wc -c < "$file") / 1024 ))
+		_copy_kb=0
+		if [ "$kind" = custom ]; then
+			_copy_kb=$(( ($(wc -c < "$file") + 1023) / 1024 ))
+		fi
 		_tmp_kb=$(df -k /tmp 2>/dev/null | awk 'NR==2 {print $4}')
-		_need_tmp_kb=$(( _payload_kb + 512 ))
+		_need_tmp_kb=$(( _copy_kb + 512 ))
 		if [ -n "$_tmp_kb" ] && [ "$_tmp_kb" -lt "$_need_tmp_kb" ]; then
 			apply_failed "{\"ok\":false,\"error\":\"low_tmp\",\"flash_write\":false,\"detail\":\"tmp free ${_tmp_kb}kB < need ${_need_tmp_kb}kB\"}"
 			exit 26
@@ -192,26 +277,38 @@ case "$cmd" in
 			(echo 1024 > /proc/sys/vm/min_free_kbytes) 2>/dev/null || true
 		fi
 		(echo 3 > /proc/sys/vm/drop_caches) 2>/dev/null || true
-		# Same budget mp716-upgraded --extract enforces (MP716_UPLOAD_RESERVE_BYTES).
-		_need_kb=$(( _payload_kb + 8192 ))
+		# Retain the 8 MiB reserve. Legacy extraction also needs room for the payload.
+		_need_kb=$(( _copy_kb + 8192 ))
 		_avail_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)
 		if [ -n "$_avail_kb" ] && [ "$_avail_kb" -lt "$_need_kb" ]; then
 			apply_failed "{\"ok\":false,\"error\":\"low_memory\",\"flash_write\":false,\"detail\":\"MemAvailable ${_avail_kb}kB < need ${_need_kb}kB\"}"
 			exit 25
 		fi
-		stage=$(mktemp -d /tmp/mp716-sysupgrade.XXXXXX)
+		if ! stage=$(mktemp -d /tmp/mp716-sysupgrade.XXXXXX); then
+			apply_failed '{"ok":false,"error":"stage_directory","flash_write":false}'
+			exit 1
+		fi
 		payload="$stage/sysupgrade.bin"
 		trap 'rm -rf -- "$stage"' EXIT
 		trap 'exit 1' HUP INT TERM
 		archive="$stage/config.tgz"
 		root="$stage/root"
-		set +e
-		report=$(check_container --extract "$payload" --pending-state "$stage/sysupgrade.pending")
-		status=$?
-		set -e
-		if [ "$status" -ne 0 ]; then
+		if [ "$kind" = vendor ]; then
+			payload=$file
+			set -- --pending-state "$stage/sysupgrade.pending"
+		else
+			set -- --extract "$payload" --pending-state "$stage/sysupgrade.pending"
+		fi
+		report=$(check_container "$@") || {
+			status=$?
 			apply_failed "$report"
 			exit "$status"
+		}
+		if [ -n "$upload_at" ]; then
+			{
+				printf 'job_id=%s\nuploaded_at=%s\n' "$upload_job" "$upload_at"
+				grep -E '^(expected_custom_firmware|payload_sha256)=' "$stage/sysupgrade.pending"
+			} > "$stage/sysupgrade.upload"
 		fi
 		set -- "$payload"
 		if [ "$keep" -eq 0 ]; then
@@ -225,17 +322,54 @@ case "$cmd" in
 			apply_failed "{\"ok\":false,\"error\":\"sysupgrade_test\",\"flash_write\":false,\"detail\":\"sysupgrade -T exit ${status}\"}"
 			exit "$status"
 		fi
-		# 64 MB boards cannot hold the uploaded container and the extracted image in tmpfs
-		# while procd stages the upgrade; only the verified extract is needed from here on.
-		case "$file" in /tmp/mp716-firmware-upload-*.mp716upd|/tmp/mp716-firmware-upload-apply.mp716upd) rm -f -- "$file" ;; esac
+		# Legacy extraction owns a new payload; the unified BIN is still the upload.
+		cleanup_payload=0
+		if [ "$kind" = custom ]; then
+			remove_managed_image
+		elif managed_image "$file"; then
+			cleanup_payload=1
+		fi
 		sync
 		(echo 3 > /proc/sys/vm/drop_caches) 2>/dev/null || true
 		# The web request is still resident. Packing and flashing in this process
 		# reboots a 64MB board without writing the image. Exit so uhttpd can
 		# answer, then flash once that memory has been released.
-		trap - EXIT HUP INT TERM
-		cat > "$stage/run.sh" << EOF
+		if ! cat > "$stage/run.sh" << EOF
 #!/bin/sh
+set -eu
+payload=\$1
+step=prepare_config
+init_before=
+finish() {
+	rc=\$?
+	[ "\$rc" -ne 0 ] || return 0
+	# procd replaces PID 1 with upgraded before replying to the UBus call.
+	# A disconnect here is ambiguous. Only clean up if the original init is
+	# still serving requests after sysupgrade returned.
+	if [ "\$step" = sysupgrade ] && {
+		[ -z "\$init_before" ] ||
+		[ "\$(readlink /proc/1/exe)" != "\$init_before" ] ||
+		! ubus -t 2 call system board >/dev/null 2>&1 ||
+		[ "\$(readlink /proc/1/exe)" != "\$init_before" ]
+	}; then
+		printf 'sysupgrade returned %s during handoff; retaining staged firmware and configuration\n' "\$rc" >&2
+		return 0
+	fi
+	mkdir -p '$(dirname "$RESULT_FILE")' 2>/dev/null || true
+	printf '{"ok":false,"error":"%s","detail":"%s exit %s"}\n' "\$step" "\$step" "\$rc" > '$RESULT_FILE' || true
+	if [ '$cleanup_payload' -eq 1 ]; then rm -f -- "\$payload" || true; fi
+	cd /
+	rm -rf '$stage'
+	[ -n '${MP716_TEST_ROOT:-}' ] || {
+		[ -z '${old_min:-}' ] || (echo '${old_min:-}' > /proc/sys/vm/min_free_kbytes) 2>/dev/null || true
+		for s in uhttpd dnsmasq mp716-admin log sysntpd odhcpd urngd wpad cron miniupnpd mp716-vpn; do
+			/etc/init.d/\$s start >/dev/null 2>&1 || true
+		done
+		wifi up >/dev/null 2>&1 || true
+	}
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
 sleep $([ -n "${MP716_TEST_ROOT:-}" ] && printf '%s' 0 || printf '%s' 3)
 for s in mp716-admin uhttpd dnsmasq miniupnpd cron; do
 	/etc/init.d/\$s stop >/dev/null 2>&1 || true
@@ -244,49 +378,64 @@ sync
 (echo 3 > /proc/sys/vm/drop_caches) 2>/dev/null || true
 mkdir '$root' || exit 1
 if [ '$keep' -eq 1 ]; then
-	sysupgrade -b '$archive' || exit 1
-	tar -xzf '$archive' -C '$root' || exit 1
+	[ -s '$CONFIG_ALLOWLIST' ] || exit 1
+	source_root='${MP716_TEST_ROOT:-}'
+	[ -z "\$source_root" ] || source_root="\$source_root/old-root"
+	umask 077
+	while IFS= read -r name; do
+		[ -n "\$name" ] || continue
+		config="\$source_root/\$name"
+		[ -f "\$config" ] && [ ! -L "\$config" ] || continue
+		# Do not follow directory symlinks into other parts of the old root.
+		[ "\$(readlink -f "\$config")" = "\$config" ] || continue
+		mkdir -p '$root'/"\${name%/*}" || exit 1
+		cp -p "\$config" '$root'/"\$name" || exit 1
+	done < '$CONFIG_ALLOWLIST'
 fi
 mkdir -p '$root/etc/mp716-upgrade'
 if [ -f /tmp/mp716-firmware-installed.at ]; then
 	cp -f /tmp/mp716-firmware-installed.at '$root/etc/mp716-upgrade/installed.at'
 fi
 mv -f '$stage/sysupgrade.pending' '$root/etc/mp716-upgrade/sysupgrade.pending'
+if [ -f '$stage/sysupgrade.upload' ]; then
+	mv -f '$stage/sysupgrade.upload' '$root/etc/mp716-upgrade/sysupgrade.upload' || exit 1
+fi
+confirmed='$POLICY_DIR/uploaded.at'
+if [ -f "\$confirmed" ] && [ ! -L "\$confirmed" ] && [ "\$(wc -c < "\$confirmed")" -le 512 ]; then
+	cp -p "\$confirmed" '$root/etc/mp716-upgrade/uploaded.at' || exit 1
+fi
 if [ '$keep' -eq 1 ]; then
 	cd '$root' || exit 1
-	set --
-	for entry in ./* ./.[!.]* ./..?*; do
-		[ -e "\$entry" ] || [ -L "\$entry" ] || continue
-		set -- "\$@" "\$entry"
-	done
-	tar -czf '$archive' "\$@" || exit 1
+	find . -type f > '$stage/config.files' || exit 1
+	tar -czf '$archive' -T '$stage/config.files' || exit 1
 else
-	tar -czf '$archive' -C '$root' ./etc/mp716-upgrade/sysupgrade.pending || exit 1
-fi
-sysupgrade -f '$archive' $([ "$keep" -eq 0 ] && printf '%s' '-n ') '$payload'
-rc=\$?
-[ "\$rc" -ne 0 ] || exit 0
-mkdir -p '$(dirname "$RESULT_FILE")'
-printf '{"ok":false,"error":"sysupgrade","flash_write":false,"detail":"sysupgrade exit %s"}\n' "\$rc" > '$RESULT_FILE'
-rm -rf '$root' '$archive' '$payload'
-[ -n '${MP716_TEST_ROOT:-}' ] || {
-	[ -z '${old_min:-}' ] || echo '${old_min:-}' > /proc/sys/vm/min_free_kbytes
-	for s in uhttpd dnsmasq mp716-admin log sysntpd odhcpd urngd wpad cron miniupnpd mp716-vpn; do
-		/etc/init.d/\$s start >/dev/null 2>&1 || true
+	set -- ./etc/mp716-upgrade/sysupgrade.pending
+	for name in sysupgrade.upload uploaded.at; do
+		[ ! -f '$root/etc/mp716-upgrade/'"\$name" ] || set -- "\$@" "./etc/mp716-upgrade/\$name"
 	done
-	wifi up >/dev/null 2>&1 || true
-}
-exit \$rc
+	tar -czf '$archive' -C '$root' "\$@" || exit 1
+fi
+init_before=\$(readlink /proc/1/exe || true)
+step=sysupgrade
+sysupgrade -f '$archive' $([ "$keep" -eq 0 ] && printf '%s' '-n ') "\$payload"
 EOF
-		chmod 755 "$stage/run.sh"
+		then
+			apply_failed '{"ok":false,"error":"stage_worker","flash_write":false}'
+			exit 1
+		fi
+		if ! chmod 755 "$stage/run.sh"; then
+			apply_failed '{"ok":false,"error":"stage_worker","flash_write":false}'
+			exit 1
+		fi
+		trap - EXIT HUP INT TERM
 		# The adapter test has to observe sysupgrade's own exit. On the router the
 		# CGI must exit first, or the 64MB board reboots without writing.
 		if [ -n "${MP716_TEST_ROOT:-}" ]; then
 			set +e
-			"$stage/run.sh"
+			"$stage/run.sh" "$payload"
 			exit $?
 		fi
-		setsid "$stage/run.sh" >/tmp/sysupgrade-run.log 2>&1 </dev/null &
+		setsid "$stage/run.sh" "$payload" >/tmp/sysupgrade-run.log 2>&1 </dev/null &
 		exit 0
 		;;
 	*)

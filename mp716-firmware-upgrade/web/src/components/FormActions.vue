@@ -54,4 +54,14 @@ const displayLoadingLabel = computed(() => props.loadingLabel ?? t('common.apply
   min-width: 180px;
   border-radius: 999px;
 }
+
+@media (max-width: 640px) {
+  .form-actions {
+    padding-top: 4px;
+  }
+  .form-actions :deep(.btn) {
+    width: 100%;
+    min-width: 0;
+  }
+}
 </style>
