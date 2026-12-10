@@ -20,7 +20,6 @@ const password = ref('')
 const showPassword = ref(false)
 /** 通过 WAN IP 打开登录页时，局域网用户应改连 LAN 地址（NAT 回流常导致 CGI 登录失败） */
 const lanLoginHref = ref<string | null>(null)
-const loginCredentialHint = ref<string | null>(null)
 
 function loginBasePath(): string {
   const base = import.meta.env.BASE_URL || '/'
@@ -34,12 +33,6 @@ onMounted(async () => {
   if (auth.authenticated) {
     const ok = await auth.refreshSession()
     if (!ok) auth.setSession(null)
-  }
-  try {
-    const pre = unwrap(await getRouterApi().getPreLoginConfig())
-    if (pre.loginCredentialHint?.trim()) loginCredentialHint.value = pre.loginCredentialHint.trim()
-  } catch {
-    /* ignore */
   }
   if (getApiMode() !== 'factory') return
   const loadWanHint = async () => {
@@ -148,9 +141,6 @@ async function onSubmit() {
 
       <form class="login-form" @submit.prevent="onSubmit">
         <h2 class="login-form-title">{{ t('login.formTitle') }}</h2>
-        <div v-if="loginCredentialHint" class="login-credential-hint" role="status">
-          <p>{{ loginCredentialHint }}</p>
-        </div>
         <div v-if="lanLoginHref" class="login-wan-hint" role="status">
           <p>{{ t('login.wanAccessHint') }}</p>
           <a :href="lanLoginHref" class="login-wan-link">{{ t('login.lanLoginLink') }}</a>
@@ -431,7 +421,6 @@ async function onSubmit() {
   color: var(--color-primary);
 }
 
-.login-credential-hint,
 .login-wan-hint {
   margin: 0 0 16px;
   padding: 10px 12px;
@@ -441,10 +430,6 @@ async function onSubmit() {
   color: var(--color-text);
   background: color-mix(in srgb, var(--color-warning, #fa8c16) 12%, var(--color-surface));
   border: 1px solid color-mix(in srgb, var(--color-warning, #fa8c16) 35%, transparent);
-}
-
-.login-credential-hint p {
-  margin: 0;
 }
 
 .login-wan-hint p {

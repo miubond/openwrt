@@ -1,4 +1,5 @@
 # Shared helpers for stock 014 Web credentials (sourced by uci-defaults).
+# Variables are prefixed because callers keep their own state (and EXIT traps) in plain names.
 mp716_valid_web_hash() {
 	case "$1" in *'
 '*) return 1 ;; esac
@@ -6,14 +7,14 @@ mp716_valid_web_hash() {
 }
 
 mp716_install_web_login_hash() {
-	hash="$1"
-	[ -n "$hash" ] || return 1
-	mp716_valid_web_hash "$hash" || return 1
+	mp716_web_hash="$1"
+	[ -n "$mp716_web_hash" ] || return 1
+	mp716_valid_web_hash "$mp716_web_hash" || return 1
 	[ "$(uci -q get rpcd.mp716_web)" = login ] && return 2
 	uci -q batch <<EOF || return 1
 set rpcd.mp716_web=login
 set rpcd.mp716_web.username='admin'
-set rpcd.mp716_web.password='$hash'
+set rpcd.mp716_web.password='$mp716_web_hash'
 add_list rpcd.mp716_web.read='*'
 add_list rpcd.mp716_web.write='*'
 commit rpcd
@@ -22,25 +23,15 @@ EOF
 	return 0
 }
 
-mp716_persist_stock_web_hash() {
-	hash="$1"
-	file=/etc/mp716-upgrade/migrated-stock-web.hash
-	[ -n "$hash" ] || return 1
-	mp716_valid_web_hash "$hash" || return 1
-	umask 077
-	printf '%s\n' "$hash" > "$file" || return 1
-	chmod 0600 "$file" || return 1
-}
-
 # After stock 014 migration, SSH root and Web admin must accept the same user password.
 mp716_sync_root_login_hash() {
-	hash="$1"
-	shadow=/etc/shadow
-	mp716_valid_web_hash "$hash" || return 1
-	[ -f "$shadow" ] && [ ! -L "$shadow" ] || return 1
+	mp716_root_hash="$1"
+	mp716_shadow=/etc/shadow
+	mp716_valid_web_hash "$mp716_root_hash" || return 1
+	[ -f "$mp716_shadow" ] && [ ! -L "$mp716_shadow" ] || return 1
 	umask 077
-	temporary="$(mktemp /etc/.mp716-sync-root-shadow.XXXXXX)" || return 1
-	awk -v hash="$hash" '
+	mp716_shadow_tmp="$(mktemp /etc/.mp716-sync-root-shadow.XXXXXX)" || return 1
+	awk -v hash="$mp716_root_hash" '
 		BEGIN { FS = OFS = ":" }
 		$1 == "root" {
 			roots++
@@ -49,7 +40,7 @@ mp716_sync_root_login_hash() {
 		}
 		{ print }
 		END { if (roots != 1 || !changed) exit 1 }
-	' "$shadow" > "$temporary" || { rm -f "$temporary"; return 1; }
-	chmod 0600 "$temporary" || { rm -f "$temporary"; return 1; }
-	mv -f "$temporary" "$shadow" || return 1
+	' "$mp716_shadow" > "$mp716_shadow_tmp" || { rm -f "$mp716_shadow_tmp"; return 1; }
+	chmod 0600 "$mp716_shadow_tmp" || { rm -f "$mp716_shadow_tmp"; return 1; }
+	mv -f "$mp716_shadow_tmp" "$mp716_shadow" || { rm -f "$mp716_shadow_tmp"; return 1; }
 }

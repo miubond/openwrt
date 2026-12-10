@@ -47,9 +47,6 @@ if [ -n "$web_hash" ]; then
 		0|2) ;;
 		*) exit 1 ;;
 	esac
-	if [ "$stock_user_cred" -eq 1 ] && [ "$rc" -eq 0 ]; then
-		mp716_persist_stock_web_hash "$web_hash" || exit 1
-	fi
 	if [ "$stock_user_cred" -eq 1 ]; then
 		mp716_sync_root_login_hash "$web_hash" || exit 1
 	elif [ -n "$factory_web_hash" ]; then

@@ -66,6 +66,6 @@ OpenWrt Image Builder 不打包编译进内核的 initramfs。需要同版本的
 
 未配置初始密码的镜像在不保留配置升级或恢复出厂后，从有线 LAN 进入 Web 创建管理员密码。初始化期间无线保持默认关闭。
 
-生产构建可通过 `MP716_FACTORY_ROOT_PASSWORD_HASH` 和 `MP716_FACTORY_WEB_PASSWORD_HASH` 分别提供 SSH root 和 Web 管理员的 SHA-512 crypt 哈希。本地构建从环境变量取值，GitHub 正式构建与离线签名构建从同名 Actions Secrets 取值。固件在全新安装、清除配置升级或恢复出厂时初始化尚未设置的凭据。配置了独立 Web 密码的设备，从后台修改管理员密码会更新 Web 凭据。保留配置升级后，沿用设备已有的登录凭据。原厂 014 迁移成功后，Web 使用 shadow 中 `admin` 的密码；同时将 **SSH root 同步为同一口令**，便于用户用已知的原厂网页密码同时登录后台与 SSH。原厂 `admin` 缺失或被锁定时，Web 回退到出厂 `admin` 账号，SSH root 在有出厂哈希时同步为出厂 SSH 口令。网络侧按白名单迁移原厂有线路由 + DHCP WAN（`stock-014-migration.uc`）。迁移成功会把原厂 Web 哈希写入 `/etc/mp716-upgrade/migrated-stock-web.hash`（保留配置升级可保留）。从 1.0.37 升级时，`98-mp716-015-repair-stock-web-login` 会修补 Web/`rpcd` 并按同样规则同步 root。初始密码镜像按私有部署管理。
+生产构建可通过 `MP716_FACTORY_ROOT_PASSWORD_HASH` 和 `MP716_FACTORY_WEB_PASSWORD_HASH` 分别提供 SSH root 和 Web 管理员的 SHA-512 crypt 哈希。本地构建从环境变量取值，GitHub 正式构建与离线签名构建从同名 Actions Secrets 取值。固件在全新安装、清除配置升级或恢复出厂时初始化尚未设置的凭据。配置了独立 Web 密码的设备，从后台修改管理员密码会更新 Web 凭据。保留配置升级后，沿用设备已有的登录凭据。原厂 014 迁移成功后，Web 使用 shadow 中 `admin` 的密码；同时将 **SSH root 同步为同一口令**，便于用户用已知的原厂网页密码同时登录后台与 SSH。原厂 `admin` 缺失或被锁定时，Web 回退到出厂 `admin` 账号，SSH root 在有出厂哈希时同步为出厂 SSH 口令。网络侧按白名单迁移原厂有线路由 + DHCP WAN（`stock-014-migration.uc`）。已升到 1.0.37/1.0.38 的设备不再保存原厂 admin 哈希，保留配置升级不会改动其凭据，需恢复出厂或串口处理。初始密码镜像按私有部署管理。
 
 正式签名与设备刷写放行是独立检查。未登记的设备使用镜像的默认校验模式。保留配置时保留已有设备登记。不保留配置或恢复出厂后，若需启用设备刷写，按现行设备登记流程处理。自动构建将真机状态记录为 `UNVERIFIED`。
