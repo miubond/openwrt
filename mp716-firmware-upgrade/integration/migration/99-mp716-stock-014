@@ -22,18 +22,23 @@ if ! /usr/bin/ucode -S /usr/share/mp716/stock-014-migration.uc "$temporary" "$st
 	exit 1
 fi
 . /usr/share/mp716/mp716-stock-web-rpcd.sh
-# Stock 014 Web logins use a separate shadow "admin" account, not root. Root
-# keeps the migrated hash for SSH. The Web keeps the stock admin password and
-# falls back to the factory account when the stock one is missing or locked.
+# Stock web admin and SSH root must match the user-known stock web password.
 web_hash=''
+stock_user_cred=0
 if [ -n "$stock_state" ]; then
 	web_hash="$(awk -F: '$1 == "admin" { count++; hash = $2 } END { if (count == 1) print hash }' "$stock/shadow")" || exit 1
-	mp716_valid_web_hash "$web_hash" || web_hash=''
+	if mp716_valid_web_hash "$web_hash"; then
+		stock_user_cred=1
+	else
+		web_hash=''
+	fi
 fi
 web_hash_file=/etc/mp716-upgrade/factory-web.sha512
+factory_web_hash=''
 if [ -z "$web_hash" ] && [ -s "$web_hash_file" ]; then
-	IFS= read -r web_hash < "$web_hash_file" || exit 1
-	mp716_valid_web_hash "$web_hash" || exit 1
+	IFS= read -r factory_web_hash < "$web_hash_file" || exit 1
+	mp716_valid_web_hash "$factory_web_hash" || exit 1
+	web_hash=$factory_web_hash
 fi
 if [ -n "$web_hash" ]; then
 	mp716_install_web_login_hash "$web_hash"
@@ -42,8 +47,17 @@ if [ -n "$web_hash" ]; then
 		0|2) ;;
 		*) exit 1 ;;
 	esac
-	if [ -n "$stock_state" ] && [ "$rc" -eq 0 ]; then
+	if [ "$stock_user_cred" -eq 1 ] && [ "$rc" -eq 0 ]; then
 		mp716_persist_stock_web_hash "$web_hash" || exit 1
+	fi
+	if [ "$stock_user_cred" -eq 1 ]; then
+		mp716_sync_root_login_hash "$web_hash" || exit 1
+	elif [ -n "$factory_web_hash" ]; then
+		root_hash_file=/etc/mp716-upgrade/factory-root.sha512
+		if [ -s "$root_hash_file" ]; then
+			IFS= read -r root_hash < "$root_hash_file" || exit 1
+			mp716_valid_web_hash "$root_hash" && mp716_sync_root_login_hash "$root_hash" || exit 1
+		fi
 	fi
 fi
 if [ -n "$stock_state" ]; then

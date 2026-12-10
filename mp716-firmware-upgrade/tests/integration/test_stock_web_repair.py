@@ -59,6 +59,7 @@ class StockWebRepairTests(unittest.TestCase):
         helper.write_bytes(
             HELPER.read_text()
             .replace('/etc/config/rpcd', q(rpcd))
+            .replace('/etc/shadow', q(shadow))
             .replace('/etc/mp716-upgrade/', q(upgrade) + '/')
             .encode()
         )
@@ -75,20 +76,27 @@ class StockWebRepairTests(unittest.TestCase):
                  'UCI_BATCH': batch.as_posix()},
         )
         commands = batch.read_text().splitlines() if batch.exists() else []
-        return result.returncode, commands
+        root_hash = ''
+        for line in shadow.read_text().splitlines():
+            if line.startswith('root:'):
+                root_hash = line.split(':', 2)[1]
+                break
+        return result.returncode, commands, root_hash
 
     def test_persisted_hash_repairs_web_login(self):
-        status, commands = self.run_repair(persist=ADMIN_CRYPT)
+        status, commands, root_hash = self.run_repair(persist=ADMIN_CRYPT)
         self.assertEqual(status, 0)
         self.assertIn(f"set rpcd.mp716_web.password='{ADMIN_CRYPT}'", commands)
+        self.assertEqual(root_hash, ADMIN_CRYPT)
 
     def test_huayi_http_md5_admin_repairs_web_login(self):
-        status, commands = self.run_repair(http_user='admin', http_pass=ADMIN_MD5)
+        status, commands, root_hash = self.run_repair(http_user='admin', http_pass=ADMIN_MD5)
         self.assertEqual(status, 0)
         self.assertTrue(any('set rpcd.mp716_web=login' in line for line in commands))
+        self.assertTrue(root_hash.startswith('$6$repaired$'))
 
     def test_existing_web_login_is_left_alone(self):
-        status, commands = self.run_repair(rpcd_web='login', http_user='admin', http_pass=ADMIN_MD5)
+        status, commands, _root = self.run_repair(rpcd_web='login', http_user='admin', http_pass=ADMIN_MD5)
         self.assertEqual((status, commands), (0, []))
 
 

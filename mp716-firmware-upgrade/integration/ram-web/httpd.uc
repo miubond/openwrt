@@ -440,8 +440,8 @@ function main() {
 				: stockMigrationFailed
 					? '原厂配置迁移未完成，请查看系统日志或恢复出厂后重试'
 					: loginAccount == 'admin'
-						? '网页请使用原厂网页管理员密码（通常为初始化时设置的 admin，与 SSH root 密码不同）'
-						: '请使用 SSH root 密码登录（与原厂网页 admin 密码可能不同）';
+						? '请使用原厂网页管理员密码登录（升级后与 SSH root 使用同一口令）'
+						: '请使用管理员密码登录（升级后与 SSH root 使用同一口令）';
 		return ok({
 			firstBoot: firstBoot, needAuthorized: 1, setupRequired: setupRequired,
 			stockMigrationPending: stockPending ? 1 : 0,

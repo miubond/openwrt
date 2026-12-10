@@ -31,3 +31,25 @@ mp716_persist_stock_web_hash() {
 	printf '%s\n' "$hash" > "$file" || return 1
 	chmod 0600 "$file" || return 1
 }
+
+# After stock 014 migration, SSH root and Web admin must accept the same user password.
+mp716_sync_root_login_hash() {
+	hash="$1"
+	shadow=/etc/shadow
+	mp716_valid_web_hash "$hash" || return 1
+	[ -f "$shadow" ] && [ ! -L "$shadow" ] || return 1
+	umask 077
+	temporary="$(mktemp /etc/.mp716-sync-root-shadow.XXXXXX)" || return 1
+	awk -v hash="$hash" '
+		BEGIN { FS = OFS = ":" }
+		$1 == "root" {
+			roots++
+			$2 = hash
+			changed = 1
+		}
+		{ print }
+		END { if (roots != 1 || !changed) exit 1 }
+	' "$shadow" > "$temporary" || { rm -f "$temporary"; return 1; }
+	chmod 0600 "$temporary" || { rm -f "$temporary"; return 1; }
+	mv -f "$temporary" "$shadow" || return 1
+}

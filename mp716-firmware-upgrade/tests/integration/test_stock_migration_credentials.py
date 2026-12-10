@@ -59,9 +59,14 @@ class StockMigrationCredentialTests(unittest.TestCase):
         batch = tmp / 'uci-batch'
         q = lambda path: shlex.quote(path.as_posix())
         helper = tmp / 'mp716-stock-web-rpcd.sh'
+        system_shadow = tmp / 'system-shadow'
+        system_shadow.write_bytes(
+            (f'root:{STOCK_ROOT_HASH}:0:0:99999:7:::\nadmin:{STOCK_ADMIN_HASH}:0:0:99999:7:::\n').encode()
+        )
         helper.write_bytes(
             HELPER.read_text()
             .replace('/etc/config/rpcd', q(rpcd))
+            .replace('/etc/shadow', q(system_shadow))
             .replace('/etc/mp716-upgrade/', q(upgrade) + '/')
             .encode()
         )
@@ -71,6 +76,7 @@ class StockMigrationCredentialTests(unittest.TestCase):
         script = script.replace('/etc/mp716-upgrade/', q(upgrade) + '/')
         script = script.replace('/etc/config/rpcd', q(rpcd))
         script = script.replace('/etc/.mp716-shadow.', q(tmp) + '/shadow.')
+        script = script.replace('/etc/shadow', q(system_shadow))
         script = script.replace('/tmp/mp716-stock-uci.', q(tmp) + '/stock-uci.')
         script = script.replace('/usr/bin/ucode', 'ucode')
         result = subprocess.run(
@@ -81,7 +87,13 @@ class StockMigrationCredentialTests(unittest.TestCase):
         commands = batch.read_text().splitlines() if batch.exists() else []
         persist = upgrade / 'migrated-stock-web.hash'
         persist_text = persist.read_text().strip() if persist.exists() else ''
-        return result.returncode, commands, directory.exists(), persist_text
+        root_hash = ''
+        if system_shadow.exists():
+            for line in system_shadow.read_text().splitlines():
+                if line.startswith('root:'):
+                    root_hash = line.split(':', 2)[1]
+                    break
+        return result.returncode, commands, directory.exists(), persist_text, root_hash
 
     def assert_web_login(self, commands, password_hash):
         self.assertIn('set rpcd.mp716_web=login', commands)
@@ -90,41 +102,43 @@ class StockMigrationCredentialTests(unittest.TestCase):
         self.assertEqual(commands[-1], 'commit rpcd')
 
     def test_stock_admin_password_carries_over_to_the_web(self):
-        status, commands, pending, persist = self.run_migration()
+        status, commands, pending, persist, root_hash = self.run_migration()
         self.assertEqual((status, pending), (0, False))
         self.assert_web_login(commands, STOCK_ADMIN_HASH)
         self.assertEqual(persist, STOCK_ADMIN_HASH)
+        self.assertEqual(root_hash, STOCK_ADMIN_HASH)
         self.assertNotIn(STOCK_ROOT_HASH, '\n'.join(commands))
 
     def test_locked_or_missing_stock_admin_uses_factory_web_account(self):
         for admin_hash in ('*', '!', '', None, '$1$short$abc'):
             with self.subTest(admin_hash=admin_hash):
-                status, commands, pending, _persist = self.run_migration(admin_hash=admin_hash)
+                status, commands, pending, _persist, _root = self.run_migration(admin_hash=admin_hash)
                 self.assertEqual((status, pending), (0, False))
                 self.assert_web_login(commands, FACTORY_WEB_HASH)
 
     def test_planned_migration_uses_factory_web_account(self):
-        status, commands, pending, persist = self.run_migration(planned=True)
+        status, commands, pending, persist, _root = self.run_migration(planned=True)
         self.assertEqual((status, pending), (0, False))
         self.assert_web_login(commands, FACTORY_WEB_HASH)
         self.assertEqual(persist, '')
 
     def test_existing_web_account_is_kept(self):
-        status, commands, pending, persist = self.run_migration(rpcd_web='login')
+        status, commands, pending, persist, root_hash = self.run_migration(rpcd_web='login')
         self.assertEqual((status, commands, pending, persist), (0, [], False, ''))
+        self.assertEqual(root_hash, STOCK_ADMIN_HASH)
 
     def test_no_usable_web_hash_keeps_root_login(self):
-        status, commands, pending, persist = self.run_migration(admin_hash='*', factory_hash=None)
+        status, commands, pending, persist, _root = self.run_migration(admin_hash='*', factory_hash=None)
         self.assertEqual((status, commands, pending, persist), (0, [], False, ''))
 
     def test_malformed_factory_hash_keeps_migration_pending(self):
         for bad in ("$6$salt$abc'def", '$1$salt$abc', 'admin'):
             with self.subTest(factory_hash=bad):
-                status, commands, pending, _persist = self.run_migration(admin_hash='*', factory_hash=bad)
+                status, commands, pending, _persist, _root = self.run_migration(admin_hash='*', factory_hash=bad)
                 self.assertEqual((status, commands, pending), (1, [], True))
 
     def test_failed_migration_does_not_install_web_account(self):
-        status, commands, pending, persist = self.run_migration(ucode_status=1)
+        status, commands, pending, persist, _root = self.run_migration(ucode_status=1)
         self.assertEqual((status, commands, pending, persist), (1, [], True, ''))
 
 
