@@ -126,7 +126,7 @@ class NativeAdminStageTests(unittest.TestCase):
         self.assertIn("option enabled '1'", cloud_config)
         self.assertIn("option report_url 'https://vpn.x.cloudlink.hk/api/v1/router/report'", cloud_config)
         self.assertIn("option allow_trusted_tcp '0'", cloud_config)
-        self.assertIn("option factory_imei_fallback '1'", cloud_config)
+        self.assertIn("option tcp_command_ack '0'", cloud_config)
         tick = (self.root / 'usr/share/mp716/admin-tick.uc').read_text(encoding='utf-8')
         self.assertIn('tick_system()', tick)
         self.assertIn('warm_api_cache', tick)

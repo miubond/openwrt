@@ -244,6 +244,9 @@ export function validate_client(value,previous,ctx) {
 		if(cfg.useDns && cfg.routeMode=='split')
 			for(let s in cfg.dns)if(!length(filter(nets,(n)=>inside(n,number_ip(s)))))die('分流模式下隧道 DNS 必须位于 AllowedIPs 内: '+s);
 	}
+	if(cfg.probeHost && (!ip(cfg.probeHost) ||
+		(cfg.routeMode=='split' && !length(filter(nets,(n)=>inside(n,number_ip(cfg.probeHost)))))))
+		die('WireGuard 探测地址必须可经对端路由');
 	return cfg;
 };
 
@@ -390,6 +393,31 @@ export function parse_client_conf(raw) {
 			allowedIPs:allowed,keepalive:peer.persistentkeepalive?int(peer.persistentkeepalive):0}}};
 };
 
+export function parse_cloud_client_conf(raw, split_host) {
+	let config=parse_client_conf(raw).config, probe='';
+	for(let line in split(raw,'\n')) {
+		let text=trim(line);
+		if(!match(text,/^#[ \t]*MP716-Peer-Probe([ \t=]|$)/))continue;
+		let entry=match(text,/^#[ \t]*MP716-Peer-Probe[ \t]*=[ \t]*([0-9.]+)$/);
+		if(!entry || !ip(entry[1]) || probe)die('WireGuard 节点探测地址无效');
+		probe=entry[1];
+	}
+	let target=split_host && (probe || split_host);
+	if(target) {
+		if(!ip(target))die('WireGuard 分流目标无效');
+		if(config.routeMode!='global' && !length(filter(config.peer.allowedIPs,(cidr)=>{
+			let network=cidr4(cidr);
+			return network && inside(network,number_ip(target));
+		})))die('WireGuard 配置未授权分流目标');
+		config.routeMode='split';
+		config.useDns=false;
+		config.dns=[];
+		config.peer.allowedIPs=[target+'/32'];
+	}
+	if(probe)config.probeHost=probe;
+	return config;
+};
+
 export function peer_client_conf(server,peer) {
 	if(!wg_key(server.publicKey))die('服务器尚未生成密钥，请先保存服务器配置');
 	if(!length(server.publicHost))die('请先填写服务器公网地址（客户端 Endpoint）');
@@ -490,6 +518,7 @@ function handshake_state(age) {
 	return age<=180?'recent':'stale';
 }
 function probe_target(cl) {
+	if(ip(cl.probeHost))return cl.probeHost;
 	for(let s in cl.dns || [])if(ip(s))return s;
 	for(let a in cl.peer?.allowedIPs || []) {
 		let n=cidr4(a);
@@ -503,11 +532,11 @@ function probe_target(cl) {
 	}
 	return '';
 }
-function read_probe_cache(target) {
+function read_probe_cache(target,context) {
 	try {
 		let row=json(readfile('/tmp/mp716-wg-probe.json') || '');
-		if(type(row)=='object' && row.target==target && type(row.at)=='int' && time()-row.at<=20)
-			return {...row,ageSec:time()-row.at};
+		if(type(row)=='object' && row.target==target && row.context==context && type(row.at)=='int' && time()-row.at<=20)
+			return {at:row.at,target:row.target,state:row.state,reason:row.reason,ageSec:time()-row.at};
 	} catch (e) {}
 	return null;
 }
@@ -519,11 +548,12 @@ function run_probe(cl,up) {
 	if(!up)return {state:'skipped',target:'',reason:'iface-down',ageSec:-1};
 	let target=probe_target(cl);
 	if(!target)return {state:'skipped',target:'',reason:'no-target',ageSec:-1};
-	let cached=read_probe_cache(target);
+	let context=sprintf('%s:%d/%s/%s',cl.peer.endpointHost,cl.peer.endpointPort,cl.peer.publicKey,join(',',cl.addresses));
+	let cached=read_probe_cache(target,context);
 	if(cached)return cached;
 	let r=command('/bin/busybox ping -I '+WG_CLIENT_IF+' -c 1 -W 1 '+target+' >/dev/null 2>&1');
 	let row={at:time(),target:target,state:r.code==0?'ok':'fail',reason:r.code==0?'ok':'ping-failed'};
-	write_probe_cache(row);
+	write_probe_cache({...row,context});
 	return {...row,ageSec:0};
 }
 export function wg_status(bus,wg) {

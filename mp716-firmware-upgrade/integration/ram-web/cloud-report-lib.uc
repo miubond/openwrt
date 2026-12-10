@@ -252,10 +252,76 @@ export function wifi_key_reporting(authenticated, vpn_only, url, preference) {
 		(preference == null ? url == 'https://vpn.x.cloudlink.hk/api/v1/router/report' : preference == '1'));
 };
 
+function port_in_rule(port, value) {
+	if (value == port) return true;
+	let range = match(value, /^([0-9]{1,5})[:-]([0-9]{1,5})$/);
+	return !!range && int(range[1]) <= int(port) && int(range[2]) >= int(port);
+}
+
+// A WAN input rule applies to the router itself. Forwarding rules target other hosts.
+export function wan_tcp_input_allowed(rule, port, address) {
+	if (rule?.enabled == '0' || rule?.src != 'wan' || rule?.dest || rule?.target != 'ACCEPT') return false;
+	let family = address ? (index(address, ':') >= 0 ? 'ipv6' : 'ipv4') : null;
+	if (family && index(['ipv4', 'ipv6'], rule.family) >= 0 && rule.family != family) return false;
+	let ports = type(rule.dest_port) == 'array' ? rule.dest_port : split(rule.dest_port || '', /\s+/);
+	let protocols = type(rule.proto) == 'array' ? rule.proto : split(rule.proto || 'tcp', /\s+/);
+	return length(filter(ports, (value) => port_in_rule(port, value))) > 0 &&
+		(index(protocols, 'tcp') >= 0 || index(protocols, 'all') >= 0);
+};
+
+export function wan_web_endpoints(section, addresses) {
+	let endpoints = [];
+	for (let protocol in ['https', 'http']) {
+		let raw = section['listen_' + protocol];
+		let sockets = type(raw) == 'array' ? raw : split(raw || '', /\s+/);
+		for (let socket in sockets) {
+			let row = match(socket, /^(.*):([0-9]{1,5})$/);
+			if (!row) continue;
+			let host = replace(row[1], /^\[|\]$/g, ''), port = int(row[2]);
+			let wildcard = host == '' || (index(['0.0.0.0', '::'], host) >= 0 &&
+				(!length(addresses) || length(filter(addresses, (address) => (index(address, ':') >= 0) == (host == '::'))) > 0));
+			if (port > 0 && port <= 65535 && (wildcard || index(addresses, host) >= 0))
+				push(endpoints, { protocol, port });
+		}
+	}
+	return endpoints;
+};
+
+export function wan_ssh_port(section) {
+	let binding = section?.DirectInterface || section?.Interface;
+	if (!section || section.enable == '0' || (binding && index(['wan', 'wan6', 'wan_usb'], binding) < 0)) return null;
+	let port = section.Port || '22';
+	return match(port, /^[0-9]{1,5}$/) && int(port) > 0 && int(port) <= 65535 ? sprintf('%d', int(port)) : null;
+};
+
+export function vpn_connected(client) {
+	return client?.up == true && client.latestHandshake > 0 &&
+		client.handshakeAgeSec >= 0 && client.handshakeAgeSec <= 180;
+};
+
+export function vpn_observation(config, runtime, reconnecting) {
+	let enabled = config?.enabled === true;
+	let state = { vpn_status: enabled ? 1 : 0, vpn_protocol: 'wireguard', vpn_state: 'unknown' };
+	if (!enabled) return { ...state, vpn_state: 'disabled', vpn_connected: 0, vpn_iface_up: false };
+	let client = runtime?.client;
+	if (!client) return state;
+	state.vpn_iface_up = client.up === true;
+	if (client.latestHandshake > 0) state.vpn_last_handshake = client.latestHandshake;
+	if (client.probe?.state) state.vpn_probe_state = client.probe.state;
+	if (runtime.available === false || client.error) return { ...state, vpn_state: 'error', vpn_connected: 0 };
+	if (!client.up) return { ...state, vpn_state: reconnecting ? 'reconnecting' : 'disconnected', vpn_connected: 0 };
+	if (vpn_connected(client)) {
+		if (client.probe?.state == 'ok') return { ...state, vpn_state: 'connected', vpn_connected: 1 };
+		if (client.probe?.state == 'fail') return { ...state, vpn_state: 'error' };
+		return state; // A recent handshake alone does not test reachability.
+	}
+	return { ...state, vpn_state: client.latestHandshake > 0 ? 'reconnecting' : 'connecting', vpn_connected: 0 };
+};
+
 export function build_report(fields) {
 	let id = report_device_id(fields?.DeviceID);
-	let imei = report_imei(fields?.IMEI, fields?.allow_factory_id === true ? id : null);
-	if (!imei) die('缺少有效 IMEI');
+	let imei = report_imei(fields?.IMEI);
+	if (!id && !imei) die('缺少有效 DeviceID 或 IMEI');
 	let body = {
 		IMEI: imei,
 		MAC: fields.MAC || '',
@@ -272,6 +338,34 @@ export function build_report(fields) {
 		vpn_key: fields.vpn_key || '',
 		vpn_status: int(fields.vpn_status || 0) ? 1 : 0,
 	};
+	if (type(fields.vpn_connected) == 'bool' || type(fields.vpn_connected) == 'int')
+		body.vpn_connected = int(fields.vpn_connected) ? 1 : 0;
+	if (type(fields.vpn_state) == 'string' && match(fields.vpn_state,
+		/^(disabled|connecting|connected|reconnecting|disconnected|error|unknown)$/))
+		body.vpn_state = fields.vpn_state;
+	if (type(fields.vpn_protocol) == 'string' && match(fields.vpn_protocol, /^(wireguard|openvpn)$/))
+		body.vpn_protocol = fields.vpn_protocol;
+	if (type(fields.vpn_ipaddr) == 'string' && (fields.vpn_ipaddr == '' ||
+		match(fields.vpn_ipaddr, /^[0-9a-fA-F:.]{1,45}$/)))
+		body.vpn_ipaddr = fields.vpn_ipaddr;
+	if (type(fields.vpn_last_handshake) == 'int' && fields.vpn_last_handshake >= 0)
+		body.vpn_last_handshake = fields.vpn_last_handshake;
+	if (type(fields.wan_ipaddr) == 'string') body.wan_ipaddr = fields.wan_ipaddr;
+	for (let field in ['wan_management_enabled', 'wan_ssh_management_enabled'])
+		if (type(fields[field]) == 'bool') body[field] = fields[field];
+	if (type(fields.vpn_probe_state) == 'string' && match(fields.vpn_probe_state, /^(ok|fail|skipped)$/))
+		body.vpn_probe_state = fields.vpn_probe_state;
+	if (type(fields.vpn_iface_up) == 'bool') body.vpn_iface_up = fields.vpn_iface_up;
+	if (type(fields.wan_management_endpoints) == 'array') body.wan_management_endpoints = fields.wan_management_endpoints;
+	if (type(fields.wan_management_protocol) == 'string' && match(fields.wan_management_protocol, /^(http|https)$/))
+		body.wan_management_protocol = fields.wan_management_protocol;
+	if (type(fields.wan_management_port) == 'int' && fields.wan_management_port > 0 && fields.wan_management_port <= 65535)
+		body.wan_management_port = fields.wan_management_port;
+	if (type(fields.wan_management_ports) == 'array') {
+		let ports = filter(map(fields.wan_management_ports, (p) => int(p)),
+			(p) => p > 0 && p <= 65535);
+		if (length(ports)) body.wan_management_ports = ports;
+	}
 	if (id) body.DeviceID = id;
 	for (let name in ['device_model', 'firmware_version', 'agent_version']) {
 		let value = fields[name];
@@ -374,11 +468,6 @@ export function vpn_url_allowed(url, server) {
 	if (!m) return false;
 	let host = replace(replace(lc(m[1]), /^\[/, ''), /\]$/, '');
 	return host == lc(server);
-};
-
-export function vpn_connected(client) {
-	return client?.up == true && client.latestHandshake > 0 &&
-		client.handshakeAgeSec >= 0 && client.handshakeAgeSec <= 180;
 };
 
 export const WG_ENC_PREFIX = 'WGENC1:';

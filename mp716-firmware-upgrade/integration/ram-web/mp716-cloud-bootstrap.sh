@@ -12,10 +12,6 @@ if [ -z "$url" ]; then
 	uci set mp716_cloud.main.report_url='https://vpn.x.cloudlink.hk/api/v1/router/report'
 	changed=1
 fi
-if [ "$(uci -q get mp716_cloud.main.factory_imei_fallback)" != '1' ]; then
-	uci set mp716_cloud.main.factory_imei_fallback='1'
-	changed=1
-fi
 secret_file='/etc/mp716-upgrade/router-report.secret'
 if [ -f "$secret_file" ] && [ -s "$secret_file" ]; then
 	cur="$(uci -q get mp716_cloud.main.secret)"

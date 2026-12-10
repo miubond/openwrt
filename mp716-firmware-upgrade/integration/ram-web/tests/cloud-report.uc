@@ -4,7 +4,7 @@ import {
 	build_report, report_json, traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
 	filter_command, filter_vpn_only_command, report_endpoint, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid, WG_ENC_PREFIX,
-	stage_command_ack, apply_pending_qos, terminal_cutoff_active
+	stage_command_ack, apply_pending_qos, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints, vpn_observation
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
 let passed = [];
@@ -76,11 +76,7 @@ assert(wifi_key_reporting(true, false, 'https://fixture.invalid/api/v1/router/re
 assert(mac_ok('00:1c:a3:36:3c:f8') && !mac_ok('001ca3363cf8') && !mac_ok(''), 'mac_ok');
 assert(report_device_id('001ca3363cf6') == '001CA3363CF6', 'valid_factory_mac');
 assert(!report_device_id('011CA3363CF6') && !report_device_id('000000000000'), 'reject_invalid_factory_mac');
-rejects(() => build_report({ DeviceID: '001CA3363CF6' }), 'IMEI', 'factory_only_report_rejected');
-rejects(() => build_report({ DeviceID: '001CA3363CF6', IMEI: '001CA3363CF6' }), 'IMEI', 'factory_mac_is_not_imei');
-let factory_fallback = build_report({ DeviceID: '001CA3363CF6', IMEI: '001CA3363CF6', allow_factory_id: true });
-assert(factory_fallback.IMEI == '001CA3363CF6' && !('allow_factory_id' in factory_fallback), 'explicit_matching_factory_fallback');
-rejects(() => build_report({ DeviceID: '001CA3363CF6', IMEI: '001CA3363CF8', allow_factory_id: true }), 'IMEI', 'factory_fallback_rejects_different_identifier');
+assert(build_report({ DeviceID: '001CA3363CF6' }).IMEI === '', 'factory_report_accepts_missing_modem');
 let factory_report = build_report({ DeviceID: '001CA3363CF6', IMEI: '490154203237518' });
 assert(factory_report.DeviceID == '001CA3363CF6' && factory_report.IMEI == '490154203237518', 'factory_report_with_imei');
 let report_fields = ['MAC', 'amound_start', 'amound_end', 'ssid', 'key', 'hidden', 'conn_cnt',
@@ -157,10 +153,33 @@ assert(body.IMEI == '490154203237518' && body.amound_end == 2 && body.hidden == 
 assert(!('command_ack' in body) && build_report({ ...body, command_ack: 0 }).command_ack == 0,
 	'ack_only_present_when_negotiated');
 assert(!('tunnel_runtime_address' in body), 'legacy_report_has_no_tunnel_address');
+assert(!('wan_ipaddr' in body) && !('wan_management_enabled' in body) &&
+	!('wan_ssh_management_enabled' in body), 'legacy_report_has_no_wan_observations');
+let wan = json(report_json({ ...body, wan_ipaddr: '10.251.0.117',
+	wan_management_enabled: false, wan_ssh_management_enabled: true }));
+assert(wan.wan_ipaddr == '10.251.0.117' && wan.wan_management_enabled === false &&
+	wan.wan_ssh_management_enabled === true, 'wan_address_and_management_are_independent');
+assert(build_report({ ...body, wan_ipaddr: '' }).wan_ipaddr === '', 'report_clears_missing_wan_address');
+let web_rule = { src: 'wan', proto: 'tcp', dest_port: '80 443', target: 'ACCEPT' };
+assert(wan_tcp_input_allowed(web_rule, '80') && !wan_tcp_input_allowed(web_rule, '22') &&
+	!wan_tcp_input_allowed({ ...web_rule, enabled: '0' }, '80') &&
+	!wan_tcp_input_allowed({ ...web_rule, dest: 'lan' }, '80'), 'wan_input_is_not_port_forwarding');
+assert(wan_ssh_port({ enable: '1', DirectInterface: 'lan', Port: '22' }) == null &&
+	wan_ssh_port({ enable: '0', Port: '22' }) == null &&
+	wan_ssh_port({ Interface: 'wan', Port: '2222' }) == '2222' &&
+	wan_ssh_port({}) == '22', 'lan_only_and_disabled_dropbear_do_not_report_wan_ssh');
 assert(build_report({ ...body, vpn_status: 1, tunnel_runtime_address: '10.66.66.6/32' }).tunnel_runtime_address == '10.66.66.6/32',
 	'connected_report_preserves_runtime_prefix');
 assert(build_report({ ...body, tunnel_runtime_address: '' }).tunnel_runtime_address === '', 'disconnected_report_clears_runtime_prefix');
 assert(!('tunnel_runtime_address' in build_report({ ...body, tunnel_runtime_address: 'unknown' })), 'invalid_runtime_prefix_is_omitted');
+let split = build_report({ ...body, vpn_status: 1, vpn_connected: 0, vpn_state: 'reconnecting',
+	vpn_protocol: 'wireguard', vpn_ipaddr: '', vpn_last_handshake: 0,
+	wan_management_enabled: true, wan_management_protocol: 'https', wan_management_port: 443,
+	wan_management_ports: [443, 80] });
+assert(split.vpn_status == 1 && split.vpn_connected == 0 && split.vpn_state == 'reconnecting' &&
+	split.vpn_protocol == 'wireguard' && split.vpn_ipaddr === '' && split.vpn_last_handshake == 0 &&
+	split.wan_management_protocol == 'https' && split.wan_management_port == 443 &&
+	length(split.wan_management_ports) == 2, 'enable_and_link_are_independent');
 let js = report_json(body);
 assert(index(js, '"IMEI":"490154203237518"') >= 0 || index(js, '"IMEI": "490154203237518"') >= 0, 'report_json');
 let reported = json(report_json({ ...body, device_model: 'MP716', firmware_version: '1.0.22',
@@ -170,7 +189,22 @@ assert(reported.device_model == 'MP716' && reported.firmware_version == '1.0.22'
 let unavailable = build_report({ ...body, firmware_version: 'unknown', agent_version: '', client_max: 2008 });
 assert(!('firmware_version' in unavailable) && !('agent_version' in unavailable) &&
 	!('client_max' in unavailable), 'omits_invalid_or_unavailable_metadata');
-rejects(() => build_report({}), 'IMEI', 'build_requires_imei');
+let factory_only = build_report({ DeviceID: '001CA3363CF6', IMEI: '001CA3363CF6' });
+assert(factory_only.DeviceID == '001CA3363CF6' && factory_only.IMEI === '', 'no_modem_uses_the_factory_identity_without_a_fake_imei');
+rejects(() => build_report({}), 'DeviceID', 'build_requires_device_identity');
+let enabled_vpn = { enabled: true };
+let live_vpn = { up: true, latestHandshake: 100, handshakeAgeSec: 30 };
+let probe_failure = vpn_observation(enabled_vpn, { client: { ...live_vpn, probe: { state: 'fail' } } });
+assert(probe_failure.vpn_status === 1 && probe_failure.vpn_state == 'error' &&
+	!('vpn_connected' in probe_failure) && probe_failure.vpn_iface_up && probe_failure.vpn_last_handshake == 100,
+	'failed_probe_does_not_lose_admin_enable_or_claim_connectivity');
+assert(vpn_observation(enabled_vpn, { client: { ...live_vpn, probe: { state: 'ok' } } }).vpn_connected === 1,
+	'handshake_with_positive_probe_confirms_connection');
+assert(!('vpn_connected' in vpn_observation(enabled_vpn, { client: live_vpn })), 'handshake_alone_does_not_confirm_connection');
+let listeners = wan_web_endpoints({ listen_http: ['192.168.199.1:80', '0.0.0.0:8080', '[::]:8080'], listen_https: ['[::]:8443'] }, ['2001:db8::10']);
+assert(length(listeners) == 2 && listeners[0].port == 8443 && listeners[1].port == 8080 &&
+	!wan_tcp_input_allowed({ ...web_rule, family: 'ipv4' }, '443', '2001:db8::10'),
+	'wan_management_uses_configured_nonstandard_listener_ports');
 
 let resp = parse_response('{"status":0,"nexttime":60}\n');
 assert(resp.status == 0 && resp.nexttime == 60 && resp.command == null, 'parse_ok');
