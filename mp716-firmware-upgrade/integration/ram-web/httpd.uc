@@ -427,10 +427,26 @@ function main() {
 	if (index(path,'/cgi-bin/mp716/')!=0) return fail(404,'NOT_IMPLEMENTED','未知接口');
 	if (method == 'GET' && path == '/cgi-bin/mp716/auth/prelogin') {
 		let c = cursor();
+		let ubus = connect();
 		let firstBoot = c.get('system', '@system[0]', 'mp716_wizard_complete') == '0' ? 1 : 0;
-		let setupRequired = root_password_unset(readfile('/etc/shadow')) && !!setup_visible(connect());
+		let setupRequired = root_password_unset(readfile('/etc/shadow')) && !!(ubus && setup_visible(ubus));
+		let stockPending = stat('/etc/mp716-migration/stock-014') || stat('/etc/mp716-migration/migration.json');
+		let stockMigrationFailed = stat('/etc/uci-defaults/98-mp716-014-migration') && !stockPending;
+		let loginAccount = web_login_account(c);
+		let loginCredentialHint = setupRequired
+			? '请通过有线 LAN 地址完成首次管理员密码设置'
+			: stockPending
+				? '原厂配置正在迁移，请等待设备自动重启完成后再登录'
+				: stockMigrationFailed
+					? '原厂配置迁移未完成，请查看系统日志或恢复出厂后重试'
+					: loginAccount == 'admin'
+						? '网页请使用原厂网页管理员密码（通常为初始化时设置的 admin，与 SSH root 密码不同）'
+						: '请使用 SSH root 密码登录（与原厂网页 admin 密码可能不同）';
 		return ok({
 			firstBoot: firstBoot, needAuthorized: 1, setupRequired: setupRequired,
+			stockMigrationPending: stockPending ? 1 : 0,
+			stockMigrationFailed: stockMigrationFailed ? 1 : 0,
+			loginCredentialHint: loginCredentialHint,
 			bootId: trim(readfile('/proc/sys/kernel/random/boot_id') || ''),
 			firmwareVersion: firmware_version(), firmwareBoot: firmware_boot_result(),
 			...(query_value('upgrade') == '1' ? { firmwareServices: firmware_service_status(c) } : {}),

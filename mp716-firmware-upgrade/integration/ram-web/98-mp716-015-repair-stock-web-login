@@ -1,0 +1,56 @@
+#!/bin/sh
+# Repair Web login after a 1.0.37 stock migration that only migrated SSH root.
+. /lib/functions/system.sh
+[ "$(board_name)" = yunxm,mp716 ] || exit 0
+. /usr/share/mp716/mp716-stock-web-rpcd.sh
+
+[ "$(uci -q get rpcd.mp716_web)" = login ] && exit 0
+[ -d /etc/mp716-migration/stock-014 ] && exit 0
+[ -f /etc/mp716-migration/migration.json ] && exit 0
+
+web_hash=''
+persist=/etc/mp716-upgrade/migrated-stock-web.hash
+if [ -s "$persist" ]; then
+	IFS= read -r web_hash < "$persist" || exit 1
+	mp716_valid_web_hash "$web_hash" || web_hash=''
+fi
+
+if [ -z "$web_hash" ] && [ -f /etc/shadow ]; then
+	web_hash="$(awk -F: '$1 == "admin" { count++; hash = $2 } END { if (count == 1) print hash }' /etc/shadow)" || exit 1
+	mp716_valid_web_hash "$web_hash" || web_hash=''
+fi
+
+if [ -z "$web_hash" ]; then
+	http_user="$(uci -q get system.login.http_user)" || true
+	http_pass="$(uci -q get system.login.http_pass)" || true
+	if [ "$http_user" = "admin" ] && [ -n "$http_pass" ] && printf '%s' "$http_pass" | grep -Eqx '[0-9a-fA-F]{32}'; then
+		stock_plain=''
+		for candidate in admin password 12345678 123456; do
+			digest="$(printf '%s' "$candidate" | md5sum | awk '{print $1}')" || exit 1
+			if [ "$(printf '%s' "$digest" | tr 'A-F' 'a-f')" = "$(printf '%s' "$http_pass" | tr 'A-F' 'a-f')" ]; then
+				stock_plain=$candidate
+				break
+			fi
+		done
+		if [ -n "$stock_plain" ]; then
+			web_hash="$(printf '%s\n' "$stock_plain" | busybox cryptpw -m sha512 -P 0 2>/dev/null)" || web_hash=''
+			mp716_valid_web_hash "$web_hash" || web_hash=''
+		fi
+	fi
+fi
+
+web_hash_file=/etc/mp716-upgrade/factory-web.sha512
+if [ -z "$web_hash" ] && [ -s "$web_hash_file" ]; then
+	IFS= read -r web_hash < "$web_hash_file" || exit 1
+	mp716_valid_web_hash "$web_hash" || web_hash=''
+fi
+
+[ -z "$web_hash" ] && exit 0
+mp716_install_web_login_hash "$web_hash"
+rc=$?
+case $rc in
+	0) mp716_persist_stock_web_hash "$web_hash" || exit 1 ;;
+	2) ;;
+	*) exit 1 ;;
+esac
+exit 0

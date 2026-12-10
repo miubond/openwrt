@@ -664,6 +664,10 @@ export interface PreLoginConfig {
   firstBoot: number
   /** 0 时首次启动可直接进向导而不先登录 */
   needAuthorized: number
+  setupRequired?: boolean
+  stockMigrationPending?: number
+  stockMigrationFailed?: number
+  loginCredentialHint?: string
   companyName?: string
   sysMode?: number
 }
