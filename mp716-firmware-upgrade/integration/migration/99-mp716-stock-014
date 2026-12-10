@@ -21,6 +21,42 @@ if ! /usr/bin/ucode -S /usr/share/mp716/stock-014-migration.uc "$temporary" "$st
 	echo 'MP716: could not apply stock configuration migration' >&2
 	exit 1
 fi
+. /usr/share/mp716/mp716-stock-web-rpcd.sh
+# Stock web admin and SSH root must match the user-known stock web password.
+web_hash=''
+stock_user_cred=0
+if [ -n "$stock_state" ]; then
+	web_hash="$(awk -F: '$1 == "admin" { count++; hash = $2 } END { if (count == 1) print hash }' "$stock/shadow")" || exit 1
+	if mp716_valid_web_hash "$web_hash"; then
+		stock_user_cred=1
+	else
+		web_hash=''
+	fi
+fi
+web_hash_file=/etc/mp716-upgrade/factory-web.sha512
+factory_web_hash=''
+if [ -z "$web_hash" ] && [ -s "$web_hash_file" ]; then
+	IFS= read -r factory_web_hash < "$web_hash_file" || exit 1
+	mp716_valid_web_hash "$factory_web_hash" || exit 1
+	web_hash=$factory_web_hash
+fi
+if [ -n "$web_hash" ]; then
+	mp716_install_web_login_hash "$web_hash"
+	rc=$?
+	case $rc in
+		0|2) ;;
+		*) exit 1 ;;
+	esac
+	if [ "$stock_user_cred" -eq 1 ]; then
+		mp716_sync_root_login_hash "$web_hash" || exit 1
+	elif [ -n "$factory_web_hash" ]; then
+		root_hash_file=/etc/mp716-upgrade/factory-root.sha512
+		if [ -s "$root_hash_file" ]; then
+			IFS= read -r root_hash < "$root_hash_file" || exit 1
+			mp716_valid_web_hash "$root_hash" && mp716_sync_root_login_hash "$root_hash" || exit 1
+		fi
+	fi
+fi
 if [ -n "$stock_state" ]; then
 	rm -f "$stock"/uci/* "$stock/shadow" || exit 1
 	rmdir "$stock/uci" "$stock" || exit 1

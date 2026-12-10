@@ -13,7 +13,7 @@ native_entries=(usr/sbin/uhttpd sbin/rpcd usr/bin/ucode usr/bin/jsonfilter
 	etc/config/mp716_cloud etc/uci-defaults/99-mp716-cloud-report
 	etc/config/dropbear etc/init.d/dropbear etc/rc.d/S19dropbear usr/sbin/dropbear
 	etc/uci-defaults/95-mp716-ssh-lan
-	etc/uci-defaults/98-mp716-014-migration usr/share/mp716/stock-014-migration.uc usr/share/mp716/stock-014-web.uc
+	etc/uci-defaults/98-mp716-014-migration usr/share/mp716/stock-014-migration.uc usr/share/mp716/stock-014-web.uc usr/share/mp716/mp716-stock-web-rpcd.sh
 	etc/uci-defaults/94-mp716-port-map-defaults etc/uci-defaults/97-mp716-wireless-defaults
 	etc/uci-defaults/98-mp716-admin etc/mp716-build.version etc/mp716-build.date
 	usr/share/mp716/port-map-chassis-default.json usr/share/mp716/mp716-port-map-defaults.sh

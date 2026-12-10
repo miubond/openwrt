@@ -16,7 +16,12 @@ for section in $sections; do
 	[ "$section" = "$primary" ] || uci set "dropbear.$section.enable=0" || exit 1
 done
 uci set "dropbear.$primary.enable=1" || exit 1
-uci set "dropbear.$primary.DirectInterface=lan" || exit 1
+# WAN SSH opened by a cloud command listens on every address; the firewall rule gates WAN.
+if [ "$(uci -q get "dropbear.$primary.mp716_wan_ssh")" = 1 ]; then
+	uci -q delete "dropbear.$primary.DirectInterface"
+else
+	uci set "dropbear.$primary.DirectInterface=lan" || exit 1
+fi
 uci set "dropbear.$primary.Port=22" || exit 1
 if uci -q get "dropbear.$primary.Interface" >/dev/null; then
 	uci delete "dropbear.$primary.Interface" || exit 1

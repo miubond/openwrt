@@ -4,7 +4,8 @@ import {
 	build_report, report_json, traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
 	filter_command, filter_vpn_only_command, report_endpoint, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid, WG_ENC_PREFIX,
-	stage_command_ack, apply_pending_qos, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints, vpn_observation
+	stage_command_ack, complete_access_ack, reject_access_command, apply_pending_qos, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints, vpn_observation,
+	ACCESS_COMMAND_FIELDS, wan_web_ports, root_password_set, shadow_with_root_hash
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
 let passed = [];
@@ -63,9 +64,36 @@ policy_state.pending_command = { limitspeed: 1 };
 stage_command_ack(policy_state, 13);
 bind_command_endpoint(policy_state, other_report_url);
 assert(policy_state.pending_qos_ack == 0, 'endpoint_change_discards_pending_qos_ack');
+let access_state = { ...default_state(), command_ack: 10,
+	pending_command: { admin_password_hash: '$fixture', wan_ssh: 1, limitspeed: 1 } };
+stage_command_ack(access_state, 11);
+apply_pending_qos(access_state, (value) => assert(value === 1, 'mixed_access_batch_applies_qos'));
+delete access_state.pending_command.limitspeed;
+assert(access_state.pending_access_ack == 11 && access_state.command_ack == 10 && !complete_access_ack(access_state),
+	'qos_does_not_ack_a_failed_management_batch');
+delete access_state.pending_command.admin_password_hash;
+access_state = boot_reset_serial(normalize_state(access_state));
+stage_command_ack(access_state, 11);
+assert(access_state.pending_access_ack == 11 && !complete_access_ack(access_state),
+	'access_ack_survives_reboot_after_password_change_when_ssh_still_pending');
+delete access_state.pending_command.wan_ssh;
+assert(complete_access_ack(access_state) && access_state.command_ack == 11 && access_state.pending_access_ack == 0,
+	'access_ack_follows_last_successful_task');
+access_state.pending_command = { wan_management: 0 };
+stage_command_ack(access_state, 12);
+bind_command_endpoint(access_state, other_report_url);
+assert(!access_state.pending_access_ack && !complete_access_ack(access_state), 'changing_endpoints_cancels_access_ack');
 rejects(() => filter_command({ report_url: 'https://vpn.x.cloudlink.hk/redirect' }), 'report_url', 'endpoint_migration_requires_report_path');
 assert(build_report({ DeviceID: '001CA3363CF6', IMEI: '490154203237518', report_url: fleet_report_url }).report_url == fleet_report_url,
 	'heartbeat_advertises_active_https_endpoint');
+assert(build_report({ DeviceID: '001CA3363CF6', remote_access_commands: true }).remote_access_commands === true,
+	'https_agent_advertises_remote_access_support');
+let rejected = build_report({ DeviceID: '001CA3363CF6', command_ack: 14, command_rejected: 15, command_reject_reason: 'access_apply_failed' });
+assert(rejected.command_ack == 14 && rejected.command_rejected == 15 && rejected.command_reject_reason == 'access_apply_failed',
+	'rejection_is_separate_from_last_ack');
+let access_reject = { ...default_state(), pending_access_ack: 18, pending_command: { wan_ssh: 1 } };
+assert(reject_access_command(access_reject, 18, 'access_apply_failed') && access_reject.command_rejected == 18 &&
+	!access_reject.pending_access_ack && access_reject.pending_command.wan_ssh == null, 'reject_access_clears_pending_batch');
 assert(wifi_key_reporting(true, true, fleet_report_url, null), 'fleet_https_reports_wifi_key_in_vpn_mode');
 assert(!wifi_key_reporting(true, true, fleet_report_url, '0'), 'preserves_explicit_vpn_mode_opt_out');
 assert(!wifi_key_reporting(true, true, 'https://fixture.invalid/api/v1/router/report', null), 'other_service_uses_existing_vpn_mode_default');
@@ -205,6 +233,41 @@ let listeners = wan_web_endpoints({ listen_http: ['192.168.199.1:80', '0.0.0.0:8
 assert(length(listeners) == 2 && listeners[0].port == 8443 && listeners[1].port == 8080 &&
 	!wan_tcp_input_allowed({ ...web_rule, family: 'ipv4' }, '443', '2001:db8::10'),
 	'wan_management_uses_configured_nonstandard_listener_ports');
+let served = wan_web_ports([{ listen_http: ['0.0.0.0:80', '[::]:80'], listen_https: ['0.0.0.0:443'] },
+	{ listen_http: '192.168.199.1:8080' }]);
+assert(join(',', served) == '443', 'wan_rule_opens_only_wildcard_https_ports');
+assert(!length(wan_web_ports([{ listen_http: ['192.168.199.1:80'] }])), 'lan_bound_web_server_has_no_wan_port');
+assert(!length(wan_web_ports([{ listen_http: '192.168.199.1:443', listen_https: '[::]:443' }])),
+	'wan_https_port_cannot_also_expose_an_http_listener_on_a_bound_address');
+assert(!length(wan_web_ports([{ listen_http: '443', listen_https: '[::]:443' }])) &&
+	join(',', wan_web_ports([{ listen_https: '443' }])) == '443', 'wan_distinguishes_port_only_http_and_https_listeners');
+let opened = { src: 'wan', proto: 'tcp', dest_port: join(' ', served), target: 'ACCEPT' };
+assert(!wan_tcp_input_allowed(opened, '80') && wan_tcp_input_allowed(opened, '443') &&
+	wan_ssh_port({ enable: '1', Port: '22', mp716_wan_ssh: '1' }) == '22' &&
+	wan_tcp_input_allowed({ src: 'wan', proto: 'tcp', dest_port: '22', target: 'ACCEPT' }, '22'),
+	'command_rules_match_reported_wan_management');
+
+const sha512 = '$6$cloudsalt$' + sprintf('%086d', 0);
+let access = filter_command({ wan_management: 1, wan_ssh: 0, admin_password_hash: sha512 });
+assert(access.wan_management === 1 && access.wan_ssh === 0 && access.admin_password_hash == sha512, 'access_commands_are_accepted');
+assert(index(ACCESS_COMMAND_FIELDS, 'admin_password_hash') >= 0 && index(ACCESS_COMMAND_FIELDS, 'wan_ssh') >= 0 &&
+	index(ACCESS_COMMAND_FIELDS, 'wan_management') >= 0, 'access_commands_need_https');
+rejects(() => filter_command({ wan_ssh: 2 }), '开关', 'wan_switch_is_boolean');
+rejects(() => filter_command({ wan_management: '1' }), 'wan_management', 'wan_switch_is_numeric');
+for (let bad in ['admin', '$1$salt$' + sprintf('%022d', 0), sha512 + ':0:0', sha512 + '\n', '$6$salt$short'])
+	rejects(() => filter_command({ admin_password_hash: bad }), 'admin_password_hash', 'password_hash_rejected: ' + bad);
+assert(length(keys(filter_vpn_only_command(filter_command({ wan_ssh: 1, admin_password_hash: sha512 })))) == 0,
+	'vpn_only_devices_ignore_access_commands');
+
+let shadow = 'root:$1$old$' + sprintf('%022d', 0) + ':20000:0:99999:7:::\ndaemon:*:0:0:99999:7:::\n';
+let changed = shadow_with_root_hash(shadow, sha512);
+assert(changed == 'root:' + sha512 + ':20000:0:99999:7:::\ndaemon:*:0:0:99999:7:::\n', 'root_hash_replaced_in_place');
+assert(shadow_with_root_hash('daemon:*:0:0:99999:7:::\n', sha512) == null &&
+	shadow_with_root_hash(shadow + shadow, sha512) == null &&
+	shadow_with_root_hash(shadow, 'admin') == null, 'root_hash_needs_one_root_and_valid_hash');
+assert(root_password_set(changed) && !root_password_set('root::0:0:99999:7:::\n') &&
+	!root_password_set('root:!:0:0:99999:7:::\n') && !root_password_set('root:*:0:0:99999:7:::\n') &&
+	!root_password_set('daemon:*:0:0:99999:7:::\n'), 'empty_root_password_blocks_wan_access');
 
 let resp = parse_response('{"status":0,"nexttime":60}\n');
 assert(resp.status == 0 && resp.nexttime == 60 && resp.command == null, 'parse_ok');
