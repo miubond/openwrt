@@ -3,7 +3,7 @@
  * Report via HTTPS, HTTP telemetry, or TCP on a trusted local network.
  * IMEI: read the modem, or use the hardware IMEI configured by the operator.
  */
-import { readfile, writefile, mkdir, chmod, stat, rename, unlink } from 'fs';
+import { readfile, writefile, mkdir, chmod, stat, rename, unlink, glob } from 'fs';
 import { cursor } from 'uci';
 import { connect } from 'ubus';
 import { command, acquire, release, expire, blocking_pending } from '/usr/share/mp716/admin-state.uc';
@@ -20,7 +20,8 @@ import {
 	mac_ok, default_state, normalize_state, bind_device_identity, bind_command_endpoint, parse_response, report_json,
 	traffic_after_delta, limitspeed_scope, vpn_fields_present, vpn_observation,
 	filter_command, filter_vpn_only_command, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
-	stage_command_ack, apply_pending_qos, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints,
+	stage_command_batch, complete_command_batch, can_apply_vpn_command, sqm_rate, cake_rate_matches, terminal_cutoff_active,
+	wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints,
 	WG_ENC_PREFIX, WG_ENC_OVERHEAD, wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
@@ -109,6 +110,8 @@ function cloud_cfg(c) {
 		secret: authenticated ? trim(c.get('mp716_cloud', 'main', 'secret') || '') : '',
 		acknowledge: authenticated || (endpoint?.transport == 'tcp' && c.get('mp716_cloud', 'main', 'tcp_command_ack') == '1'),
 		vpn_only: authenticated && c.get('mp716_cloud', 'main', 'vpn_only') == '1',
+		allow_wifi_commands: authenticated && c.get('mp716_cloud', 'main', 'allow_wifi_commands') == '1',
+		allow_qos_commands: authenticated && c.get('mp716_cloud', 'main', 'allow_qos_commands') == '1',
 		report_wifi_key: c.get('mp716_cloud', 'main', 'report_wifi_key'),
 		wg_split_host: trim(c.get('mp716_cloud', 'main', 'wg_split_host') || ''),
 		imei_at_port: trim(c.get('mp716_cloud', 'main', 'imei_at_port') || ''),
@@ -153,30 +156,6 @@ function lan_mac(c, bus) {
 function lan_ip(c) {
 	let ip = trim(c.get('network', 'lan', 'ipaddr') || '');
 	return split(ip, '/')[0] || '192.168.199.1';
-}
-
-function wifi_fields(c, include_key) {
-	let ssid = '', key = '', hidden = 0, conn = 0, ap = null;
-	let client_max = null;
-	c.foreach('wireless', 'wifi-iface', (row) => {
-		if (ap || (row.disabled ?? '0') == '1') return;
-		if ((row.mode || 'ap') != 'ap') return;
-		ap = row;
-	});
-	if (ap) {
-		ssid = ap.ssid || '';
-		key = include_key ? (ap.key || '') : '';
-		hidden = (ap.hidden || '0') == '1' ? 1 : 0;
-		let configured_max = ap.max_num_sta ?? '0';
-		if (match(configured_max, /^[0-9]{1,4}$/)) client_max = int(configured_max);
-	}
-	let st = command("iw dev 2>/dev/null | awk '/Interface/{iface=$2} /type AP/{print iface}' | head -1");
-	let ifname = trim(st.output || '');
-	if (length(ifname)) {
-		let assoc = command('iw dev ' + quote(ifname) + ' station dump 2>/dev/null | grep -c "^Station " || true');
-		conn = int(trim(assoc.output || '0'));
-	}
-	return { ssid, key: b64_encode(key), hidden, conn_cnt: conn, client_max };
 }
 
 function selected_wan_device(bus) {
@@ -230,7 +209,7 @@ function wan_report_address(bus, wan6) {
 		for (let row in iface['ipv6-address'] || []) {
 			let address = row.address;
 			if (type(address) == 'string' && index(address, ':') >= 0 && ipv6_addr(address) &&
-				!match(address, /^(fe[89ab]|ff|::(?:1)?$)/i)) return address;
+				!match(address, /^(fe[89ab]|ff|::1?$)/i)) return address;
 		}
 	}
 	return '';
@@ -317,40 +296,99 @@ function download_wg_config(url, secret) {
 }
 
 function cloud_ap(c) {
-	let ap = 'default_radio0';
-	if (!c.get('wireless', ap)) {
-		c.foreach('wireless', 'wifi-iface', (row) => {
-			if ((row.mode || 'ap') == 'ap' && (row.disabled ?? '0') != '1')
-				ap = row['.name'];
-		});
-	}
+	let ap = null;
+	c.foreach('wireless', 'wifi-iface', (row) => {
+		if ((row.mode || 'ap') == 'ap' && (row.disabled ?? '0') != '1' &&
+		    (!ap || row['.name'] == 'default_radio0'))
+			ap = row['.name'];
+	});
 	return ap;
+}
+
+function wifi_runtime(bus, section) {
+	if (!bus || !section) return null;
+	try {
+		let radios = bus.call('network.wireless', 'status', {}) || {};
+		for (let _, radio in radios) for (let iface in radio.interfaces || []) {
+			let ifname = iface.ifname;
+			if (radio.up !== true || iface.section != section || !match(ifname || '', /^[A-Za-z0-9_.-]{1,24}$/))
+				continue;
+			let status = bus.call('hostapd.' + ifname, 'get_status', {});
+			if (status?.status != 'ENABLED') return null;
+			for (let path in glob('/var/run/hostapd-*.conf') || []) {
+				let current = '', cfg = null;
+				for (let line in split(readfile(path, 65536) || '', '\n')) {
+					let assignment = match(line, /^([^=]+)=(.*)$/);
+					if (!assignment) continue;
+					let key = assignment[1], value = assignment[2];
+					if (key == 'interface' || key == 'bss') {
+						current = value;
+						if (current == ifname)
+							cfg = { ifname, ssid: status.ssid || '', client_max: null, hidden: 0 };
+					} else if (current == ifname && cfg) {
+						if (key == 'max_num_sta' && match(value, /^[0-9]{1,4}$/)) cfg.client_max = int(value);
+						if (key == 'ignore_broadcast_ssid') cfg.hidden = int(value) ? 1 : 0;
+					}
+				}
+				if (cfg) return cfg;
+			}
+		}
+	} catch (e) {}
+	return null;
+}
+
+function wifi_fields(c, bus, include_key) {
+	let ssid = '', key = '', hidden = 0, conn = 0;
+	let client_max = null;
+	let section = cloud_ap(c), ap = section ? c.get_all('wireless', section) : null;
+	if (ap) {
+		ssid = ap.ssid || '';
+		key = include_key ? (ap.key || '') : '';
+		hidden = (ap.hidden || '0') == '1' ? 1 : 0;
+	}
+	let runtime = wifi_runtime(bus, section);
+	if (runtime) {
+		ssid = runtime.ssid || ssid;
+		hidden = runtime.hidden;
+		client_max = runtime.client_max;
+		let assoc = command('iw dev ' + quote(runtime.ifname) + ' station dump 2>/dev/null | grep -c "^Station " || true');
+		conn = int(trim(assoc.output || '0'));
+	}
+	return { ssid, key: b64_encode(key), hidden, conn_cnt: conn, client_max };
+}
+
+function wifi_command_matches(cmd, bus) {
+	let c = cursor(), ap = cloud_ap(c);
+	let runtime = wifi_runtime(bus, ap);
+	if (!runtime) return false;
+	return (cmd.ssid == null || runtime.ssid == cmd.ssid) &&
+		(cmd.key == null || c.get('wireless', ap, 'key') == b64_decode(cmd.key)) &&
+		(cmd.hidden == null || runtime.hidden == cmd.hidden) &&
+		(cmd.client_max == null || runtime.client_max == (cmd.client_max || 32));
 }
 
 function wifi_apply(cmd) {
 	let c = cursor();
 	let ap = cloud_ap(c);
-	if (!c.get('wireless', ap) && !c.set('wireless', ap, 'wifi-iface'))
-		die('无法准备无线接口');
+	if (!ap) die('没有已启用的无线接口');
 	if (cmd.ssid != null) {
 		if (type(cmd.ssid) != 'string' || length(cmd.ssid) < 1 || length(cmd.ssid) > 32)
 			die('ssid 无效');
-		c.set('wireless', ap, 'ssid', cmd.ssid);
+		if (!c.set('wireless', ap, 'ssid', cmd.ssid)) die('无法保存 SSID');
 	}
 	if (cmd.key != null) {
 		let plain = b64_decode(cmd.key);
 		if (length(plain) < 8 || length(plain) > 63)
 			die('WiFi 密码长度无效');
-		c.set('wireless', ap, 'key', plain);
+		if (!c.set('wireless', ap, 'key', plain)) die('无法保存 WiFi 密码');
 		let encryption = c.get('wireless', ap, 'encryption') || '';
-		c.set('wireless', ap, 'encryption', match(encryption, /^(psk|sae)/) ? encryption : 'psk2+ccmp');
+		if (!c.set('wireless', ap, 'encryption', match(encryption, /^(psk|sae)/) ? encryption : 'psk2+ccmp'))
+			die('无法保存无线加密方式');
 	}
-	if (cmd.hidden != null)
-		c.set('wireless', ap, 'hidden', int(cmd.hidden) ? '1' : '0');
-	if (cmd.client_max != null) {
-		if (cmd.client_max == 0) c.delete('wireless', ap, 'max_num_sta');
-		else c.set('wireless', ap, 'max_num_sta', sprintf('%d', cmd.client_max));
-	}
+	if (cmd.hidden != null && !c.set('wireless', ap, 'hidden', int(cmd.hidden) ? '1' : '0'))
+		die('无法保存 SSID 广播设置');
+	if (cmd.client_max != null && !c.set('wireless', ap, 'max_num_sta', sprintf('%d', cmd.client_max || 32)))
+		die('无法保存接入人数');
 	if (!c.commit('wireless'))
 		die('无法提交无线配置');
 	if (command('wifi reload >/dev/null 2>&1').code != 0) die('无线重载失败');
@@ -382,6 +420,27 @@ function cutoff_table_exists() {
 function remove_cutoff() {
 	if (cutoff_table_exists() && (command('nft delete table inet mp716_cloud_limit').code != 0 || cutoff_table_exists()))
 		die('无法解除断网策略');
+}
+
+function sqm_runtime_matches(device, value) {
+	if (!device) return false;
+	let rate = sqm_rate(value);
+	let upload = command('tc qdisc show dev ' + quote(device) + ' 2>/dev/null');
+	if (upload.code != 0 || !cake_rate_matches(upload.output, rate)) return false;
+	let ingress = command('tc -d filter show dev ' + quote(device) + ' parent ffff: 2>/dev/null');
+	let redirect = match(ingress.output || '', /[Rr]edirect to device ([A-Za-z0-9_.:-]{1,15})/);
+	if (ingress.code != 0 || !redirect) return false;
+	let download = command('tc qdisc show dev ' + quote(redirect[1]) + ' 2>/dev/null');
+	return download.code == 0 && cake_rate_matches(download.output, rate);
+}
+
+function limitspeed_matches(value, device) {
+	if (value == 1) return terminal_cutoff_active(command);
+	if (value > 1) return !cutoff_table_exists() && sqm_runtime_matches(device, value);
+	if (cutoff_table_exists()) return false;
+	if (!device) return true;
+	let runtime = command('tc qdisc show dev ' + quote(device) + ' 2>/dev/null');
+	return runtime.code == 0 && !match(runtime.output, /(^|\n)qdisc cake .* root /);
 }
 
 function apply_limitspeed(value, device) {
@@ -424,13 +483,14 @@ function apply_limitspeed(value, device) {
 	c.set('sqm', 'mp716_wan', 'interface', device);
 	c.set('sqm', 'mp716_wan', 'enabled', '1');
 	// Wire protocol KB/s -> SQM kbit/s (1 KB = 1024 bytes).
-	c.set('sqm', 'mp716_wan', 'download', sprintf('%d', int(value * 8192 / 1000)));
-	c.set('sqm', 'mp716_wan', 'upload', sprintf('%d', int(value * 8192 / 1000)));
+	c.set('sqm', 'mp716_wan', 'download', sprintf('%d', sqm_rate(value)));
+	c.set('sqm', 'mp716_wan', 'upload', sprintf('%d', sqm_rate(value)));
 	c.set('sqm', 'mp716_wan', 'qdisc', 'cake');
 	c.set('sqm', 'mp716_wan', 'script', 'piece_of_cake.qos');
 	if (!c.commit('sqm'))
 		die('无法提交限速');
 	if (command('/etc/init.d/sqm restart >/dev/null 2>&1').code != 0) die('限速应用失败');
+	if (!sqm_runtime_matches(device, value)) die('未检测到对应速率的 CAKE 上下行队列');
 	remove_cutoff();
 }
 
@@ -554,54 +614,21 @@ function apply_vpn(cmd, state, bus) {
 	save_state(state);
 }
 
-function apply_command(cmd, state, cfg, bus, command_id) {
-	cmd = filter_command(cmd, (k) => logmsg('ignored unknown command field: ' + k));
+function validate_command(cmd, cfg, command_id) {
+	cmd = filter_command(cmd, () => die('不支持的指令字段'));
 	if (cmd.key != null) {
 		let plain = b64_decode(cmd.key);
 		if (length(plain) < 8 || length(plain) > 63 || index(plain, '\x00') >= 0 || match(plain, /[\r\n]/)) die('WiFi 密码无效');
 	}
-	bind_command_endpoint(state, cfg.report_url);
-	cmd = { ...state.pending_command, ...cmd };
-	if (cfg.vpn_only) cmd = filter_vpn_only_command(cmd);
-	if (cmd.server != null || cmd.port != null) {
-		logmsg('report endpoint changes require local configuration');
-		delete cmd.server;
-		delete cmd.port;
+	if (cmd.ssid != null && match(cmd.ssid, /[[:cntrl:]]/)) die('SSID 无效');
+	if (cmd.server != null || cmd.port != null) die('报告服务器和端口须使用已鉴权的地址迁移');
+	if (cmd.report_url != null && (!cfg.authenticated || !command_id))
+		die('报告地址迁移需要 HTTPS 和有效指令编号');
+	if (cfg.vpn_only) {
+		let allowed = filter_vpn_only_command(cmd, cfg.allow_wifi_commands, cfg.allow_qos_commands);
+		if (length(keys(allowed)) != length(keys(cmd))) die('当前设备策略不支持指令');
 	}
-	state.pending_command = cmd;
-	stage_command_ack(state, command_id);
-	save_state(state);
-	let queue = [];
-	if (cmd.ssid != null || cmd.key != null || cmd.hidden != null || cmd.client_max != null)
-		push(queue, { name: 'wifi', run: () => {
-			wifi_apply(cmd);
-			if (cmd.client_max != null) { state.client_max = cmd.client_max; enforce_client_max(state.client_max); }
-		} });
-	if (cmd.amound_end != null) push(queue, { name: 'traffic', run: () => {
-		state.amound_end = cmd.amound_end; state.amound_start = cmd.amound_end;
-		state.traffic_remainder = 0;
-	} });
-	if (cmd.limitspeed != null)
-		push(queue, { name: 'qos', run: () => apply_pending_qos(state, apply_limitspeed) });
-	if (vpn_fields_present(cmd)) push(queue, { name: 'vpn', run: () => apply_vpn(cmd, state, bus) });
-	// One task per subsystem, serialized with the Web configuration lock.
-	for (let task in queue) {
-		try {
-			task.run();
-			let fields = task.name == 'wifi' ? ['ssid','key','hidden','client_max'] :
-				task.name == 'traffic' ? ['amound_end'] :
-				task.name == 'qos' ? ['limitspeed'] : ['vpn_file','vpn_status','vpn_account','vpn_key'];
-			for (let k in fields) delete state.pending_command[k];
-			save_state(state);
-		}
-		catch (e) { logmsg('task failed: ' + task.name); }
-	}
-	return state;
-};
-
-function actual_vpn_status(bus) {
-	try { return vpn_connected(wg_status(bus, wg_models(cursor()))?.client) ? 1 : 0; }
-	catch (e) { return 0; }
+	return cmd;
 }
 
 function actual_vpn_address(bus) {
@@ -616,10 +643,184 @@ function actual_vpn_address(bus) {
 	} catch (e) { return null; }
 }
 
+function vpn_command_matches(desired, bus) {
+	if (!bus) return false;
+	let models = wg_models(cursor());
+	let client = wg_status(bus, models)?.client;
+	if (desired == 0) return client?.enabled === false && client?.up === false &&
+		(!stat('/sys/class/net/' + WG_CLIENT_IF) ||
+		 command('ip -o link show dev ' + WG_CLIENT_IF + " | grep -Eq '<([^>]*,)?UP(,|>)'").code == 1);
+	return client?.enabled === true && vpn_connected(client) && !!actual_vpn_address(bus) &&
+		(client.probe?.state == 'ok' || (client.probe?.state == 'skipped' && client.probe?.reason == 'no-target'));
+}
+
+function apply_batch_limitspeed(state, device) {
+	let value = state.pending_command.limitspeed;
+	try {
+		if (state.limitspeed != value || !limitspeed_matches(value, device))
+			apply_limitspeed(value, device);
+		if (!limitspeed_matches(value, device)) die('限速策略尚未生效');
+		state.limitspeed = value;
+		save_state(state);
+		return true;
+	} catch (e) {
+		logmsg('task failed: qos');
+		return false;
+	}
+}
+
+function has_pending_wifi_or_vpn(cmd) {
+	return cmd.ssid != null || cmd.key != null || cmd.hidden != null || cmd.client_max != null || vpn_fields_present(cmd);
+}
+
+function migrate_report_endpoint(target_url, command_id, cfg, state, bus) {
+	if (!cfg.authenticated || type(command_id) != 'int' || command_id <= 0) return false;
+	let c = cursor();
+	if (cloud_cfg(c).report_url != cfg.report_url) return false;
+	let target = migration_endpoint(cfg.report_url, target_url, c.get('mp716_cloud', 'main', 'report_migration_url'));
+	if (!target) return false;
+	if (target.url == cfg.report_url) return true;
+	let headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+	if (cfg.secret) headers['X-Router-Secret'] = cfg.secret;
+	try {
+		if (cfg.server != target.server) {
+			let uplink = wan_uplink(bus);
+			let wan6;
+			try { wan6 = bus.call('network.interface.wan6', 'status', {}); } catch (e) {}
+			try {
+				refresh_cloud_wan_routes(uplink?.device, wan6?.up ? wan6.l3_device : null,
+					wg_models(c).wgclient, [cfg.server, cfg.wg_download_host, target.server]);
+			} catch (e) { logmsg('候选上报地址的 WAN 路由刷新失败'); }
+		}
+		let reply = json(https_request(target.url, {
+			method: 'POST', headers, timeout_ms: 8000, max_bytes: 1024,
+			body: sprintf('%J', { DeviceID: state.device_id, IMEI: state.device_imei,
+				report_url: target.url, endpoint_check: command_id }),
+		}));
+		if (reply?.status !== 0 || reply.endpoint_check !== command_id) return false;
+		if (!c.get('mp716_cloud', 'main', 'wg_download_host') && cfg.server != target.server &&
+		    !c.set('mp716_cloud', 'main', 'wg_download_host', cfg.wg_download_host))
+			return false;
+		if (cfg.server == target.server && cfg.vpn_only && cfg.report_wifi_key == null &&
+		    wifi_key_reporting(true, true, cfg.report_url, null) &&
+		    !c.set('mp716_cloud', 'main', 'report_wifi_key', '1'))
+			return false;
+		return c.set('mp716_cloud', 'main', 'report_url', target.url) && c.commit('mp716_cloud');
+	} catch (e) { return false; }
+}
+
+function apply_pending_command(state, cfg, bus) {
+	let cmd = state.pending_command;
+	if (cfg.vpn_only &&
+	    length(keys(filter_vpn_only_command(cmd, cfg.allow_wifi_commands, cfg.allow_qos_commands))) != length(keys(cmd))) {
+		logmsg('待执行指令受当前设备策略限制');
+		return false;
+	}
+	let wifi_fields = ['ssid', 'key', 'hidden', 'client_max'];
+	let has_wifi = length(filter(wifi_fields, (key) => cmd[key] != null)) > 0;
+	if (has_wifi) {
+		try {
+			if (!state.pending_wifi_applied) {
+				wifi_apply(cmd);
+				state.pending_wifi_applied = true;
+				save_state(state);
+			}
+			if (wifi_command_matches(cmd, bus)) {
+				if (cmd.client_max != null) {
+					state.client_max = cmd.client_max;
+					enforce_client_max(state.client_max);
+				}
+				for (let k in wifi_fields) delete cmd[k];
+				state.pending_wifi_applied = false;
+				save_state(state);
+			}
+		} catch (e) { logmsg('task failed: wifi'); }
+	}
+	if (cmd.amound_end != null) {
+		state.amound_end = cmd.amound_end;
+		state.amound_start = cmd.amound_end;
+		state.traffic_remainder = 0;
+		delete cmd.amound_end;
+		save_state(state);
+	}
+	let device = cmd.limitspeed != null ? selected_wan_device(bus) : null;
+	let restore_after_vpn = cmd.limitspeed === 0 && cmd.vpn_status === 1;
+	let qos_applied = cmd.limitspeed != null && !restore_after_vpn && apply_batch_limitspeed(state, device);
+	let vpn_fields = ['vpn_file', 'vpn_status', 'vpn_account', 'vpn_key'];
+	if (vpn_fields_present(cmd) && can_apply_vpn_command(cmd, qos_applied)) {
+		try {
+			if (!state.pending_vpn_applied) {
+				apply_vpn(cmd, state, bus);
+				state.pending_vpn_applied = true;
+				save_state(state);
+			}
+			let desired = cmd.vpn_status ?? state.vpn_status;
+			if (vpn_command_matches(desired, bus)) {
+				for (let k in vpn_fields) delete cmd[k];
+				state.pending_vpn_applied = false;
+				save_state(state);
+			}
+		} catch (e) { logmsg('task failed: vpn'); }
+	}
+	// Keep the requested firewall/QoS policy pending during a mixed batch and
+	// read it back again after the VPN's firewall reload, before returning ACK.
+	if (cmd.limitspeed != null && !has_pending_wifi_or_vpn(cmd)) {
+		if (restore_after_vpn) apply_batch_limitspeed(state, device);
+		try {
+			if (state.limitspeed == cmd.limitspeed && limitspeed_matches(cmd.limitspeed, device))
+				delete cmd.limitspeed;
+		} catch (e) { logmsg('task failed: qos readback'); }
+	}
+	if (cmd.report_url != null && length(keys(cmd)) == 1) {
+		let id = state.pending_command_id, target = cmd.report_url;
+		let migrated = migrate_report_endpoint(target, id, cfg, state, bus);
+		if (migrated) bind_command_endpoint(state, target);
+		else logmsg('上报端点切换失败，继续使用原地址');
+		delete state.pending_command.report_url;
+		complete_command_batch(state);
+		state.endpoint_failed = migrated ? 0 : id;
+		save_state(state);
+		return true;
+	}
+	complete_command_batch(state);
+	save_state(state);
+	return false;
+}
+
+function accept_command(incoming, state, cfg, bus, id) {
+	bind_command_endpoint(state, cfg.report_url);
+	if (state.pending_command_id || length(keys(state.pending_command))) {
+		let pending_id = state.pending_command_id;
+		let migrated = apply_pending_command(state, cfg, bus);
+		if (migrated || pending_id == id || state.pending_command_id || length(keys(state.pending_command)))
+			return migrated;
+	}
+	if (id != null && id <= max(state.command_ack, state.command_rejected)) return false;
+	let cmd;
+	try { cmd = validate_command(incoming, cfg, id); }
+	catch (e) {
+		logmsg('拒绝不支持或无效的云控指令');
+		if (cfg.acknowledge && id > 0) {
+			state.command_rejected = id;
+			save_state(state);
+		}
+		return false;
+	}
+	if (!length(keys(cmd))) return false;
+	stage_command_batch(state, cmd, id);
+	save_state(state);
+	return apply_pending_command(state, cfg, bus);
+};
+
+function actual_vpn_status(bus) {
+	try { return vpn_connected(wg_status(bus, wg_models(cursor()))?.client) ? 1 : 0; }
+	catch (e) { return 0; }
+}
+
 function apply_client_max(value) {
 	let c = cursor();
 	let configured = c.get('wireless', cloud_ap(c), 'max_num_sta') || null;
-	if (configured != (value > 0 ? sprintf('%d', value) : null) || stat(CLIENT_MAX_RELOAD)) {
+	if (configured != sprintf('%d', value || 32) || stat(CLIENT_MAX_RELOAD)) {
 		if (writefile(CLIENT_MAX_RELOAD, '1') != 1) die('无法暂存接入数恢复任务');
 		wifi_apply({ client_max: value });
 		unlink(CLIENT_MAX_RELOAD);
@@ -690,10 +891,10 @@ function reconcile_limitspeed(state, cfg, uplink) {
 		if (value == 1 && terminal_cutoff_active(command)) return;
 		if (value > 1) {
 			let c = cursor();
-			let rate = sprintf('%d', int(value * 8192 / 1000));
+			let rate = sprintf('%d', sqm_rate(value));
 			if (c.get('sqm', 'mp716_wan', 'enabled') == '1' && c.get('sqm', 'mp716_wan', 'interface') == uplink.device &&
 				c.get('sqm', 'mp716_wan', 'download') == rate && c.get('sqm', 'mp716_wan', 'upload') == rate &&
-				command('tc qdisc show dev ' + quote(uplink.device) + " 2>/dev/null | grep -q '^qdisc cake '").code == 0) return;
+				sqm_runtime_matches(uplink.device, value)) return;
 		}
 	}
 	unlink(QOS_STAMP);
@@ -744,12 +945,15 @@ function cmd_health(cfg, id, imei, bus, uplink, force) {
 			let state = load_state();
 			if (id == state.device_id && !state.identity_cleanup) {
 				if (bind_command_endpoint(state, cfg.report_url)) save_state(state);
-				if (length(keys(state.pending_command))) state = apply_command(state.pending_command, state, cfg, bus);
-				if (!cfg.vpn_only || state.limitspeed == 1) {
+				if (state.pending_command_id || length(keys(state.pending_command)))
+					apply_pending_command(state, cfg, bus);
+				if (state.pending_command.limitspeed == null &&
+				    (!cfg.vpn_only || cfg.allow_qos_commands || state.limitspeed == 1)) {
 					try { reconcile_limitspeed(state, cfg, uplink); }
 					catch (e) { logmsg('health limitspeed reconciliation failed'); }
 				}
-				if (!cfg.vpn_only && state.client_max > 0) {
+				if (state.pending_command.client_max == null &&
+				    (!cfg.vpn_only || cfg.allow_wifi_commands) && state.client_max > 0) {
 					try { apply_client_max(state.client_max); }
 					catch (e) { logmsg('health client_max reconciliation failed'); }
 				}
@@ -846,7 +1050,7 @@ function cmd_prepare(tcp_target) {
 	let mac = lan_mac(c, bus);
 	save_state(state);
 	let include_credentials = cfg.authenticated && !cfg.vpn_only;
-	let wifi = wifi_fields(c, wifi_key_reporting(cfg.authenticated, cfg.vpn_only, cfg.report_url, cfg.report_wifi_key));
+	let wifi = wifi_fields(c, bus, wifi_key_reporting(cfg.authenticated, cfg.vpn_only, cfg.report_url, cfg.report_wifi_key));
 	let agent_version = command('/usr/sbin/mp716-cloud-agent --version 2>/dev/null');
 	let model = wg_models(c), runtime;
 	try { runtime = wg_status(bus, model); } catch (e) {}
@@ -877,10 +1081,12 @@ function cmd_prepare(tcp_target) {
 		wan_management_ports: map(management.endpoints || [], (entry) => entry.port),
 		wan_management_endpoints: management.endpoints,
 		wan_ssh_management_enabled: management.ssh,
-		limitspeed: state.limitspeed,
+		limitspeed: terminal_cutoff_active(command) ? 1 :
+			state.limitspeed > 1 && sqm_runtime_matches(uplink?.device, state.limitspeed) ? state.limitspeed : 0,
 		serial_num: state.serial_num,
 		report_url: cfg.authenticated ? cfg.report_url : null,
 		command_ack: cfg.acknowledge ? (state.command_ack_endpoint == cfg.report_url ? state.command_ack : 0) : null,
+		command_rejected: cfg.acknowledge && state.command_ack_endpoint == cfg.report_url ? state.command_rejected : null,
 		endpoint_failed: cfg.authenticated && state.command_ack_endpoint == cfg.report_url ? state.endpoint_failed : null,
 		vpn_account: include_credentials ? state.vpn_account : '',
 		vpn_key: include_credentials ? state.vpn_key : '',
@@ -928,43 +1134,6 @@ function cmd_exchange() {
 	}
 	return 0;
 }
-
-function migrate_report_endpoint(target_url, command_id, cfg, state, bus) {
-	if (!cfg.authenticated || type(command_id) != 'int' || command_id <= 0) return false;
-	let c = cursor();
-	if (cloud_cfg(c).report_url != cfg.report_url) return false;
-	let target = migration_endpoint(cfg.report_url, target_url, c.get('mp716_cloud', 'main', 'report_migration_url'));
-	if (!target) return false;
-	if (target.url == cfg.report_url) return true;
-	let headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-	if (cfg.secret) headers['X-Router-Secret'] = cfg.secret;
-	try {
-		if (cfg.server != target.server) {
-			let uplink = wan_uplink(bus);
-			let wan6;
-			try { wan6 = bus.call('network.interface.wan6', 'status', {}); } catch (e) {}
-			try {
-				refresh_cloud_wan_routes(uplink?.device, wan6?.up ? wan6.l3_device : null,
-					wg_models(c).wgclient, [cfg.server, cfg.wg_download_host, target.server]);
-			} catch (e) { logmsg('候选上报地址的 WAN 路由刷新失败'); }
-		}
-		let reply = json(https_request(target.url, {
-			method: 'POST', headers, timeout_ms: 8000, max_bytes: 1024,
-			body: sprintf('%J', { DeviceID: state.device_id, IMEI: state.device_imei,
-				report_url: target.url, endpoint_check: command_id }),
-		}));
-		if (reply?.status !== 0 || reply.endpoint_check !== command_id) return false;
-		if (!c.get('mp716_cloud', 'main', 'wg_download_host') && cfg.server != target.server &&
-		    !c.set('mp716_cloud', 'main', 'wg_download_host', cfg.wg_download_host))
-			return false;
-		if (cfg.server == target.server && cfg.vpn_only && cfg.report_wifi_key == null &&
-		    wifi_key_reporting(true, true, cfg.report_url, null) &&
-		    !c.set('mp716_cloud', 'main', 'report_wifi_key', '1'))
-			return false;
-		return c.set('mp716_cloud', 'main', 'report_url', target.url) && c.commit('mp716_cloud');
-	} catch (e) { return false; }
-}
-
 /** Validate response file, apply command, bump serial, print NEXT=. */
 function cmd_handle(path) {
 	let c = cursor();
@@ -981,37 +1150,22 @@ function cmd_handle(path) {
 	if (!id || sent_report?.DeviceID != id || sent_report.IMEI !== state.device_imei)
 		die('应答对应的设备身份无效或已变更');
 	let duplicate = resp.command_id != null && state.command_ack_endpoint == cfg.report_url &&
-		resp.command_id <= state.command_ack;
+		resp.command_id <= max(state.command_ack, state.command_rejected);
 	let next = resp.nexttime;
 	if (cfg.commands && resp.command && !duplicate) {
 		if (!acquire()) die('配置忙，请重试');
 		try {
 			expire();
 			if (blocking_pending()) die('Web 配置等待确认');
-			let bus = connect();
-			let target = resp.command.report_url;
-			delete resp.command.report_url;
-			if (target != null && cfg.authenticated) {
-				if (length(keys(resp.command)) || length(keys(state.pending_command)))
-					state = apply_command(resp.command, state, cfg, bus, null);
-				if (resp.command_id != null && !length(keys(state.pending_command))) {
-					let migrated = migrate_report_endpoint(target, resp.command_id, cfg, state, bus);
-					bind_command_endpoint(state, migrated ? target : cfg.report_url);
-					state.command_ack = resp.command_id;
-					state.endpoint_failed = migrated ? 0 : resp.command_id;
-					if (!migrated) logmsg('上报端点切换失败，继续使用原地址');
-					next = 0;
-				}
-			} else {
-				state = apply_command(resp.command, state, cfg, bus, resp.command_id);
-			}
+			if (accept_command(resp.command, state, cfg, connect(), resp.command_id)) next = 0;
 		} catch (e) { release(); die(e); }
 		release();
 	}
 	state.amound_start = state.amound_end;
 	state.serial_num = int(state.serial_num || 0) + 1;
 	save_state(state);
-	if (cfg.commands && !cfg.vpn_only && state.client_max > 0)
+	if (cfg.commands && state.pending_command.client_max == null &&
+	    (!cfg.vpn_only || cfg.allow_wifi_commands) && state.client_max > 0)
 		enforce_client_max(state.client_max);
 	print(sprintf('NEXT=%d\n', next));
 	return 0;

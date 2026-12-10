@@ -84,7 +84,10 @@ export function default_state() {
 		identity_cleanup: null,
 		pending_command: {},
 		command_ack: 0,
-		pending_qos_ack: 0,
+		pending_command_id: 0,
+		pending_wifi_applied: false,
+		pending_vpn_applied: false,
+		command_rejected: 0,
 		command_ack_endpoint: '',
 		endpoint_failed: 0,
 		vpn_status: 0,
@@ -94,6 +97,11 @@ export function default_state() {
 		client_max: 0,
 		serial_num: 0,
 	};
+};
+
+export function vpn_fields_present(cmd) {
+	return type(cmd) == 'object' &&
+		(cmd.vpn_status != null || cmd.vpn_file != null || cmd.vpn_account != null || cmd.vpn_key != null);
 };
 
 export function normalize_state(doc) {
@@ -119,9 +127,17 @@ export function normalize_state(doc) {
 	base.serial_num = int(base.serial_num || 0);
 	if (type(base.pending_command) != 'object') base.pending_command = {};
 	if (type(base.command_ack) != 'int' || base.command_ack < 0) base.command_ack = 0;
-	if (type(base.pending_qos_ack) != 'int' || base.pending_qos_ack <= base.command_ack ||
-	    base.pending_command.limitspeed == null)
-		base.pending_qos_ack = 0;
+	// Older agents persisted only a pending QoS acknowledgement.
+	if (!base.pending_command_id && base.pending_command.limitspeed != null)
+		base.pending_command_id = doc.pending_qos_ack;
+	if (type(base.pending_command_id) != 'int' || base.pending_command_id <= base.command_ack)
+		base.pending_command_id = 0;
+	base.pending_vpn_applied = base.pending_vpn_applied === true && vpn_fields_present(base.pending_command);
+	base.pending_wifi_applied = base.pending_wifi_applied === true &&
+		(base.pending_command.ssid != null || base.pending_command.hidden != null ||
+		 base.pending_command.key != null || base.pending_command.client_max != null);
+	if (type(base.command_rejected) != 'int' || base.command_rejected <= base.command_ack)
+		base.command_rejected = 0;
 	if (type(base.endpoint_failed) != 'int' || base.endpoint_failed != base.command_ack)
 		base.endpoint_failed = 0;
 	if (type(base.command_ack_endpoint) != 'string' || length(base.command_ack_endpoint) > 512)
@@ -129,11 +145,6 @@ export function normalize_state(doc) {
 	if (type(base.vpn_account) != 'string') base.vpn_account = '';
 	if (type(base.vpn_key) != 'string') base.vpn_key = '';
 	return base;
-};
-
-export function vpn_fields_present(cmd) {
-	return type(cmd) == 'object' &&
-		(cmd.vpn_status != null || cmd.vpn_file != null || cmd.vpn_account != null || cmd.vpn_key != null);
 };
 
 /** Only state already bound to the same verified identity can be inherited. */
@@ -175,33 +186,60 @@ export function bind_device_identity(doc, candidate, modem_imei) {
 /** A new endpoint has a separate delivery sequence and command queue. */
 export function bind_command_endpoint(state, endpoint) {
 	if (state.command_ack_endpoint == endpoint) return false;
+	// The target UCI write can survive a restart before its completion was saved.
+	let migrated = state.pending_command.report_url == endpoint && length(keys(state.pending_command)) == 1
+		? state.pending_command_id : 0;
 	state.pending_command = {};
-	state.command_ack = 0;
-	state.pending_qos_ack = 0;
+	state.command_ack = migrated;
+	state.pending_command_id = 0;
+	state.pending_wifi_applied = false;
+	state.pending_vpn_applied = false;
+	state.command_rejected = 0;
 	state.endpoint_failed = 0;
 	state.command_ack_endpoint = endpoint;
 	return true;
 };
 
-export function stage_command_ack(state, command_id) {
-	if (command_id == null) return;
-	if (state.pending_command.limitspeed != null) {
-		state.pending_qos_ack = command_id;
-		return;
-	}
-	state.command_ack = command_id;
-	state.endpoint_failed = 0;
+export function stage_command_batch(state, cmd, command_id) {
+	state.pending_command = cmd;
+	state.pending_command_id = command_id || 0;
+	state.pending_wifi_applied = false;
+	state.pending_vpn_applied = false;
+	if (command_id > state.command_rejected) state.command_rejected = 0;
 };
 
-export function apply_pending_qos(state, apply) {
-	let value = state.pending_command.limitspeed;
-	apply(value);
-	state.limitspeed = value;
-	if (state.pending_qos_ack > 0) {
-		state.command_ack = state.pending_qos_ack;
-		state.pending_qos_ack = 0;
-		state.endpoint_failed = 0;
+export function complete_command_batch(state) {
+	if (length(keys(state.pending_command)) || !state.pending_command_id) return false;
+	state.command_ack = state.pending_command_id;
+	state.pending_command_id = 0;
+	state.command_rejected = 0;
+	state.endpoint_failed = 0;
+	return true;
+};
+
+export function can_apply_vpn_command(cmd, cutoff_applied) {
+	return cmd.limitspeed !== 1 || cmd.vpn_status !== 0 || cutoff_applied;
+};
+
+export function sqm_rate(value) {
+	return int(value * 8192 / 1000);
+};
+
+export function cake_rate_matches(output, kbit) {
+	for (let line in split(output || '', '\n')) {
+		if (!match(line, /^qdisc cake .* root /)) continue;
+		let rate = match(line, / bandwidth ([0-9]+)(\.([0-9]+))?([KMG]?)bit( |$)/);
+		if (!rate) continue;
+		let unit = { '': 1, K: 1000, M: 1000000, G: 1000000000 }[rate[4]];
+		let fraction = rate[3] || '';
+		let scale = 1;
+		for (let i = 0; i < length(fraction); i++) scale *= 10;
+		let actual = int(rate[1]) * unit + int(fraction || '0') * unit / scale;
+		let error = actual - kbit * 1000;
+		if (!error || (unit >= 1000000 && max(error, -error) <= unit / scale / 2))
+			return true;
 	}
+	return false;
 };
 
 export function terminal_cutoff_active(run) {
@@ -378,6 +416,8 @@ export function build_report(fields) {
 	if (type(tunnel) == 'string' && (tunnel == '' || match(tunnel, /^[0-9a-fA-F:.]{1,45}\/[0-9]{1,3}$/)))
 		body.tunnel_runtime_address = tunnel;
 	if (fields.command_ack != null) body.command_ack = fields.command_ack;
+	if (fields.command_rejected > 0 && fields.command_rejected > (fields.command_ack || 0))
+		body.command_rejected = fields.command_rejected;
 	if (fields.endpoint_failed > 0 && fields.endpoint_failed == fields.command_ack)
 		body.endpoint_failed = fields.endpoint_failed;
 	if (report_endpoint(fields.report_url, false)?.authenticated) body.report_url = fields.report_url;
@@ -444,19 +484,21 @@ export function filter_command(command_obj, unknown) {
 		if (k == 'ssid' && (length(v) < 1 || length(v) > 32)) die('ssid 无效');
 		if (k == 'server' && (!length(v) || length(v) > 253 || !match(v, /^[A-Za-z0-9.:\-]+$/))) die('server 无效');
 		if (k == 'port' && (v < 1 || v > 65535)) die('port 无效');
-		if (k == 'client_max' && v > 2007) die('client_max 无效');
+		if (k == 'client_max' && v > 32) die('client_max 无效');
 		if (k == 'limitspeed' && v > 1000000) die('limitspeed 无效');
 		out[k] = v;
 	}
 	return out;
 };
 
-export function filter_vpn_only_command(cmd) {
+export function filter_vpn_only_command(cmd, allow_wifi, allow_custom_limitspeed) {
 	let out = {};
-	for (let key in ['vpn_status', 'vpn_file', 'vpn_account', 'vpn_key']) {
+	let allowed = ['vpn_status', 'vpn_file', 'vpn_account', 'vpn_key', 'report_url'];
+	if (allow_wifi) for (let key in ['ssid', 'key', 'hidden', 'client_max']) push(allowed, key);
+	for (let key in allowed) {
 		if (cmd[key] != null) out[key] = cmd[key];
 	}
-	if (cmd.limitspeed === 0 || cmd.limitspeed === 1)
+	if (cmd.limitspeed === 0 || cmd.limitspeed === 1 || (allow_custom_limitspeed && cmd.limitspeed != null))
 		out.limitspeed = cmd.limitspeed;
 	return out;
 };

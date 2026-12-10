@@ -4,7 +4,7 @@ import {
 	build_report, report_json, traffic_after_delta, limitspeed_scope, vpn_fields_present, boot_reset_serial,
 	filter_command, filter_vpn_only_command, report_endpoint, configured_report_endpoint, migration_endpoint, report_imei, report_device_id, vpn_url_allowed, vpn_connected, wifi_key_reporting,
 	wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid, WG_ENC_PREFIX,
-	stage_command_ack, apply_pending_qos, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints, vpn_observation
+	stage_command_batch, complete_command_batch, can_apply_vpn_command, sqm_rate, cake_rate_matches, terminal_cutoff_active, wan_tcp_input_allowed, wan_ssh_port, wan_web_endpoints, vpn_observation
 } from '/usr/share/mp716/cloud-report-lib.uc';
 
 let passed = [];
@@ -36,6 +36,18 @@ assert(vpn_cutoff.limitspeed == 1 && vpn_cutoff.vpn_status == 0 && length(keys(v
 let vpn_restore = filter_vpn_only_command(filter_command({ limitspeed: 0, vpn_status: 1 }));
 assert(vpn_restore.limitspeed === 0 && vpn_restore.vpn_status == 1, 'vpn_only_allows_restore_and_vpn_enable');
 assert(length(keys(filter_vpn_only_command(filter_command({ limitspeed: 512 })))) == 0, 'vpn_only_still_rejects_rate_limiting');
+let opt_in = filter_vpn_only_command({ client_max: 5, limitspeed: 512, amound_end: 10 }, true, true);
+assert(opt_in.client_max == 5 && opt_in.limitspeed == 512 && opt_in.amound_end == null, 'vpn_only_uses_scoped_opt_ins');
+assert(filter_vpn_only_command({ client_max: 5, limitspeed: 512 }, true, false).limitspeed == null, 'wifi_opt_in_does_not_enable_sqm');
+rejects(() => filter_command({ client_max: 33 }), 'client_max', 'mp716_client_max_hardware_limit');
+assert(sqm_rate(10) == 81 && cake_rate_matches('qdisc cake 8011: root refcnt 2 bandwidth 81Kbit diffserv3', 81),
+	'cake_reads_effective_upload_rate');
+assert(cake_rate_matches('qdisc cake 8012: root refcnt 2 bandwidth 1.638Mbit diffserv3', 1638) &&
+	!cake_rate_matches('qdisc cake 8012: root refcnt 2 bandwidth 81Kbit diffserv3', 819),
+	'cake_rejects_a_stale_rate');
+assert(!cake_rate_matches('qdisc cake 8012: parent ffff: bandwidth 81Kbit diffserv3', 81) &&
+	!cake_rate_matches('qdisc cake 8012: root bandwidth unlimited diffserv3', 81),
+	'cake_requires_root_shaper_and_configured_bandwidth');
 const cutoff_chain = 'table inet mp716_cloud_limit {\n chain forward {\n'
 	+ '  type filter hook forward priority -10; policy accept;\n'
 	+ '  iifname "br-lan" oifname != "br-lan" counter packets 1 bytes 128 drop\n'
@@ -45,24 +57,34 @@ assert(terminal_cutoff_active(() => ({ code: 0, output: cutoff_chain })), 'activ
 assert(!terminal_cutoff_active(() => ({ code: 1, output: cutoff_chain })), 'failed_rules_query_does_not_show_cutoff');
 let incomplete_chain = replace(cutoff_chain, /iifname !=.+drop/, '');
 assert(!terminal_cutoff_active(() => ({ code: 0, output: incomplete_chain })), 'incomplete_cutoff_does_not_show_active');
-let policy_state = { ...default_state(), command_ack: 10, pending_command: { limitspeed: 1 } };
-stage_command_ack(policy_state, 11);
-rejects(() => apply_pending_qos(policy_state, () => die('rule verification failed')), 'rule verification failed', 'failed_cutoff_application');
-assert(policy_state.command_ack == 10 && policy_state.limitspeed == 0 && policy_state.pending_qos_ack == 11,
-	'failed_cutoff_keeps_prior_ack_and_policy');
+let policy_state = { ...default_state(), command_ack: 10 };
+stage_command_batch(policy_state, { limitspeed: 1, vpn_status: 0, client_max: 5 }, 11);
+assert(!complete_command_batch(policy_state) && policy_state.command_ack == 10, 'received_batch_keeps_prior_ack');
+assert(!can_apply_vpn_command(policy_state.pending_command, false) &&
+	can_apply_vpn_command(policy_state.pending_command, true), 'vpn_stop_waits_for_verified_cutoff');
+delete policy_state.pending_command.limitspeed;
+assert(!complete_command_batch(policy_state) && policy_state.command_ack == 10,
+	'cutoff_success_does_not_ack_mixed_batch');
+policy_state.pending_vpn_applied = true;
 policy_state = boot_reset_serial(normalize_state(policy_state));
-apply_pending_qos(policy_state, (value) => assert(value === 1, 'retries_pending_cutoff_after_boot'));
-assert(policy_state.command_ack == 11 && policy_state.limitspeed == 1 && policy_state.pending_qos_ack == 0,
-	'cutoff_ack_follows_verification');
-policy_state.pending_command = { limitspeed: 0 };
-stage_command_ack(policy_state, 12);
-assert(policy_state.command_ack == 11 && policy_state.pending_qos_ack == 12, 'restore_also_defers_ack');
-apply_pending_qos(policy_state, (value) => assert(value === 0, 'applies_pending_restore'));
-assert(policy_state.command_ack == 12 && policy_state.limitspeed == 0, 'restore_ack_follows_table_removal');
-policy_state.pending_command = { limitspeed: 1 };
-stage_command_ack(policy_state, 13);
+assert(policy_state.pending_vpn_applied && policy_state.pending_command_id == 11 &&
+	policy_state.pending_command.client_max == 5, 'restart_keeps_batch_and_vpn_progress');
+delete policy_state.pending_command.vpn_status;
+assert(!complete_command_batch(policy_state), 'wifi_readback_still_pending');
+delete policy_state.pending_command.client_max;
+policy_state = normalize_state(policy_state);
+assert(complete_command_batch(policy_state) && policy_state.command_ack == 11, 'last_readback_completes_batch');
+policy_state = normalize_state({ ...policy_state, pending_qos_ack: 12, pending_command: { limitspeed: 0 } });
+assert(policy_state.pending_command_id == 12, 'legacy_qos_ack_migrates_to_pending_batch');
+stage_command_batch(policy_state, { limitspeed: 1 }, 13);
 bind_command_endpoint(policy_state, other_report_url);
-assert(policy_state.pending_qos_ack == 0, 'endpoint_change_discards_pending_qos_ack');
+assert(policy_state.pending_command_id == 0, 'external_endpoint_change_discards_pending_batch');
+stage_command_batch(policy_state, { report_url: fleet_report_url }, 14);
+bind_command_endpoint(policy_state, fleet_report_url);
+assert(policy_state.command_ack == 14 && policy_state.pending_command_id == 0,
+	'completed_endpoint_write_can_recover_ack_after_restart');
+let rejected = build_report({ DeviceID: '001CA3363CF6', command_ack: 14, command_rejected: 15 });
+assert(rejected.command_ack == 14 && rejected.command_rejected == 15, 'rejection_is_separate_from_last_ack');
 rejects(() => filter_command({ report_url: 'https://vpn.x.cloudlink.hk/redirect' }), 'report_url', 'endpoint_migration_requires_report_path');
 assert(build_report({ DeviceID: '001CA3363CF6', IMEI: '490154203237518', report_url: fleet_report_url }).report_url == fleet_report_url,
 	'heartbeat_advertises_active_https_endpoint');
