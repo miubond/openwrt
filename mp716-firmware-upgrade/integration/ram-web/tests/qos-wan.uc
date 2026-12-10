@@ -1,4 +1,4 @@
-import { active_wan_device } from '/usr/share/mp716/network-values.uc';
+import { active_wan_device, active_wan_status } from '/usr/share/mp716/network-values.uc';
 
 function assert(ok, name) {
 	if (!ok) die('FAIL ' + name);
@@ -19,4 +19,13 @@ assert(active_wan_device(bus) == 'pppoe-wan', 'invalid_wan_device_is_ignored');
 wan.up = false;
 assert(active_wan_device(bus) == null, 'no_usable_wan_device');
 
-print('QoS WAN selection tests passed (5 cases)\n');
+wan.up = true;
+wan['ipv4-address'] = [{ address: '10.251.0.117' }];
+let wired_only = { call: (name) => {
+	if (name == 'network.interface.wan_usb') die('interface missing');
+	return wan;
+} };
+assert(active_wan_status(wired_only)?.['ipv4-address']?.[0]?.address == '10.251.0.117',
+	'optional_usb_lookup_does_not_discard_wired_address');
+
+print('QoS WAN selection tests passed (6 cases)\n');

@@ -2,19 +2,25 @@
 import { readfile, mkdir, chmod, rmdir, stat } from 'fs';
 import { load, store } from '/usr/share/mp716/admin-state.uc';
 
-export function active_wan_device(bus) {
-	let device = null, selected_metric = 0;
+export function active_wan_status(bus) {
+	let selected = null, selected_metric = 0;
 	for (let name in ['wan', 'wan_usb']) {
-		let status = bus?.call('network.interface.' + name, 'status', {});
+		let status;
+		try { status = bus?.call('network.interface.' + name, 'status', {}); } catch (e) { continue; }
 		let candidate = status?.l3_device || status?.device;
 		if (!status?.up || type(candidate) != 'string' || !match(candidate, /^[A-Za-z0-9_.-]+$/)) continue;
 		let metric = int(status.metric || 0);
-		if (device == null || metric < selected_metric) {
-			device = candidate;
+		if (selected == null || metric < selected_metric) {
+			selected = status;
 			selected_metric = metric;
 		}
 	}
-	return device;
+	return selected;
+};
+
+export function active_wan_device(bus) {
+	let status = active_wan_status(bus);
+	return status?.l3_device || status?.device || null;
 };
 
 export function address(n) {

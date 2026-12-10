@@ -44,6 +44,29 @@ printf '%setc/init.d/openvpn\n' "$TEST_PREFIX" >> "$listing"
                 result = self.check_listing(prefix=prefix, compression=compression)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_directory_mode_gate_follows_openwrt_var_symlink(self):
+        directories = ('bin', 'etc', 'etc/config', 'etc/init.d', 'etc/rc.d', 'lib', 'sbin', 'usr',
+                       'usr/bin', 'usr/sbin', 'usr/share', 'usr/share/mp716', 'www', 'www/cgi-bin', 'www/mp716')
+        executables = ('bin/busybox', 'usr/bin/ucode', 'usr/sbin/wpad', 'usr/sbin/dnsmasq',
+                       'usr/sbin/uhttpd', 'usr/sbin/mp716-cloud-agent', 'www/cgi-bin/mp716')
+        readable = ('www/index.html', 'www/mp716/index.html', 'usr/share/mp716/cloud-report.uc', 'etc/mp716-build.version')
+        with tempfile.TemporaryDirectory() as directory:
+            listing = Path(directory) / 'modes.txt'
+            for prefix in ('', 'squashfs-root/'):
+                root = prefix.rstrip('/') or '.'
+                rows = [f'drwxr-xr-x root/root 0 {root}']
+                rows += [f'drwxr-xr-x root/root 0 {prefix}{path}' for path in directories]
+                rows += [f'-rwxr-xr-x root/root 0 {prefix}{path}' for path in executables]
+                rows += [f'-rw-r--r-- root/root 0 {prefix}{path}' for path in readable]
+                for target, mode, result in [('tmp', 'drwxrwxrwt', 0), ('/tmp', 'drwx-----T', 1), ('etc', 'drwxrwxrwt', 1)]:
+                    with self.subTest(prefix=prefix, target=target, mode=mode):
+                        listing.write_text('\n'.join(rows + [f'lrwxrwxrwx root/root 0 {prefix}var -> {target}',
+                                                            f'{mode} root/root 0 {prefix}tmp']) + '\n')
+                        env = {**os.environ, 'TEST_LISTING': shell_path(listing), 'TEST_PREFIX': prefix}
+                        command = CONTRACT + '\ncheck_native_rootfs_access "$TEST_LISTING" "$TEST_PREFIX"\n'
+                        check = subprocess.run([BASH, '-c', command], env=env, text=True, capture_output=True)
+                        self.assertEqual(check.returncode, result, check.stderr)
+
     def test_missing_native_runtime_module_is_rejected(self):
         result = self.check_listing(r'''sed -i '/usr\/share\/mp716\/apply-task.uc$/d' "$listing"''')
         self.assertNotEqual(result.returncode, 0)

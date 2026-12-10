@@ -82,6 +82,9 @@ check_native_rootfs_access() {
 			n = split(paths, path, " ")
 			for (i = 1; i <= n; i++) required[prefix path[i]] = kind
 		}
+		function traversable(mode) {
+			return substr(mode, 1, 1) == "d" && substr(mode, 10, 1) ~ /^[xt]$/
+		}
 		BEGIN {
 			expect(directories, "dx")
 			expect(executables, "-x")
@@ -109,14 +112,27 @@ check_native_rootfs_access() {
 			else public_required["."] = 1
 		}
 		{
+			if (substr($1, 1, 1) == "l" && $(NF - 1) == "->") {
+				name = $(NF - 2)
+				sub(/^\.\//, "", name)
+				if (name == prefix "var" && ($NF == "tmp" || $NF == "./tmp" || $NF == "/tmp"))
+					var_uses_tmp = 1
+				next
+			}
 			name = $NF
 			sub(/^\.\//, "", name)
+			if (name == prefix "tmp") tmp_mode = $1
 			if (substr($1, 1, 1) == "d") mark_public(name, $1)
 			if (!(name in required) || substr($1, 1, 1) != substr(required[name], 1, 1)) next
 			bit = substr(required[name], 2, 1)
-			if (substr($1, bit == "x" ? 10 : 8, 1) == bit) valid[name] = 1
+			if (required[name] == "dx" ? traversable($1) : substr($1, bit == "x" ? 10 : 8, 1) == bit)
+				valid[name] = 1
 		}
 		END {
+			if (var_uses_tmp && tmp_mode != "") {
+				public_seen[prefix "var"] = tmp_mode
+				if (traversable(tmp_mode)) valid[prefix "var"] = 1
+			}
 			failed = 0
 			for (name in required) {
 				if (name in valid) continue
@@ -130,7 +146,7 @@ check_native_rootfs_access() {
 					continue
 				}
 				mode = public_seen[name]
-				if (substr(mode, 1, 1) != "d" || substr(mode, 10, 1) != "x") {
+				if (!traversable(mode)) {
 					print "Native rootfs directory lacks world traverse (other+x): " name " (" mode ")" > "/dev/stderr"
 					failed = 1
 				}

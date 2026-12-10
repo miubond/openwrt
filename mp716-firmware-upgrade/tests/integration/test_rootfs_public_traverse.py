@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from scripts.rootfs_public_traverse import (
+    PUBLIC_TRAVERSE_DIRS,
     assert_extracted_tree,
     audit_mode_listing,
     other_may_traverse,
@@ -34,6 +35,23 @@ class RootfsPublicTraverseTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(AssertionError, "other\\+execute"):
                 audit_mode_listing(listing, prefix="squashfs-root/")
+
+    def test_var_symlink_requires_traversable_tmp_in_image(self):
+        directories = [
+            f"drwxr-xr-x root/root 0 squashfs-root{('/' + path) if path else ''}\n"
+            for path in PUBLIC_TRAVERSE_DIRS if path != "var"
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            listing = Path(temp) / "modes.txt"
+            var = "lrwxrwxrwx root/root 0 squashfs-root/var -> tmp\n"
+            listing.write_text("".join(directories) + var + "drwxrwxrwt root/root 0 squashfs-root/tmp\n")
+            audit_mode_listing(listing, prefix="squashfs-root/")
+
+            for target in ("", "drwx-----T root/root 0 squashfs-root/tmp\n"):
+                with self.subTest(target=target):
+                    listing.write_text("".join(directories) + var + target)
+                    with self.assertRaisesRegex(AssertionError, "var"):
+                        audit_mode_listing(listing, prefix="squashfs-root/")
 
     @unittest.skipIf(os.name == "nt", "Windows does not honor Unix permission bits on directories")
     def test_extracted_tree_enforces_other_execute(self):
