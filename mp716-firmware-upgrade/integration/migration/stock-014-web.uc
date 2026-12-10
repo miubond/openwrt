@@ -191,7 +191,10 @@ export function stock_web_plan(config) {
 	check_stock_mode(config);
 	const lan = named_section(config, 'network', 'lan', 'interface');
 	const wan = named_section(config, 'network', 'wan', 'interface');
-	if (lan.ifname != 'eth0.1' || wan.ifname != 'eth0.2' || wan.proto != 'dhcp')
+	// Some 014 builds include the legacy AP netdev in the LAN bridge.
+	const lan_ifname = type(lan.ifname) == 'string' ? trim(lan.ifname) : '';
+	if (!match(lan_ifname, /^(eth0\.1([ \t]+ra0)?|ra0[ \t]+eth0\.1)$/) ||
+	    wan.ifname != 'eth0.2' || wan.proto != 'dhcp')
 		die('unsupported stock LAN/WAN topology');
 	const address = ipv4(lan.ipaddr);
 	if (lan.netmask != '255.255.255.0' || address[3] == 0 || address[3] == 255)

@@ -33,6 +33,19 @@ assert(values['wireless.default_radio0.key'] == 'example-password', 'Wi-Fi key')
 assert(values['firewall.@rule[1].enabled'] == '0', 'WAN ping');
 assert(values['network.lan.ignored'] == null && values['firewall.mp716_stock_http'] == null, 'whitelist');
 
+for (let lan_devices in ['eth0.1 ra0', 'ra0 eth0.1']) {
+	const network = replace(files.network, "option ifname 'eth0.1'", "option ifname '" + lan_devices + "'");
+	assert(writefile(work + '/uci/network', network) == length(network), 'cannot write legacy LAN bridge fixture');
+	assert(sprintf('%J', plan()) == sprintf('%J', result), 'legacy AP member changed the native migration plan');
+}
+const wrong_network = replace(files.network, "option ifname 'eth0.1'", "option ifname 'eth0.1 eth0.2'");
+assert(writefile(work + '/uci/network', wrong_network) == length(wrong_network), 'cannot write invalid LAN bridge fixture');
+let bridge_rejected = false;
+try { plan(); }
+catch (e) { bridge_rejected = true; }
+assert(bridge_rejected, 'WAN VLAN was accepted as a LAN member');
+assert(writefile(work + '/uci/network', files.network) == length(files.network), 'cannot restore bridge fixture');
+
 const openvpn = "config openvpn 'example'\noption enabled '1'\n";
 assert(writefile(work + '/uci/openvpn', openvpn) == length(openvpn), 'cannot write stock VPN fixture');
 let rejected = false;

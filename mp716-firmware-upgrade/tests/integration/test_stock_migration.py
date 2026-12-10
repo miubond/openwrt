@@ -106,6 +106,15 @@ class StockMigrationTests(unittest.TestCase):
         self.assertNotIn('example-password', str(report))
         self.assertFalse(report['configuration_applied'])
 
+    def test_legacy_ap_in_lan_bridge_maps_to_same_native_plan(self):
+        expected, _ = migration.plan(source())
+        for members in ('eth0.1 ra0', 'ra0 eth0.1'):
+            with self.subTest(members=members):
+                configs = source()
+                configs['network'][0]['options']['ifname'] = members
+                actual, _ = migration.plan(configs)
+                self.assertEqual(actual, expected)
+
     def test_active_unsupported_vpn_blocks_plan(self):
         configs = source()
         configs['openvpn'][0]['options']['enabled'] = '1'
@@ -115,6 +124,11 @@ class StockMigrationTests(unittest.TestCase):
     def test_unmeasured_topology_is_not_silently_converted(self):
         configs = source()
         configs['network'][1]['options']['proto'] = 'pppoe'
+        with self.assertRaisesRegex(ValueError, 'DHCP WAN'):
+            migration.plan(configs)
+
+        configs = source()
+        configs['network'][0]['options']['ifname'] = 'eth0.1 eth0.2'
         with self.assertRaisesRegex(ValueError, 'DHCP WAN'):
             migration.plan(configs)
 

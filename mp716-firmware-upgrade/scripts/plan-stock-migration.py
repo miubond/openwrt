@@ -72,7 +72,9 @@ def plan(configs):
 
     wan = section(configs, 'network', 'wan')
     lan = section(configs, 'network', 'lan')
-    if wan.get('proto') != 'dhcp' or wan.get('ifname') != 'eth0.2' or lan.get('ifname') != 'eth0.1':
+    lan_ifname = lan.get('ifname', '').split()
+    if (wan.get('proto') != 'dhcp' or wan.get('ifname') != 'eth0.2'
+            or lan_ifname not in (['eth0.1'], ['eth0.1', 'ra0'], ['ra0', 'eth0.1'])):
         raise ValueError('Only the audited eth0.1 LAN / eth0.2 DHCP WAN topology is supported')
     subnet = ipaddress.IPv4Interface(lan['ipaddr'] + '/' + lan['netmask'])
     if subnet.network.prefixlen != 24:
