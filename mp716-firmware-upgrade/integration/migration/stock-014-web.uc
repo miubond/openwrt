@@ -144,11 +144,18 @@ function migrate_wifi(config, changes) {
 		channel: radio.channel ?? 'auto', htmode: 'HT20',
 	}, ['disabled', 'country', 'channel', 'htmode']);
 	push(changes, ['set', 'wireless.default_radio0', 'wifi-iface']);
-	put_options(changes, 'wireless.default_radio0.', {
+	const enc = scalar(ap.encryption);
+	const wifi_opts = {
 		device: 'radio0', network: 'lan', mode: 'ap', disabled: '0',
-		ssid: scalar(ap.ssid), key: scalar(ap.key), encryption: scalar(ap.encryption),
+		ssid: scalar(ap.ssid), encryption: enc,
 		hidden: ap.hidden ?? '0', isolate: ap.noforward ?? '0',
-	}, ['device', 'network', 'mode', 'disabled', 'ssid', 'key', 'encryption', 'hidden', 'isolate']);
+	};
+	const wifi_keys = ['device', 'network', 'mode', 'disabled', 'ssid', 'encryption', 'hidden', 'isolate'];
+	if (enc != 'none') {
+		wifi_opts.key = scalar(ap.key);
+		push(wifi_keys, 'key');
+	}
+	put_options(changes, 'wireless.default_radio0.', wifi_opts, wifi_keys);
 }
 
 function migrate_services(config, changes) {

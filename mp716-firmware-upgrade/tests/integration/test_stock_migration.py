@@ -123,6 +123,15 @@ class StockMigrationTests(unittest.TestCase):
         self.assertNotIn('network.wan.macaddr', values)
         self.assertEqual(values['wireless.default_radio0.ssid'], 'Example AP')
 
+    def test_open_wifi_without_key_is_migrated(self):
+        configs = source()
+        configs['wireless'][1]['options']['encryption'] = 'none'
+        configs['wireless'][1]['options'].pop('key', None)
+        plan, _ = migration.plan(configs)
+        values = {change[1]: change[2] for change in plan['changes'] if change[0] == 'set'}
+        self.assertEqual(values['wireless.default_radio0.encryption'], 'none')
+        self.assertNotIn('wireless.default_radio0.key', values)
+
     def test_active_unsupported_vpn_blocks_plan(self):
         configs = source()
         configs['openvpn'][0]['options']['enabled'] = '1'

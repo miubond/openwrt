@@ -35,6 +35,7 @@ def stage(
     test_key: bool = True,
     test_public_key: Path | None = None,
     production_public_key: Path | None = None,
+    cloud_secret_file: Path | None = None,
 ) -> None:
     factory_root_hash = os.environ.get("MP716_FACTORY_ROOT_PASSWORD_HASH", "").strip()
     if factory_root_hash and not FACTORY_ROOT_HASH.fullmatch(factory_root_hash):
@@ -42,6 +43,16 @@ def stage(
     factory_web_hash = os.environ.get("MP716_FACTORY_WEB_PASSWORD_HASH", "").strip()
     if factory_web_hash and (not factory_root_hash or not FACTORY_ROOT_HASH.fullmatch(factory_web_hash)):
         raise SystemExit("MP716_FACTORY_WEB_PASSWORD_HASH requires a SHA-512 crypt hash and a factory SSH password hash")
+    cloud_secret = os.environ.get("MP716_CLOUD_REPORT_SECRET", "").strip()
+    secret_path = cloud_secret_file
+    if secret_path is None:
+        env_secret_file = os.environ.get("MP716_CLOUD_REPORT_SECRET_FILE", "").strip()
+        if env_secret_file:
+            secret_path = Path(env_secret_file)
+    if secret_path is not None:
+        cloud_secret = secret_path.read_text(encoding="utf-8").strip()
+    if cloud_secret and (len(cloud_secret.encode("utf-8")) > 256 or any(ord(ch) < 32 or ord(ch) == 127 for ch in cloud_secret)):
+        raise SystemExit("MP716 cloud report secret must be 1-256 printable bytes without control characters")
     key_destination = "etc/mp716-upgrade/upgrade.pub"
     public_key = None
     if test_public_key is not None or production_public_key is not None:
@@ -256,11 +267,20 @@ def stage(
         factory_init.unlink(missing_ok=True)
     factory_web = root / "etc/mp716-upgrade/factory-web.sha512"
     if factory_web_hash:
+        factory_web.parent.mkdir(parents=True, exist_ok=True)
         factory_web.touch(mode=0o600, exist_ok=True)
         factory_web.chmod(0o600)
         factory_web.write_text(factory_web_hash + "\n", encoding="ascii")
     else:
         factory_web.unlink(missing_ok=True)
+    router_secret = root / "etc/mp716-upgrade/router-report.secret"
+    if cloud_secret:
+        router_secret.parent.mkdir(parents=True, exist_ok=True)
+        router_secret.touch(mode=0o600, exist_ok=True)
+        router_secret.chmod(0o600)
+        router_secret.write_text(cloud_secret + "\n", encoding="utf-8")
+    else:
+        router_secret.unlink(missing_ok=True)
     defaults = root / "etc/uci-defaults/98-mp716-admin"
     defaults.parent.mkdir(parents=True, exist_ok=True)
     defaults.write_text(
@@ -299,9 +319,11 @@ if __name__ == "__main__":
     key_options.add_argument("--no-test-key", action="store_true")
     key_options.add_argument("--test-public-key", type=Path)
     key_options.add_argument("--production-public-key", type=Path)
+    parser.add_argument("--cloud-secret-file", type=Path)
     args = parser.parse_args()
     stage(
         args.bundle, args.root, web_dist=args.web_dist,
         test_key=not args.no_test_key, test_public_key=args.test_public_key,
         production_public_key=args.production_public_key,
+        cloud_secret_file=args.cloud_secret_file,
     )

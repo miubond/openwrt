@@ -146,20 +146,27 @@ def plan(configs):
     if len(radios) != 1 or len(aps) != 1 or aps[0]['options'].get('mode') != 'ap':
         raise ValueError('Multiple radios/APs or an enabled Wi-Fi client need separate adaptation')
     radio, ap = radios[0]['options'], aps[0]['options']
-    if ap.get('encryption') not in ('psk2+ccmp', 'psk-mixed+ccmp', 'psk2', 'psk-mixed'):
+    if ap.get('encryption') not in ('none', 'psk2+ccmp', 'psk-mixed+ccmp', 'psk2', 'psk-mixed'):
         raise ValueError('Unsupported Wi-Fi encryption')
     if ap.get('macfilterenable', '0') != '0' or ap.get('network') != 'lan':
         raise ValueError('Wi-Fi ACL or non-LAN AP needs separate adaptation')
-    if not 1 <= len(ap['ssid'].encode()) <= 32 or not (8 <= len(ap['key']) <= 63 or re.fullmatch(r'[a-fA-F0-9]{64}', ap['key'])):
+    if not 1 <= len(ap['ssid'].encode()) <= 32:
         raise ValueError('Invalid Wi-Fi SSID or PSK')
+    if ap.get('encryption') != 'none':
+        key = ap.get('key', '')
+        if not (8 <= len(key) <= 63 or re.fullmatch(r'[a-fA-F0-9]{64}', key)):
+            raise ValueError('Invalid Wi-Fi SSID or PSK')
     set_('wireless.radio0.disabled', radio.get('disabled', '0'))
     set_('wireless.radio0.country', radio.get('country', 'CN'))
     set_('wireless.radio0.channel', radio.get('channel', 'auto'))
     set_('wireless.radio0.htmode', 'HT20')
     set_('wireless.default_radio0', 'wifi-iface')
-    for key, value in {'device': 'radio0', 'network': 'lan', 'mode': 'ap', 'disabled': '0',
-                       'ssid': ap['ssid'], 'key': ap['key'], 'encryption': ap['encryption'],
-                       'hidden': ap.get('hidden', '0'), 'isolate': ap.get('noforward', '0')}.items():
+    wifi_values = {'device': 'radio0', 'network': 'lan', 'mode': 'ap', 'disabled': '0',
+                   'ssid': ap['ssid'], 'encryption': ap['encryption'],
+                   'hidden': ap.get('hidden', '0'), 'isolate': ap.get('noforward', '0')}
+    if ap.get('encryption') != 'none':
+        wifi_values['key'] = ap['key']
+    for key, value in wifi_values.items():
         set_('wireless.default_radio0.' + key, value)
 
     system = section(configs, 'system', kind='system')

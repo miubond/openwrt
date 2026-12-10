@@ -24,7 +24,7 @@ EOF
 }
 
 # After stock 014 migration, SSH root and Web admin must accept the same user password.
-mp716_sync_root_login_hash() {
+mp716_sync_root_login_hash() (
 	mp716_root_hash="$1"
 	mp716_shadow=/etc/shadow
 	mp716_valid_web_hash "$mp716_root_hash" || return 1
@@ -43,4 +43,4 @@ mp716_sync_root_login_hash() {
 	' "$mp716_shadow" > "$mp716_shadow_tmp" || { rm -f "$mp716_shadow_tmp"; return 1; }
 	chmod 0600 "$mp716_shadow_tmp" || { rm -f "$mp716_shadow_tmp"; return 1; }
 	mv -f "$mp716_shadow_tmp" "$mp716_shadow" || { rm -f "$mp716_shadow_tmp"; return 1; }
-}
+)

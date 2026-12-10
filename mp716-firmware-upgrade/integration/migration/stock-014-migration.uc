@@ -78,10 +78,11 @@ function validate_plan(doc) {
 	let ssid = entries['wireless.default_radio0.ssid'];
 	let psk = entries['wireless.default_radio0.key'];
 	let encryption = entries['wireless.default_radio0.encryption'];
+	let open_wifi = encryption == 'none' && !psk;
+	let psk_wifi = encryption && match(encryption, /^(psk2|psk-mixed)(\+ccmp)?$/) &&
+		psk && length(psk) >= 8 && (length(psk) <= 63 || match(psk, /^[a-fA-F0-9]{64}$/));
 	if (!ip || !match(ip, /^([0-9]{1,3}\.){3}[0-9]{1,3}\/24$/) ||
-	    !ssid || length(ssid) > 32 || !psk || length(psk) < 8 ||
-	    (length(psk) > 63 && !match(psk, /^[a-fA-F0-9]{64}$/)) ||
-	    !encryption || !match(encryption, /^(psk2|psk-mixed)(\+ccmp)?$/) ||
+	    !ssid || length(ssid) > 32 || (!open_wifi && !psk_wifi) ||
 	    entries['wireless.default_radio0'] != 'wifi-iface' ||
 	    entries['wireless.default_radio0.device'] != 'radio0' ||
 	    entries['wireless.default_radio0.mode'] != 'ap' ||
