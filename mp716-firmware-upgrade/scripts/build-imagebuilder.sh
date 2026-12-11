@@ -66,8 +66,9 @@ fi
 if grep -Fxq 'CONFIG_USE_APK=y' "$config" && [ ! -e "$tree/repositories" ]; then
   : > "$tree/repositories"
 fi
-make -C "$tree" image PROFILE=yunxm_mp716 PROFILE_NAMES=DEVICE_yunxm_mp716 PACKAGES="$packages" FILES="$overlay" \
-  DISABLED_SERVICES=openvpn BIN_DIR="$work/images" \
+TIMEFORMAT='LAN imagebuilder elapsed: %3R s'
+{ time make -C "$tree" image PROFILE=yunxm_mp716 PROFILE_NAMES=DEVICE_yunxm_mp716 PACKAGES="$packages" FILES="$overlay" \
+  DISABLED_SERVICES=openvpn BIN_DIR="$work/images"; } \
   2>&1 | tee "$output/imagebuilder.log"
 images=("$work"/images/*-yunxm_mp716-squashfs-sysupgrade.bin)
 [ "${#images[@]}" -eq 1 ]

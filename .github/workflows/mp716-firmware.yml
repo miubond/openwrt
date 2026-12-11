@@ -7,6 +7,10 @@ on:
       - 'mp716-firmware-upgrade/**'
       - '!mp716-firmware-upgrade/docs/**'
       - '!mp716-firmware-upgrade/web/**'
+      - '!mp716-firmware-upgrade/config/native-web-*.patch'
+      - '!mp716-firmware-upgrade/scripts/build-release-web.sh'
+      - '!mp716-firmware-upgrade/scripts/firmware_web_profile.py'
+      - '!mp716-firmware-upgrade/scripts/vite.firmware.mjs'
       - '.github/workflows/mp716-firmware.yml'
   workflow_dispatch:
     inputs:
@@ -29,6 +33,22 @@ on:
         description: Include MP716 standalone Image Builder in the internal artifacts
         type: boolean
         default: false
+      factory_install_014:
+        description: Add a separate stock 014 first-install lab image
+        type: boolean
+        default: false
+      publish_layout:
+        description: Assemble the versioned lab release directory
+        type: boolean
+        default: false
+      export_wireguard_ram:
+        description: Export the LAN kernel WireGuard modules for stock RAM testing
+        type: boolean
+        default: false
+      upload_test_container:
+        description: Upload the independently verified lab test container
+        type: boolean
+        default: false
       imagebuilder_run:
         description: Previous Image Builder workflow run ID for a quick internal build
         type: string
@@ -38,6 +58,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: mp716-firmware-${{ github.ref }}-${{ inputs.imagebuilder_run && 'quick' || inputs.production && 'release' || 'test' }}
@@ -75,13 +96,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/host/unit build/ci-logs
-          python3 scripts/build-jsonfilter-host.py 2>&1 | tee build/ci-logs/jsonfilter-build.log
+          TIMEFORMAT='Host tools elapsed: %3R s'
+          { time python3 scripts/build-jsonfilter-host.py; } 2>&1 | tee build/ci-logs/jsonfilter-build.log
           export JSONFILTER="$PWD/build/host-tools/jsonfilter"
           export MP716_REQUIRE_JSONFILTER=1
-          for script in scripts/{build-ci-images,build-openwrt-cached,build-openwrt-test,check-target-ucode,package-ci-test}.sh; do
+          for script in scripts/{build-ci-images,build-fast-firmware-package,build-openwrt-cached,build-openwrt-test,check-target-ucode,package-ci-test,mp716-build-mode,audit-toolchain-cache}.sh; do
             bash -n "$script"
           done
-          python3 scripts/build_host.py 2>&1 | tee build/ci-logs/host-build.log
+          python3 -m py_compile scripts/{emit-ci-build-reports,parse-openwrt-build-phases,mp716-fast-build-plan}.py
+          { time python3 scripts/build_host.py; } 2>&1 | tee build/ci-logs/host-build.log
           ./build/host/test_device build/host/unit 2>&1 | tee build/ci-logs/fake-mtd.log
           python3 tests/run_all.py 2>&1 | tee build/ci-logs/host-tests.log
 
@@ -132,29 +155,55 @@ jobs:
           PY
           fi
 
+      - name: Resolve pinned compiler cache identity
+        id: cache-key
+        run: |
+          echo "toolchain=$(bash scripts/openwrt-cache-key.sh)" >> "$GITHUB_OUTPUT"
+          echo "week=$(date -u +%G%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore OpenWrt downloads
+        id: downloads
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cache/mp716-openwrt-downloads
+          key: mp716-downloads-v1-${{ hashFiles('mp716-firmware-upgrade/config/openwrt*.commit', 'mp716-firmware-upgrade/openwrt-overlay/**') }}
+          restore-keys: mp716-downloads-v1-
+
       - name: Restore shared OpenWrt build cache
         id: toolchain-cache
         uses: actions/cache/restore@v5
         with:
           path: |
-            ~/.cache/mp716-firmware/*/validated
-            ~/.cache/mp716-firmware/*/toolchain-verified
-            ~/.cache/mp716-firmware/*/openwrt/dl
-            ~/.cache/mp716-firmware/*/openwrt/build_dir/host
-            ~/.cache/mp716-firmware/*/openwrt/build_dir/toolchain-*
-            ~/.cache/mp716-firmware/*/openwrt/staging_dir/host
-            ~/.cache/mp716-firmware/*/openwrt/staging_dir/toolchain-*
-          key: ${{ runner.os }}-${{ runner.arch }}-mp716-toolchain-v2-${{ hashFiles('mp716-firmware-upgrade/config/openwrt.commit', 'mp716-firmware-upgrade/scripts/build-openwrt-test.sh', 'mp716-firmware-upgrade/scripts/build-openwrt-cached.sh', 'mp716-firmware-upgrade/openwrt-overlay/tools/squashfs4/patches/*') }}
-          # The wrapper recomputes the strict pin/host/toolchain-input inner key.
-          # An incompatible restored directory is ignored, never relabelled.
-          restore-keys: ${{ runner.os }}-${{ runner.arch }}-mp716-toolchain-v2-
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/toolchain-verified
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-lan
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-lan.config
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-ram
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-ram.config
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/host
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/toolchain-*
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/target-mipsel_24kc_musl_lan
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/target-mipsel_24kc_musl_ram
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/host
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/toolchain-*
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/target-mipsel_24kc_musl_lan
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/target-mipsel_24kc_musl_ram
+          key: mp716-toolchain-v3-${{ steps.cache-key.outputs.toolchain }}
+
+      - name: Audit restored toolchain cache
+        run: |
+          mkdir -p build
+          bash scripts/audit-toolchain-cache.sh --json \
+            --actions-hit "${{ steps.toolchain-cache.outputs.cache-hit }}" \
+            --actions-key "${{ steps.toolchain-cache.outputs.cache-primary-key }}" \
+            | tee build/toolchain-cache-audit.json
 
       - name: Cache OpenWrt compiler results
-        uses: actions/cache@v5
+        id: compiler-results
+        uses: actions/cache/restore@v5
         with:
           path: ~/.cache/mp716-compiler-results
-          key: ${{ runner.os }}-${{ runner.arch }}-mp716-ccache-v1-${{ hashFiles('mp716-firmware-upgrade/config/openwrt.commit') }}-${{ github.sha }}
-          restore-keys: ${{ runner.os }}-${{ runner.arch }}-mp716-ccache-v1-${{ hashFiles('mp716-firmware-upgrade/config/openwrt.commit') }}-
+          key: mp716-ccache-v3-${{ steps.cache-key.outputs.toolchain }}-${{ steps.cache-key.outputs.week }}
+          restore-keys: mp716-ccache-v3-${{ steps.cache-key.outputs.toolchain }}-
 
       - name: Build and verify LAN and RAM images
         id: images
@@ -163,9 +212,10 @@ jobs:
           MP716_FACTORY_ROOT_PASSWORD_HASH: ${{ (inputs.production || inputs.offline_signing) && secrets.MP716_FACTORY_ROOT_PASSWORD_HASH || '' }}
           MP716_FACTORY_WEB_PASSWORD_HASH: ${{ (inputs.production || inputs.offline_signing) && secrets.MP716_FACTORY_WEB_PASSWORD_HASH || '' }}
           MP716_EXPORT_IMAGEBUILDER: ${{ (inputs.export_imagebuilder && '1') || '0' }}
+          MP716_EXPORT_WIREGUARD_RAM: ${{ (inputs.export_wireguard_ram && '1') || '0' }}
           CCACHE_COMPILERCHECK: content
-          CCACHE_MAXSIZE: 512Mi
-        run: MP716_CCACHE_DIR="$HOME/.cache/mp716-compiler-results" bash scripts/build-ci-images.sh
+          CCACHE_MAXSIZE: 1Gi
+        run: bash scripts/mp716-build-mode.sh auto
 
       - name: Report LAN and RAM build timings
         if: ${{ always() && !cancelled() }}
@@ -199,28 +249,70 @@ jobs:
           [ -f "$marker" ] && [ ! -L "$marker" ] && [ -O "$marker" ] || exit 0
           key=$(basename "$(dirname "$marker")")
           [[ "$key" =~ ^[0-9a-f]{64}$ ]] || exit 0
-          grep -Fxq 'schema=1' "$marker" || exit 0
+          grep -Fxq 'schema=2' "$marker" || exit 0
           grep -Fxq "cache_key=$key" "$marker" || exit 0
           grep -Fxq 'format=ELF32-LSB-MIPS' "$marker" || exit 0
           printf 'ready=true\n' >> "$GITHUB_OUTPUT"
 
       - name: Save verified toolchain even when a target image fails
+        id: save-toolchain
         if: ${{ always() && !cancelled() && steps.toolchain-cache.outputs.cache-hit != 'true' && steps.toolchain-ready.outputs.ready == 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v5
         with:
           path: |
-            ~/.cache/mp716-firmware/*/validated
-            ~/.cache/mp716-firmware/*/toolchain-verified
-            ~/.cache/mp716-firmware/*/openwrt/dl
-            ~/.cache/mp716-firmware/*/openwrt/build_dir/host
-            ~/.cache/mp716-firmware/*/openwrt/build_dir/toolchain-*
-            ~/.cache/mp716-firmware/*/openwrt/staging_dir/host
-            ~/.cache/mp716-firmware/*/openwrt/staging_dir/toolchain-*
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/toolchain-verified
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-lan
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-lan.config
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-ram
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-ram.config
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/host
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/toolchain-*
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/target-mipsel_24kc_musl_lan
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/target-mipsel_24kc_musl_ram
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/host
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/toolchain-*
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/target-mipsel_24kc_musl_lan
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/target-mipsel_24kc_musl_ram
           key: ${{ steps.toolchain-cache.outputs.cache-primary-key }}
 
+      - name: Save OpenWrt downloads
+        id: save-downloads
+        if: ${{ steps.downloads.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.cache/mp716-openwrt-downloads
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+
+      - name: Save compiler results
+        id: save-compiler-results
+        if: ${{ steps.compiler-results.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.cache/mp716-compiler-results
+          key: ${{ steps.compiler-results.outputs.cache-primary-key }}
+
+      - name: Inventory caches after save
+        if: ${{ always() && !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOLCHAIN_KEY: ${{ steps.toolchain-cache.outputs.cache-primary-key }}
+          DOWNLOAD_KEY: ${{ steps.downloads.outputs.cache-primary-key }}
+          CCACHE_KEY: ${{ steps.compiler-results.outputs.cache-primary-key }}
+          TOOLCHAIN_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
+          DOWNLOAD_HIT: ${{ steps.downloads.outputs.cache-hit }}
+          CCACHE_HIT: ${{ steps.compiler-results.outputs.cache-hit }}
+          TOOLCHAIN_SAVE: ${{ steps.save-toolchain.outcome }}
+          DOWNLOAD_SAVE: ${{ steps.save-downloads.outcome }}
+          CCACHE_SAVE: ${{ steps.save-compiler-results.outcome }}
+        run: |
+          mkdir -p build
+          python3 scripts/report-github-cache.py
+
       - name: Stage and verify stock 014 first-install candidate
-        if: ${{ !inputs.production || inputs.legacy_mp716upd }}
+        if: ${{ inputs.factory_install_014 && (!inputs.production || inputs.legacy_mp716upd) }}
         run: |
           set -euo pipefail
           python3 scripts/stage-factory-install.py build/payload.bin \
@@ -230,7 +322,7 @@ jobs:
           (cd build/factory-install-014 && sha256sum -c SHA256SUMS)
 
       - name: Upload stock 014 first-install candidate for internal testing
-        if: ${{ !inputs.production || inputs.legacy_mp716upd }}
+        if: ${{ inputs.factory_install_014 && (!inputs.production || inputs.legacy_mp716upd) }}
         uses: actions/upload-artifact@v4
         with:
           name: mp716-factory-install-014-UNVERIFIED-${{ github.sha }}
@@ -244,7 +336,7 @@ jobs:
 
       - name: Stage versioned MP716 release
         id: release
-        if: ${{ !inputs.production }}
+        if: ${{ !inputs.production && inputs.publish_layout }}
         run: |
           set -euo pipefail
           python3 scripts/stage-versioned-release.py --output build/publish --build-commit "$GITHUB_SHA" \
@@ -257,7 +349,7 @@ jobs:
 
       - name: Upload versioned MP716 release
         id: release-artifact
-        if: ${{ !inputs.production }}
+        if: ${{ !inputs.production && inputs.publish_layout }}
         uses: actions/upload-artifact@v4
         with:
           name: mp716-${{ steps.release.outputs.version }}-UNVERIFIED-${{ github.sha }}
@@ -265,7 +357,22 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      - name: Upload inspected LAN and RAM lab images
+        id: image-artifact
+        if: ${{ !inputs.production && !inputs.publish_layout }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-lan-ram-UNVERIFIED-${{ github.sha }}
+          path: |
+            mp716-firmware-upgrade/build/target-images/*-squashfs-sysupgrade.bin
+            mp716-firmware-upgrade/build/target-images/SHA256SUMS
+            mp716-firmware-upgrade/build/ram-images/*-initramfs-ram-web-kernel.bin
+            mp716-firmware-upgrade/build/ram-images/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+
       - name: Upload WireGuard RAM bundle
+        if: ${{ inputs.export_wireguard_ram }}
         uses: actions/upload-artifact@v4
         with:
           name: mp716-wireguard-ram-${{ github.sha }}
@@ -275,7 +382,7 @@ jobs:
 
       - name: Upload signed test container
         id: test-artifact
-        if: ${{ !inputs.production }}
+        if: ${{ !inputs.production && inputs.upload_test_container }}
         uses: actions/upload-artifact@v4
         with:
           name: mp716upd-${{ github.sha }}
@@ -286,7 +393,7 @@ jobs:
       - name: Report validations and downloads
         if: ${{ !inputs.production }}
         env:
-          RELEASE_URL: ${{ steps.release-artifact.outputs.artifact-url }}
+          RELEASE_URL: ${{ steps.release-artifact.outputs.artifact-url || steps.image-artifact.outputs.artifact-url }}
           TEST_URL: ${{ steps.test-artifact.outputs.artifact-url }}
         run: |
           {
@@ -295,7 +402,10 @@ jobs:
             grep -h '^ucode compile passed' \
               build/target-images/ucode-compile.log build/ram-images/ucode-compile.log | sed 's/^/- /'
             echo
-            printf -- '- [Versioned release](%s)\n- [Signed test container](%s)\n' "$RELEASE_URL" "$TEST_URL"
+            printf -- '- [Inspected lab images](%s)\n' "$RELEASE_URL"
+            if [ -n "$TEST_URL" ]; then
+              printf -- '- [Signed test container](%s)\n' "$TEST_URL"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload inspected inputs for production signing
@@ -326,6 +436,14 @@ jobs:
           path: mp716-firmware-upgrade/build/target-images/imagebuilder/
           if-no-files-found: error
           compression-level: 0
+
+      - name: Upload firmware build reports
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-build-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: mp716-firmware-upgrade/build/*-report.json
+          if-no-files-found: warn
 
       - name: Upload failure logs
         if: failure()
@@ -486,17 +604,65 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential file gettext gawk git libncurses-dev python3 python3-cryptography python3-setuptools qemu-user-static rsync unzip zstd
-      - name: Build and inspect complete sysupgrade image with Image Builder
+          printf 'JOBS=%s\n' "$(nproc)" >> "$GITHUB_ENV"
+      - name: Resolve pinned compiler cache identity
+        id: cache-key
+        run: |
+          echo "toolchain=$(bash scripts/openwrt-cache-key.sh)" >> "$GITHUB_OUTPUT"
+          echo "week=$(date -u +%G%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore OpenWrt downloads
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cache/mp716-openwrt-downloads
+          key: mp716-downloads-v1-${{ hashFiles('mp716-firmware-upgrade/config/openwrt*.commit', 'mp716-firmware-upgrade/openwrt-overlay/**') }}
+          restore-keys: mp716-downloads-v1-
+      - name: Restore shared OpenWrt build cache
+        id: toolchain-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/toolchain-verified
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-lan
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-lan.config
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-ram
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-ram.config
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/host
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/toolchain-*
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/target-mipsel_24kc_musl_lan
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/target-mipsel_24kc_musl_ram
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/host
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/toolchain-*
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/target-mipsel_24kc_musl_lan
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/target-mipsel_24kc_musl_ram
+          key: mp716-toolchain-v3-${{ steps.cache-key.outputs.toolchain }}
+      - name: Audit restored toolchain cache
+        run: |
+          mkdir -p build
+          bash scripts/audit-toolchain-cache.sh --json \
+            --actions-hit "${{ steps.toolchain-cache.outputs.cache-hit }}" \
+            --actions-key "${{ steps.toolchain-cache.outputs.cache-primary-key }}" \
+            | tee build/toolchain-cache-audit.json
+      - name: Cache OpenWrt compiler results
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cache/mp716-compiler-results
+          key: mp716-ccache-v3-${{ steps.cache-key.outputs.toolchain }}-${{ steps.cache-key.outputs.week }}
+          restore-keys: mp716-ccache-v3-${{ steps.cache-key.outputs.toolchain }}-
+      - name: Build fast LAN and RAM images with Image Builder baseline
         env:
           EXPECTED_SHA: ${{ inputs.imagebuilder_sha256 }}
         run: |
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$GITHUB_SHA")
-          bash scripts/build-imagebuilder.sh build/standalone-builder "$EXPECTED_SHA" build/quick-images
+          export MP716_BUILD_ROUTE=fast-imagebuilder
+          bash scripts/build-fast-firmware-package.sh build/standalone-builder "$EXPECTED_SHA"
       - name: Upload quick build for internal testing
         uses: actions/upload-artifact@v4
         with:
           name: mp716-imagebuilder-UNVERIFIED-${{ github.sha }}
-          path: mp716-firmware-upgrade/build/quick-images/
+          path: |
+            mp716-firmware-upgrade/build/target-images/
+            mp716-firmware-upgrade/build/ram-images/
+            mp716-firmware-upgrade/build/payload.bin
           if-no-files-found: error
           compression-level: 0
       - name: Keep quick build failure logs
