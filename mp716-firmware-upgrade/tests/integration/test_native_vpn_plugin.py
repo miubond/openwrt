@@ -1,6 +1,7 @@
 """Exercise the sectionless ELF ABI, not a strings-based version heuristic."""
 import binascii
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -330,9 +331,9 @@ class NativeVpnPluginTests(unittest.TestCase):
         self.assertEqual(release.read_json(target / 'release-manifest.json')['test_status'], 'UNVERIFIED')
 
     @unittest.skipUnless(BASH and Path(BASH).is_file(), 'bash not available')
-    def test_failed_build_or_abi_check_cannot_leave_old_validated_marker(self):
+    def test_failed_build_or_abi_check_cannot_leave_a_reusable_baseline(self):
         script = (ROOT / 'scripts/build-openwrt-cached.sh').read_text()
-        invalidate = 'rm -f -- "$cache/validated"'
+        invalidate = 'rm -f -- "$baseline"'
         build = 'bash "$project/scripts/build-openwrt-test.sh"'
         self.assertLess(script.index(invalidate), script.index(build))
         tail = script[script.index(build):]
@@ -340,18 +341,28 @@ class NativeVpnPluginTests(unittest.TestCase):
         for build_rc, check_rc in [(7, 0), (0, 2), (0, 0)]:
             with self.subTest(build_rc=build_rc, check_rc=check_rc), tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
                 root = Path(temporary)
-                marker = root / 'validated'
+                marker = root / 'baseline-ram'
                 marker.write_text('old image')
+                config = root / 'openwrt.config'
+                config.write_text('test configuration\n')
                 path = root.resolve().as_posix()
                 if len(path) > 1 and path[1] == ':':
                     path = '/' + path[0].lower() + path[2:]
                 harness = ('set -euo pipefail\ncache=' + shlex.quote(path) + '\nproject=' + shlex.quote(path) + '\ntree=' + shlex.quote(path) + '\n'
+                           'MP716_KEEP_BASELINE=1\nbaseline="$cache/baseline-ram"\nconfig_marker="$baseline.config"\n'
+                           'current=verified-inputs\n'
                            'bash() { return ' + str(build_rc) + '; }\n'
                            'python3() { return ' + str(check_rc) + '; }\n' + invalidate + '\n' + tail)
                 result = subprocess.run([BASH, '-c', harness, '--', '--ram-web', 'web', 'profile', path],
                                         capture_output=True, timeout=8)
                 self.assertEqual(result.returncode, build_rc or check_rc, result.stderr.decode(errors='replace'))
                 self.assertEqual(marker.exists(), build_rc == check_rc == 0)
+                if marker.exists():
+                    self.assertEqual(marker.read_text().strip(), 'verified-inputs')
+                    self.assertEqual(
+                        (root / 'baseline-ram.config').read_text().strip(),
+                        hashlib.sha256(config.read_bytes()).hexdigest(),
+                    )
 
 
 if __name__ == '__main__':

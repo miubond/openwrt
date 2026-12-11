@@ -105,8 +105,10 @@ class HostPackageSessionTests(unittest.TestCase):
     def test_guard_is_after_the_shared_lock_and_does_not_replace_target_cleanup(self):
         self.assertLess(CACHED.index('flock 9'), CACHED.index('# BEGIN HOSTPKG SESSION GUARD'))
         after = CACHED.split('# END HOSTPKG SESSION GUARD', 1)[1]
-        self.assertIn('rm -rf -- "$tree/files" "$tree/package/mp716-sysupgrade"', after)
+        self.assertIn('rm -rf -- "$tree/files"', after)
         self.assertIn('"$tree/bin/targets/ramips/mt76x8"', after)
+        builder = (ROOT / 'scripts/build-openwrt-test.sh').read_text()
+        self.assertIn('rsync -rc --perms --delete "$recipe/" "$package/"', builder)
 
     def test_each_build_invocation_exports_fresh_session_even_if_one_was_inherited(self):
         binary = self.root / 'bin'

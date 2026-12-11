@@ -70,16 +70,24 @@ PY
 cd "$tree"
 
 # The release pins packages in feeds.conf.default. Never follow a moving feed.
-packages_pin=093d551675b1119a06ef224d419905e8d6b2af1a
+packages_pin=$(cat "$project/config/openwrt-packages.commit")
+[[ "$packages_pin" =~ ^[0-9a-f]{40}$ ]]
 grep -Fxq "src-git packages https://git.openwrt.org/feed/packages.git^$packages_pin" feeds.conf.default
 [ ! -e feeds.conf ] || { echo "Custom feed overrides are not allowed." >&2; exit 2; }
-if [ "${MP716_USE_PINNED_FEEDS:-0}" = 1 ]; then
-	[ "$(git -C feeds/packages rev-parse HEAD)" = "$packages_pin" ] || {
-		echo "The offline build requires the pinned packages feed." >&2; exit 2;
-	}
-	./scripts/feeds update -i packages
+if [ "$(git -C feeds/packages rev-parse HEAD 2>/dev/null || true)" = "$packages_pin" ]; then
+	[ -s feeds/packages.index ] || ./scripts/feeds update -i packages
+elif [ "${MP716_USE_PINNED_FEEDS:-0}" = 1 ]; then
+	echo "The offline build requires the pinned packages feed." >&2
+	exit 2
 else
-	./scripts/feeds update packages
+	if ! ./scripts/feeds update packages; then
+		# The official mirror carries the same commit; validate it before using
+		# the locally generated index. Never replace the pin with a branch.
+		git init -q feeds/packages
+		git -C feeds/packages fetch --depth 1 https://github.com/openwrt/packages.git "$packages_pin"
+		git -C feeds/packages checkout --detach "$packages_pin"
+		./scripts/feeds update -i packages
+	fi
 fi
 [ "$(git -C feeds/packages rev-parse HEAD)" = "$packages_pin" ] || {
 	echo "Unexpected packages feed commit." >&2; exit 2;
@@ -94,7 +102,10 @@ if [ -n "$web_input" ]; then
 	tc_patch=package/network/utils/iproute2/patches/910-mp716-tc-tiny-size.patch
 	install -D -m 0644 "$project/openwrt-overlay/$tc_patch" "$tree/$tc_patch"
 	xz_patch=tools/squashfs4/patches/910-mp716-xz-contexts.patch
-	install -D -m 0644 "$project/openwrt-overlay/$xz_patch" "$tree/$xz_patch"
+	if ! cmp -s "$project/openwrt-overlay/$xz_patch" "$tree/$xz_patch"; then
+		install -D -m 0644 "$project/openwrt-overlay/$xz_patch" "$tree/$xz_patch"
+	fi
+	touch -d "@$(git show -s --format=%ct "$pin")" "$tree/$xz_patch"
 
 	dropbear_patch=package/network/services/dropbear/patches/990-mp716-lan-auth.patch
 	install -D -m 0644 "$project/openwrt-overlay/$dropbear_patch" "$tree/$dropbear_patch"
@@ -162,10 +173,15 @@ grep -Fxq "$include" target/linux/ramips/image/mt76x8.mk ||
 	printf '\n%s\n' "$include" >> target/linux/ramips/image/mt76x8.mk
 
 package="$tree/package/mp716-sysupgrade"
+recipe=$(mktemp -d)
+trap 'rm -rf -- "$recipe"' EXIT
+cp -R "$project/integration/openwrt-package/." "$recipe/"
+sed -i 's/\r$//' "$recipe/Makefile" "$recipe/files/usr/sbin/mp716-sysupgrade" \
+	"$recipe/files/etc/init.d/mp716-sysupgrade"
 mkdir -p "$package"
-cp -R "$project/integration/openwrt-package/." "$package/"
-sed -i 's/\r$//' "$package/Makefile" "$package/files/usr/sbin/mp716-sysupgrade" \
-	"$package/files/etc/init.d/mp716-sysupgrade"
+rsync -rc --perms --delete "$recipe/" "$package/"
+rm -rf -- "$recipe"
+trap - EXIT
 export MP716_SOURCE_DIR="$project"
 export MP716_IMAGE_PROFILE="$profile"
 
@@ -177,6 +193,19 @@ CONFIG_TARGET_ramips_mt76x8=y
 CONFIG_TARGET_ramips_mt76x8_DEVICE_yunxm_mp716=y
 CONFIG_PACKAGE_mp716-sysupgrade=y
 CONFIG
+baseline_profile=${MP716_BASELINE_PROFILE:-}
+target_output=bin
+target_suffix=
+case "$baseline_profile" in
+	lan|ram)
+		target_output="bin-$baseline_profile"
+		target_suffix="_$baseline_profile"
+		printf 'CONFIG_BUILD_SUFFIX="%s"\nCONFIG_BINARY_FOLDER="%s"\n' \
+			"$baseline_profile" "$tree/$target_output" >> .config
+		;;
+	'') ;;
+	*) echo "Invalid baseline profile." >&2; exit 2 ;;
+esac
 if [ -n "${MP716_CCACHE_DIR:-}" ]; then
 	mkdir -p "$MP716_CCACHE_DIR"
 	printf 'CONFIG_CCACHE=y\nCONFIG_CCACHE_DIR="%s"\n' "$MP716_CCACHE_DIR" >> .config
@@ -249,6 +278,21 @@ CONFIG
 
 fi
 make defconfig 2>&1 | tee "$output/defconfig.log"
+if [ -n "$baseline_profile" ]; then
+	grep -Fxq "CONFIG_BUILD_SUFFIX=\"$baseline_profile\"" .config
+	grep -Fxq "CONFIG_BINARY_FOLDER=\"$tree/$target_output\"" .config
+fi
+if [ -n "$baseline_profile" ] && [ -n "${MP716_BASELINE_CONFIG_SHA256:-}" ] &&
+	[ "$(sha256sum < .config | cut -d ' ' -f1)" != "$MP716_BASELINE_CONFIG_SHA256" ]; then
+	if [ "${MP716_BUILD_MODE:-auto}" = fast-firmware ]; then
+		echo 'MP716 build plan: requested=fast-firmware effective=rejected reason=resolved_config_changed' >&2
+		exit 2
+	fi
+	echo "MP716 build plan: requested=${MP716_BUILD_MODE:-auto} effective=full-build reason=resolved_config_changed"
+	rm -rf -- "$tree/build_dir/target-mipsel_24kc_musl$target_suffix" \
+		"$tree/staging_dir/target-mipsel_24kc_musl$target_suffix" "$tree/$target_output"
+	export MP716_EFFECTIVE_MODE=full-build
+fi
 # Preserve the resolved configuration even if a required dependency was dropped.
 cp .config "$output/openwrt.config"
 required_config=(CONFIG_TARGET_ramips_mt76x8_DEVICE_yunxm_mp716 CONFIG_PACKAGE_mp716-sysupgrade
@@ -302,16 +346,44 @@ for required in "${required_config[@]}"; do
 done
 
 jobs=${JOBS:-2}
-make -j"$jobs" download V=s 2>&1 | tee "$output/download.log"
-make -j"$jobs" V=s 2>&1 | tee "$output/build.log"
+apk_snapshot() {
+	if [ -d "$target_output" ]; then
+		find "$target_output" -type f -name '*.apk' -printf '%P\t%T@\t%s\n' | LC_ALL=C sort
+	fi
+}
+make_options=()
+if [ -n "${MP716_DOWNLOAD_DIR:-}" ]; then
+	mkdir -p -- "$MP716_DOWNLOAD_DIR"
+	make_options+=("DL_DIR=$(realpath "$MP716_DOWNLOAD_DIR")")
+fi
+gcc_version=$(sed -n 's/^gcc=//p' "$project/config/openwrt-toolchain.conf")
+binutils_version=$(sed -n 's/^binutils=//p' "$project/config/openwrt-toolchain.conf")
+for expected in 'CONFIG_TARGET_ARCH_PACKAGES="mipsel_24kc"' 'CONFIG_USE_MUSL=y' \
+	"CONFIG_GCC_VERSION=\"$gcc_version\"" "CONFIG_BINUTILS_VERSION=\"$binutils_version\""; do
+	grep -Fxq "$expected" .config || { echo "Unexpected toolchain config: $expected" >&2; exit 2; }
+done
+if [ "${MP716_EFFECTIVE_MODE:-}" = fast-firmware ]; then
+	echo 'OpenWrt downloads skipped: verified compiled inputs are unchanged' > "$output/download.log"
+else
+	TIMEFORMAT='OpenWrt downloads elapsed: %3R s'
+	{ time make "${make_options[@]}" -j"$jobs" download V=s; } 2>&1 | tee "$output/download.log"
+fi
+TIMEFORMAT='OpenWrt make elapsed: %3R s'
+apk_snapshot > "$output/apks-before.txt"
+{ time make "${make_options[@]}" -j"$jobs" V=s; } 2>&1 | tee "$output/build.log"
+apk_snapshot > "$output/apks-after.txt"
+LC_ALL=C comm -13 "$output/apks-before.txt" "$output/apks-after.txt" |
+	cut -f1 > "$output/rebuilt-apks.txt"
 if [ -n "${MP716_CCACHE_DIR:-}" ]; then
 	if ! CCACHE_DIR="$MP716_CCACHE_DIR" staging_dir/host/bin/ccache --show-log-stats > "$output/ccache.log"; then
 		echo 'Unable to report OpenWrt compiler cache statistics' >&2
 	fi
 fi
 
-target=bin/targets/ramips/mt76x8
+target="$target_output/targets/ramips/mt76x8"
 shopt -s nullglob
+target_dir="build_dir/target-mipsel_24kc_musl$target_suffix"
+[ -d "$target_dir" ] || { echo 'Unable to identify target build directory.' >&2; exit 2; }
 sysupgrade=("$target"/*-yunxm_mp716-squashfs-sysupgrade.bin)
 initramfs=("$target"/*-yunxm_mp716-initramfs-kernel.bin)
 wireless_entries=(usr/sbin/wpad lib/firmware/mt7628_e1.bin lib/firmware/mt7628_e2.bin)
@@ -319,7 +391,7 @@ network_entries=(sbin/swconfig sbin/fw4 usr/sbin/nft usr/sbin/dnsmasq
 	usr/sbin/miniupnpd etc/init.d/miniupnpd etc/config/firewall etc/config/upnpd)
 source "$project/scripts/check-native-rootfs.sh"
 export_wireguard_ram_bundle() {
-	local roots=(build_dir/target-*/root-ramips) linux_dirs root kver stage
+	local roots=("$target_dir"/root-ramips) linux_dirs root kver stage
 	[ "${#roots[@]}" -eq 1 ] || { echo "Missing target rootfs staging directory." >&2; return 2; }
 	root=${roots[0]}
 	kver=$(basename "$root"/lib/modules/*)
@@ -330,7 +402,7 @@ export_wireguard_ram_bundle() {
 		\( -name 'wireguard.ko' -o -name '*curve25519*.ko' -o -name '*chacha*.ko' -o -name '*poly1305*.ko' \
 		-o -name 'udp_tunnel.ko' -o -name 'ip6_udp_tunnel.ko' -o -name '*blake2s*.ko' \) -exec cp {} "$stage/modules/" \;
 	[ -f "$stage/modules/wireguard.ko" ] || { echo "Missing wireguard.ko in target rootfs." >&2; return 2; }
-	linux_dirs=(build_dir/target-*/linux-ramips_mt76x8/linux-*/)
+	linux_dirs=("$target_dir"/linux-ramips_mt76x8/linux-*/)
 	{
 		echo "kernel=$kver"
 		echo "vermagic=$(grep -ao 'vermagic=[^[:cntrl:]]*' "$stage/modules/wireguard.ko" | head -n1 | cut -d= -f2-)"
@@ -340,9 +412,8 @@ export_wireguard_ram_bundle() {
 	tar -C "$output" -czf "$output/wireguard-ram-$kver.tgz" wireguard-ram
 	rm -rf "$stage"
 }
-export_wireguard_ram_bundle
 if [ -n "$web_input" ]; then
-	compilers=(build_dir/target-*/linux-ramips_mt76x8/linux-*/scripts/dtc/dtc)
+	compilers=("$target_dir"/linux-ramips_mt76x8/linux-*/scripts/dtc/dtc)
 	[ "${#compilers[@]}" -eq 1 ] || { echo "Missing kernel device tree compiler." >&2; exit 2; }
 	linux_dir=${compilers[0]%/scripts/dtc/dtc}
 	"${compilers[0]}" -q -I dtb -O dts \
@@ -354,7 +425,7 @@ if [ "$serial_rx" -eq 1 ]; then
 		echo "Expected only the MP716 initramfs image." >&2
 		exit 2
 	}
-	archives=(build_dir/target-*/linux-ramips_mt76x8/linux-*/usr/initramfs_data.cpio)
+	archives=("$target_dir"/linux-ramips_mt76x8/linux-*/usr/initramfs_data.cpio)
 	[ "${#archives[@]}" -eq 1 ] || { echo "Missing MP716 initramfs CPIO archive." >&2; exit 2; }
 	staging_dir/host/bin/cpio -it < "${archives[0]}" > "$output/initramfs-files.txt"
 	entries=(usr/bin/rx sbin/sysupgrade usr/libexec/validate_firmware_image "${wireless_entries[@]}" "${network_entries[@]}")
@@ -376,6 +447,11 @@ if [ "$serial_rx" -eq 1 ]; then
 		check_native_rootfs "$output/native-rootfs-files.txt" ''
 		staging_dir/host/bin/cpio -itv < "${archives[0]}" > "$output/native-rootfs-modes.txt"
 		check_native_rootfs_access "$output/native-rootfs-modes.txt" ''
+		if [ -n "${MP716_WEB_RELEASE_REPORT:-}" ]; then
+			python3 "$project/scripts/inspect-built-rootfs.py" "${initramfs[0]}" \
+				--cpio "${archives[0]}" --embedded "${archives[0]%/*}/initramfs_inc_data" \
+				--web-report "$MP716_WEB_RELEASE_REPORT" --output "$output/rootfs-manifest.json"
+		fi
 		if [ "${MP716_REQUIRE_UCODE_COMPILE:-0}" = 1 ]; then
 			bash "$project/scripts/check-target-ucode.sh" initramfs staging_dir/host/bin/cpio "${archives[0]}" \
 				2>&1 | tee "$output/ucode-compile.log"
@@ -440,6 +516,8 @@ if [ "$lan_candidate" -eq 1 ]; then
 		python3 "$project/scripts/verify-joint-image.py" "${sysupgrade[0]}" "$unsquashfs" \
 			--web-report "$MP716_WEB_RELEASE_REPORT" --staged-root "$tree/files" \
 			--report "$output/joint-image.json"
+		python3 "$project/scripts/inspect-built-rootfs.py" "${sysupgrade[0]}" --unsquashfs "$unsquashfs" \
+			--output "$output/rootfs-manifest.json"
 	fi
 	if [ "${MP716_REQUIRE_UCODE_COMPILE:-0}" = 1 ]; then
 		bash "$project/scripts/check-target-ucode.sh" sysupgrade "$unsquashfs" "${sysupgrade[0]}" "$offset" \
@@ -463,6 +541,9 @@ cp .config "$output/openwrt.config"
 names=("${images[@]##*/}")
 (cd "$output" && sha256sum "${names[@]}" > SHA256SUMS)
 python3 "$project/scripts/record-test-build.py" "$output" "$pin" sysupgrade
+if [ "$lan_candidate" -eq 1 ] && [ "${MP716_EXPORT_WIREGUARD_RAM:-0}" = 1 ]; then
+	export_wireguard_ram_bundle
+fi
 if [ "$lan_candidate" -eq 1 ] && [ "${MP716_EXPORT_IMAGEBUILDER:-0}" = 1 ]; then
 	builders=("$target"/*-imagebuilder-*.tar.zst)
 	[ "${#builders[@]}" -eq 1 ] || { echo "Missing standalone MP716 Image Builder." >&2; exit 2; }
