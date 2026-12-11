@@ -27,6 +27,24 @@ def script(name):
 
 
 class JointReleaseTests(unittest.TestCase):
+    def test_unified_upgrade_gate_checks_the_dispatched_apply_module(self):
+        gate = script("verify-joint-image")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def stage(name, content):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+
+            source = ROOT / "integration/ram-web"
+            stage("usr/sbin/mp716-upgraded", b'"unified_bin"')
+            stage("usr/share/mp716/firmware-apply.uc", (source / "firmware-apply.uc").read_bytes())
+            self.assertFalse(gate.supports_unified_upgrade(root))
+            stage("usr/share/mp716/httpd.uc", (source / "httpd.uc").read_bytes())
+            self.assertTrue(gate.supports_unified_upgrade(root))
+            stage("usr/share/mp716/firmware-apply.uc", b"export function apply_firmware_job() {}")
+            self.assertFalse(gate.supports_unified_upgrade(root))
+
     def test_stock_candidate_can_be_retried_without_overwriting_existing_files(self):
         stage = script("stage-factory-install")
         with tempfile.TemporaryDirectory() as tmp:
