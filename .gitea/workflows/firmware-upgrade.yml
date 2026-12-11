@@ -1,5 +1,5 @@
 # 自托管 Gitea Runner，检出方式对齐 gim 的 deploy.yml。
-# 单 job：编译、测试、构建 MP716 两种目标镜像并整理版本化产物。
+# 单 job：编译、测试并构建 MP716 两种目标镜像。按需生成专项产物。
 # 不 sudo mkdir/chown，不拷贝到网站目录，不重启服务，不写路由器 Flash。
 # 生产签名私钥不在这个工作流里使用。
 
@@ -19,10 +19,30 @@ on:
     paths-ignore:
       - 'mp716-firmware-upgrade/web/**'
       - 'mp716-firmware-upgrade/docs/**'
+      - 'mp716-firmware-upgrade/config/native-web-*.patch'
+      - 'mp716-firmware-upgrade/scripts/build-release-web.sh'
+      - 'mp716-firmware-upgrade/scripts/firmware_web_profile.py'
+      - 'mp716-firmware-upgrade/scripts/vite.firmware.mjs'
   workflow_dispatch:
     inputs:
       build_only:
         description: "仅打包合成测试载荷，跳过目标镜像构建"
+        type: boolean
+        default: false
+      factory_install_014:
+        description: "额外生成原厂 014 首装测试镜像"
+        type: boolean
+        default: false
+      publish_layout:
+        description: "整理完整的版本化测试产物目录"
+        type: boolean
+        default: false
+      export_wireguard_ram:
+        description: "从 LAN 镜像导出原厂 RAM 测试使用的 WireGuard 模块"
+        type: boolean
+        default: false
+      upload_test_container:
+        description: "上传已验签的测试容器"
         type: boolean
         default: false
 
@@ -138,10 +158,39 @@ jobs:
       - name: Build MP716 OpenWrt target images
         if: ${{ github.event_name == 'push' || !inputs.build_only }}
         timeout-minutes: 300
+        env:
+          MP716_CCACHE_DIR: ${{ github.workspace }}/.mp716-ccache
+          MP716_REQUIRE_UCODE_COMPILE: '1'
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 2G
+          MP716_KEEP_BASELINE: ${{ vars.MP716_KEEP_BASELINE || '0' }}
+          MP716_EXPORT_WIREGUARD_RAM: ${{ (inputs.export_wireguard_ram && '1') || '0' }}
         run: |
           set -euo pipefail
           cd "${{ steps.repo.outputs.project }}"
-          bash scripts/build-ci-images.sh
+          mkdir -p "${{ github.workspace }}/.mp716-ccache"
+          bash scripts/mp716-build-mode.sh auto
+
+      - name: Stage and verify stock 014 first-install candidate
+        if: ${{ inputs.factory_install_014 && !inputs.build_only }}
+        env:
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd "${{ steps.repo.outputs.project }}"
+          python3 scripts/stage-factory-install.py build/payload.bin \
+            --inspection build/target-images/joint-image.json --build-commit "$SOURCE_COMMIT" \
+            --version "$(cat config/firmware.version)" --output build/factory-install-014
+          (cd build/factory-install-014 && sha256sum -c SHA256SUMS)
+
+      - name: Upload stock 014 first-install candidate for internal testing
+        if: ${{ inputs.factory_install_014 && !inputs.build_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-factory-install-014-UNVERIFIED-${{ github.sha }}
+          path: ${{ steps.repo.outputs.project }}/build/factory-install-014/
+          if-no-files-found: error
+          compression-level: 0
 
       - name: Package test container
         shell: bash
@@ -152,7 +201,7 @@ jobs:
 
       - name: Stage versioned MP716 release
         id: release
-        if: ${{ github.event_name == 'push' || !inputs.build_only }}
+        if: ${{ inputs.publish_layout && !inputs.build_only }}
         env:
           SOURCE_COMMIT: ${{ github.sha }}
         run: |
@@ -167,7 +216,7 @@ jobs:
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
       - name: Upload versioned MP716 release
-        if: ${{ github.event_name == 'push' || !inputs.build_only }}
+        if: ${{ inputs.publish_layout && !inputs.build_only }}
         uses: actions/upload-artifact@v4
         with:
           name: mp716-${{ steps.release.outputs.version }}-UNVERIFIED-${{ github.sha }}
@@ -175,7 +224,39 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      - name: Upload inspected LAN and RAM lab images
+        if: ${{ !inputs.build_only && !inputs.publish_layout }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-lan-ram-UNVERIFIED-${{ github.sha }}
+          path: |
+            ${{ steps.repo.outputs.project }}/build/target-images/*-squashfs-sysupgrade.bin
+            ${{ steps.repo.outputs.project }}/build/target-images/SHA256SUMS
+            ${{ steps.repo.outputs.project }}/build/ram-images/*-initramfs-ram-web-kernel.bin
+            ${{ steps.repo.outputs.project }}/build/ram-images/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload WireGuard RAM bundle
+        if: ${{ inputs.export_wireguard_ram && !inputs.build_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-wireguard-ram-${{ github.sha }}
+          path: ${{ steps.repo.outputs.project }}/build/target-images/wireguard-ram-*.tgz
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload build efficiency reports
+        if: ${{ github.event_name == 'push' || !inputs.build_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-build-reports-${{ github.sha }}
+          path: ${{ steps.repo.outputs.project }}/build/*-report.json
+          if-no-files-found: ignore
+          compression-level: 0
+
       - name: Upload test package
+        if: ${{ inputs.build_only || inputs.upload_test_container }}
         uses: actions/upload-artifact@v4
         with:
           name: mp716upd-${{ github.sha }}
@@ -206,6 +287,7 @@ jobs:
             ${{ steps.repo.outputs.project }}/build/ram-images/*.json
             ${{ steps.repo.outputs.project }}/build/target-images/*.json
             ${{ steps.repo.outputs.project }}/build/ci-release/*.json
+            ${{ steps.repo.outputs.project }}/build/*-report.json
           if-no-files-found: ignore
 
       - name: Cleanup build directory
@@ -218,4 +300,4 @@ jobs:
           if [ -d build ]; then
             rm -rf build
           fi
-          echo "清理完成"
+          echo "清理完成（保留 ${{ github.workspace }}/.mp716-ccache 与 ~/.cache/mp716-firmware 工具链缓存）"

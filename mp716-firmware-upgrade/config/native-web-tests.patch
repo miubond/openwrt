@@ -10,7 +10,7 @@
 +++ b/src/pages/advanced/WireGuardPages.spec.ts
 @@ -103,5 +103,5 @@
    })
- 
+
 -  it('shows live tunnel fields inside details only when connected', async () => {
 +  it('shows tunnel health while keeping the cloud endpoint hidden', async () => {
      api.getWireGuardStatus.mockResolvedValue({ ok: true, data: client() })
@@ -47,3 +47,29 @@
 +    })
      expect(request).not.toHaveBeenCalled()
    })
+diff --git a/src/nav.spec.ts b/src/nav.spec.ts
+--- a/src/nav.spec.ts
++++ b/src/nav.spec.ts
+@@ -20,13 +20,18 @@
+     ])
+   })
+
+-  it('redirects retired VPN bookmarks and default advanced links to smart acceleration', async () => {
+-    const { default: router } = await import('./router')
+-    for (const suffix of ['pptp', 'pptpd', 'xl2tp', 'xl2tpd', 'users', 'status']) {
++  it.each(['pptp', 'pptpd', 'xl2tp', 'xl2tpd', 'users', 'status'])(
++    'redirects retired VPN bookmark %s to smart acceleration',
++    async (suffix) => {
++      const { default: router } = await import('./router')
+       const path = `/advanced/vpn/${suffix}`
+       expect(findNavChildByPath(path)).toBeNull()
+       expect(router.resolve(path).matched.at(-1)?.redirect).toBe('/advanced/vpn/wireguard-client')
+-    }
++    },
++  )
++
++  it('resolves native VPN entrypoints and redirects their section landing pages', async () => {
++    const { default: router } = await import('./router')
+     for (const path of ['/advanced', '/advanced/vpn']) {
+       expect(router.resolve(path).matched.at(-1)?.redirect).toBe('/advanced/vpn/wireguard-client')
+     }

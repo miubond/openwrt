@@ -95,6 +95,7 @@ def release(inputs, public_path, key, output, *, unified_candidate=None):
     web_profile_hash = profile_digest()
     require(inspected.get("firmware_web_profile_sha256") == web_profile_hash,
             "Inspected Vue build does not match the release Web profile")
+    rootfs_manifests = {}
     for image, directory, kind in ((sysupgrade, lan, "sysupgrade"), (initramfs, ram, "initramfs")):
         abi = read_json(directory / "vpn-plugin-abi-report.json")
         delivery = abi["delivery"]
@@ -107,6 +108,16 @@ def release(inputs, public_path, key, output, *, unified_candidate=None):
                 "Missing OpenVPN and WireGuard verification for " + image.name)
         require("ucode compile passed" in (directory / "ucode-compile.log").read_text(encoding="utf-8"),
                 f"Missing target ucode compile check for {image.name}")
+        rootfs = read_json(directory / "rootfs-manifest.json")
+        require(rootfs["image"] == image.name and rootfs["image_sha256"] == digest(image)
+                and rootfs["bytes"] == image.stat().st_size and rootfs["firmware_version"] == version
+                and rootfs["layout"]["kernel_crc32"] == "passed" and rootfs["packages"],
+                f"Missing or invalid inspected rootfs manifest for {image.name}")
+        if kind == "initramfs":
+            require(rootfs["layout"]["uimage_header_crc32"] == "passed"
+                    and rootfs["layout"]["asset_count"] == inspected["web_files"],
+                    "RAM image header or Vue asset count differs from inspection")
+        rootfs_manifests[kind] = rootfs
     public = load_public_key(public_path)
     require(public == (lan / "sysupgrade-upgrade.pub").read_bytes() == (ram / "ram-upgrade.pub").read_bytes(),
             "Embedded release key differs from the trusted signing key")
@@ -183,10 +194,12 @@ def release(inputs, public_path, key, output, *, unified_candidate=None):
             manifest["production_flash_allowed"] = False
             manifest["upload_entrypoints"] = {"stock_014_web": "UNVERIFIED", "native_web": "UNVERIFIED"}
         manifest_path = stage / "build-manifest.json"
+        packages_path = stage / "firmware-package-manifest.json"
+        packages_path.write_text(json.dumps(rootfs_manifests, indent=2) + "\n", encoding="utf-8")
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         (stage / "SHA256SUMS").write_text(
             "".join(f"{item['sha256']}  {item['name']}\n" for item in files)
-            + f"{digest(manifest_path)}  {manifest_path.name}\n", encoding="ascii",
+            + "".join(f"{digest(path)}  {path.name}\n" for path in (manifest_path, packages_path)), encoding="ascii",
         )
         shutil.copyfile(inputs / "target-device.profile", stage / "device.profile")
         shutil.copyfile(lan / "openwrt.config", stage / "openwrt.config")

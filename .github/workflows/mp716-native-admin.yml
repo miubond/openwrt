@@ -111,10 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/native-admin-web-logs
-          python3 scripts/sync-web-reference.py 2>&1 | tee build/native-admin-web-logs/source.log
-          npm ci --prefix web --no-audit --no-fund 2>&1 | tee build/native-admin-web-logs/npm-ci.log
-          npm test --prefix web 2>&1 | tee build/native-admin-web-logs/page-tests.log
-          npm run --prefix web build:openwrt -- --config ../scripts/vite.firmware.mjs 2>&1 | tee build/native-admin-web-logs/build.log
+          bash scripts/mp716-build-mode.sh web-only 2>&1 | tee build/native-admin-web-logs/build.log
           python3 web/tests/test-native-web-package.py 2>&1 | tee build/native-admin-web-logs/package-tests.log
       - name: Preserve native page logs
         if: always()

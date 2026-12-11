@@ -1,0 +1,128 @@
+diff --git a/src/api/types.ts b/src/api/types.ts
+--- a/src/api/types.ts
++++ b/src/api/types.ts
+@@ -407,6 +407,7 @@
+
+ /** 原生首页快照：一次 HTTP 往返，避免重复 hosts() / stations() */
+ export interface HomeDashboard {
++  terminalInternetRestricted?: boolean
+   system: SystemInfo
+   wan: WanStatus
+   wifi: WifiStatus
+diff --git a/src/i18n/locales/en.ts b/src/i18n/locales/en.ts
+--- a/src/i18n/locales/en.ts
++++ b/src/i18n/locales/en.ts
+@@ -348,6 +348,7 @@
+     physicalMappingUnverified: 'Port roles are unverified; P0–P4 are switch port indices',
+     topology: 'Network Topology',
+     runningOk: 'Network is healthy',
++    terminalInternetRestricted: 'Client internet access is restricted',
+     diagnose: 'Diagnose',
+     internet: 'Internet',
+     router: 'MP716 Router',
+diff --git a/src/i18n/locales/zh-CN.ts b/src/i18n/locales/zh-CN.ts
+--- a/src/i18n/locales/zh-CN.ts
++++ b/src/i18n/locales/zh-CN.ts
+@@ -345,6 +345,7 @@
+     physicalMappingUnverified: '端口角色待核验；P0–P4 为交换机编号',
+     topology: '网络拓扑',
+     runningOk: '当前网络运行正常',
++    terminalInternetRestricted: '终端已限制上网',
+     diagnose: '网络诊断',
+     internet: 'Internet',
+     router: 'MP716 路由器',
+diff --git a/src/i18n/locales/zh-TW.ts b/src/i18n/locales/zh-TW.ts
+--- a/src/i18n/locales/zh-TW.ts
++++ b/src/i18n/locales/zh-TW.ts
+@@ -342,6 +342,7 @@
+     physicalMappingUnverified: '連接埠角色待驗證；P0–P4 為交換器編號',
+     topology: '網路拓撲',
+     runningOk: '目前網路運行正常',
++    terminalInternetRestricted: '終端已限制上網',
+     diagnose: '網路診斷',
+     internet: 'Internet',
+     router: 'MP716 路由器',
+diff --git a/src/pages/DashboardPage.vue b/src/pages/DashboardPage.vue
+--- a/src/pages/DashboardPage.vue
++++ b/src/pages/DashboardPage.vue
+@@ -32,6 +32,7 @@
+ const devicesLoading = ref(false)
+ const system = ref<SystemStatusView | null>(null)
+ const wan = ref<WanStatusView | null>(null)
++const terminalInternetRestricted = ref(false)
+ const wifi = ref<WifiStatusView | null>(null)
+ const physicalPorts = ref<PhysicalPortStatus[]>([])
+ const devices = ref<DeviceView[]>([])
+@@ -153,6 +154,7 @@
+       }
+       system.value = toSystemStatusView(data.system, st)
+       wan.value = toWanStatusView(data.wan)
++      terminalInternetRestricted.value = data.terminalInternetRestricted === true
+       wifi.value = toWifiStatusView(data.wifi)
+       physicalPorts.value = data.physicalPorts
+       devices.value = data.devices.map(toDeviceView)
+@@ -176,6 +178,9 @@
+     }
+   }
+
++  if (seq !== loadSeq) return
++  terminalInternetRestricted.value = false
++
+   /** 各接口独立落地：谁先返回谁先填卡片，不再整页等齐 */
+   const infoTask = api.getSystemInfo().then((res) => {
+     if (seq !== loadSeq) return
+@@ -289,7 +294,9 @@
+     <template v-else-if="showShell">
+       <UiCard class="mb topo-card" icon="network" :title="t('dashboard.topology')">
+         <template #extra>
+-          <span v-if="ready" class="pill ok topo-status">{{ t('dashboard.runningOk') }}</span>
++          <span v-if="ready" class="pill topo-status" :class="terminalInternetRestricted ? 'warn' : 'ok'" role="status">
++            {{ t(terminalInternetRestricted ? 'dashboard.terminalInternetRestricted' : 'dashboard.runningOk') }}
++          </span>
+           <span v-else class="skel skel-pill" aria-hidden="true" />
+         </template>
+         <template #actions>
+diff --git a/src/pages/DashboardPhysicalPorts.spec.ts b/src/pages/DashboardPhysicalPorts.spec.ts
+--- a/src/pages/DashboardPhysicalPorts.spec.ts
++++ b/src/pages/DashboardPhysicalPorts.spec.ts
+@@ -32,6 +32,7 @@
+ let wrapper: ReturnType<typeof mount>
+ afterEach(() => {
+   wrapper?.unmount()
++  Reflect.deleteProperty(api, 'getHomeDashboard')
+   vi.resetAllMocks()
+ })
+ async function open(
+@@ -89,6 +90,32 @@
+   wrapper = mount(DashboardPage, { global: { plugins: [createPinia()] } })
+   await flushPromises()
+ }
++it('shows the applied client cutoff and returns to normal while WAN stays connected', async () => {
++  await open(true)
++  const data = {
++    system: (await api.getSystemInfo()).data,
++    wan: (await api.getWanStatus()).data,
++    wifi: (await api.getWifiStatus()).data,
++    physicalPorts: [],
++    devices: [],
++  }
++  Object.assign(api, { getHomeDashboard: vi.fn()
++    .mockResolvedValueOnce({ data: { ...data, terminalInternetRestricted: true } })
++    .mockResolvedValueOnce({ data: { ...data, terminalInternetRestricted: false } }) })
++
++  wrapper.unmount()
++  wrapper = mount(DashboardPage, { global: { plugins: [createPinia()] } })
++  await flushPromises()
++  expect(wrapper.get('.topo-status.warn').text()).toBe('dashboard.terminalInternetRestricted')
++  expect(wrapper.get('.topo .node .pill').text()).toBe('common.connected')
++
++  wrapper.unmount()
++  wrapper = mount(DashboardPage, { global: { plugins: [createPinia()] } })
++  await flushPromises()
++  expect(wrapper.get('.topo-status.ok').text()).toBe('dashboard.runningOk')
++  expect(wrapper.get('.topo .node .pill').text()).toBe('common.connected')
++})
++
+ it('leaves the loading slots unlabeled and renders the chassis order from the response', async () => {
+   let reportPorts!: (result: { data: PhysicalPortStatus[] }) => void
+   const pending = new Promise<{ data: PhysicalPortStatus[] }>((resolve) => { reportPorts = resolve })
