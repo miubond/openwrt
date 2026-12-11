@@ -49,7 +49,7 @@ jobs:
       - name: Test and build native Web only
         run: |
           set -euo pipefail
-          bash scripts/build-release-web.sh --web-package build/web-release 2>&1 | tee build/web-logs/build.log
+          bash scripts/mp716-build-mode.sh web-only --web-package build/web-release 2>&1 | tee build/web-logs/build.log
           python3 web/tests/test-native-web-package.py 2>&1 | tee build/web-logs/package-tests.log
       - name: Package static assets with source provenance
         run: |

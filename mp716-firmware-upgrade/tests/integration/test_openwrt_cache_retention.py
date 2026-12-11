@@ -34,21 +34,58 @@ class OpenWrtCacheRetentionTests(unittest.TestCase):
         inspector.write_text('#!/bin/bash\ncat "$TEST_HEADER"\n', newline='\n')
         inspector.chmod(0o755)
         self.header = self.root / 'header'
-        self.header.write_text('  Class: ELF32\n  Data: 2\'s complement, little endian\n  Machine: MIPS R3000\n  Type: EXEC (Executable file)\n')
-        self.compiler('one', 'while [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then shift; output=$1; fi; shift; done\n' +
-                      'printf \'#!/bin/bash\\n: > "$TEST_EXECUTED"\\n\' > "$output"\nchmod +x "$output"\n')
+        self.header.write_text(
+            '  Class: ELF32\n  Data: 2\'s complement, little endian\n  Machine: MIPS R3000\n'
+            '  Flags: 0x70001002, mips32r2\n  Type: EXEC (Executable file)\n'
+        )
+        self.host_tools()
+        self.compiler('one', self.compile_body())
+
+    def host_tools(self):
+        host_bin = self.tree / 'staging_dir/host/bin'
+        for name in ('unsquashfs4', 'fwtool', 'cpio', 'ccache'):
+            path = host_bin / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('#!/bin/bash\nexit 0\n', newline='\n')
+            path.chmod(0o755)
+
+    @staticmethod
+    def compile_body(extra=''):
+        return (
+            'while [ "$#" -gt 0 ]; do\n'
+            '  case "$1" in\n'
+            '    -dumpfullversion) echo 14.3.0; exit 0 ;;\n'
+            '    -dumpmachine) echo mipsel-openwrt-linux-musl; exit 0 ;;\n'
+            '    -o) shift; output=$1; shift; continue ;;\n'
+            '    *.c) shift; continue ;;\n'
+            '  esac\n'
+            '  shift\n'
+            'done\n' + extra +
+            'printf \'#!/bin/bash\\n: > "$TEST_EXECUTED"\\n\' > "$output"\nchmod +x "$output"\n'
+        )
 
     def compiler(self, name, body):
-        path = self.tree / ('staging_dir/toolchain-mipsel_' + name) / 'bin/mipsel-openwrt-linux-musl-gcc'
-        path.parent.mkdir(parents=True, exist_ok=True)
+        bin_dir = self.tree / ('staging_dir/toolchain-mipsel_' + name) / 'bin'
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        path = bin_dir / 'mipsel-openwrt-linux-musl-gcc'
         path.write_text('#!/bin/bash\nset -eu\n' + body, newline='\n')
         path.chmod(0o755)
+        linker = bin_dir / 'mipsel-openwrt-linux-musl-ld'
+        linker.write_text('#!/bin/bash\necho "GNU ld (GNU Binutils) 2.44"\n', newline='\n')
+        linker.chmod(0o755)
         return path
 
     def run_exit(self, status, contract=None):
         self.cache.mkdir(parents=True, exist_ok=True)
         script = self.root / 'test.sh'
-        script.write_text('set -euo pipefail\nexport PATH="$TEST_BIN:$PATH"\ncache=' + repr(shell_path(self.cache)) + '\ntree="$cache/openwrt"\nkey=' + 'a' * 64 + '\nexec 9>"$cache/build.lock"\n' + (contract or CONTRACT) + '\nexit ' + str(status) + '\n', newline='\n')
+        script.write_text(
+            'set -euo pipefail\nexport PATH="$TEST_BIN:$PATH"\n'
+            'project=' + repr(shell_path(ROOT)) + '\n'
+            'cache=' + repr(shell_path(self.cache)) + '\n'
+            'tree="$cache/openwrt"\nkey=' + 'a' * 64 + '\nexec 9>"$cache/build.lock"\n' +
+            (contract or CONTRACT) + '\nexit ' + str(status) + '\n',
+            newline='\n',
+        )
         env = {**os.environ, 'TEST_BIN': shell_path(self.bin),
                'TEST_HEADER': shell_path(self.header), 'TEST_EXECUTED': shell_path(self.root / 'executed'),
                'GITHUB_OUTPUT': shell_path(self.root / 'outputs')}
@@ -104,7 +141,7 @@ class OpenWrtCacheRetentionTests(unittest.TestCase):
         workflow = (ROOT.parent / '.github/workflows/mp716-firmware.yml').read_text()
         self.assertIn('uses: actions/cache/restore@v5', workflow)
         self.assertIn('uses: actions/cache/save@v5', workflow)
-        section = workflow.split('- name: Save verified toolchain', 1)[1].split('- name:', 1)[0]
+        section = workflow.split('- name: Save verified toolchain even when a target image fails', 1)[1].split('- name:', 1)[0]
         self.assertIn('always() && !cancelled()', section)
         self.assertIn("steps.toolchain-cache.outputs.cache-hit != 'true'", section)
         self.assertIn("steps.toolchain-ready.outputs.ready == 'true'", section)

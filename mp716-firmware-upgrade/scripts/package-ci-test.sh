@@ -15,8 +15,16 @@ verify_report() {
     return "$status"
   fi
 }
+synthetic_payload=0
+if [ ! -f build/payload.bin ]; then
+  synthetic_payload=1
+fi
+cleanup() {
+  rm -f -- build/ci-release/ci-test.priv
+  if [ "$synthetic_payload" -eq 1 ]; then rm -f -- build/payload.bin; fi
+}
+trap cleanup EXIT
 if [ -d build/ram-images ]; then
-  trap 'rm -f build/ci-release/ci-test.priv' EXIT
   if [ ! -f build/payload.bin ] || [ ! -f "$SIGNING_KEY" ] ||
      ! cmp -s build/ram-images/ram-upgrade.pub build/ci-release/upgrade.pub ||
      ! cmp -s build/target-images/sysupgrade-upgrade.pub build/ci-release/upgrade.pub; then
@@ -25,7 +33,6 @@ if [ -d build/ram-images ]; then
   fi
 else
   python3 scripts/prepare-ci-test-key.py
-  trap 'rm -f build/ci-release/ci-test.priv' EXIT
 fi
 python3 - <<'PY'
 from pathlib import Path
@@ -61,7 +68,7 @@ audit_code=0
 python3 packer/audit_vendor_image.py > build/ci-release/vendor-audit.json || audit_code=$?
 cat build/ci-release/vendor-audit.json
 test "$audit_code" -eq 2
-rm -f build/ci-release/ci-test.priv build/payload.bin
+cleanup
 (cd build/ci-release && sha256sum test.mp716upd > test.mp716upd.sha256)
 verify_report build/ci-release/device-verify.json \
   ./build/host/mp716-upgraded check --root build/ci-release \
@@ -78,6 +85,17 @@ if [ -d build/target-images ]; then
   verify_report build/ci-release/boot-verify.json \
     ./build/host/mp716-upgraded boot-verify --root build/ci-release
   cp build/ci-release/boot-verify.json "$ARTIFACT_DIR/"
+fi
+if [ -f build/image-layout-report.json ]; then
+  python3 - <<'PY'
+import json
+from pathlib import Path
+
+layout_path = Path("build/image-layout-report.json")
+layout = json.loads(layout_path.read_text())
+layout["lab_signature_check"] = json.loads(Path("build/ci-release/verify.json").read_text())
+layout_path.write_text(json.dumps(layout, indent=2) + "\n", encoding="utf-8")
+PY
 fi
 cp build/ci-release/upgrade.pub "$ARTIFACT_DIR/ci-test.pub"
 cp -v build/ci-release/test.mp716upd \

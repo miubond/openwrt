@@ -1,0 +1,16 @@
+diff --git a/src/styles/settings-form.css b/src/styles/settings-form.css
+--- a/src/styles/settings-form.css
++++ b/src/styles/settings-form.css
+@@ -292,9 +292,9 @@
+     max-width: none;
+   }
+
+-  .settings-form .form-actions :deep(.btn),
+-  .wifi-settings-form .form-actions :deep(.btn),
+-  .vpn-settings-form .form-actions :deep(.btn) {
++  .settings-form .form-actions .btn,
++  .wifi-settings-form .form-actions .btn,
++  .vpn-settings-form .form-actions .btn {
+     width: 100%;
+     min-width: 0;
+   }

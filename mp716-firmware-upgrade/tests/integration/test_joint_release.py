@@ -163,6 +163,12 @@ class JointReleaseTests(unittest.TestCase):
                     }), encoding="utf-8")
                 (directory / "ucode-compile.log").write_text("ucode compile passed\n", encoding="utf-8")
                 (directory / filename).write_bytes(pub.read_bytes())
+                (directory / "rootfs-manifest.json").write_text(json.dumps({
+                    "image": image.name, "image_sha256": stage.digest(image), "bytes": image.stat().st_size,
+                    "firmware_version": stage.config("firmware.version"),
+                    "layout": {"kernel_crc32": "passed", "uimage_header_crc32": "passed", "asset_count": 1},
+                    "packages": {"kernel": "fixture"},
+                }), encoding="utf-8")
             (lan / "openwrt.config").write_text("fixture\n", encoding="ascii")
             (lan / "sysupgrade-metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
             inspected = {
@@ -170,7 +176,7 @@ class JointReleaseTests(unittest.TestCase):
                 "firmware_source_commit": stage.git("rev-parse", "HEAD"),
                 "firmware_web_profile_sha256": stage.profile_digest(),
                 "kernel": "fixture", "overlay_bytes": FIRMWARE_PARTITION_BYTES - ERASE_BLOCK_BYTES,
-                "flash_span_bytes": len(body),
+                "flash_span_bytes": len(body), "web_files": 1,
             }
             (lan / "joint-image.json").write_text(json.dumps(inspected), encoding="utf-8")
             version = stage.config("firmware.version")
@@ -207,6 +213,12 @@ class JointReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Missing OpenVPN and WireGuard verification"):
                     stage.release(inputs, pub, priv, candidate)
                 vpn_report.write_text(json.dumps(vpn), encoding="utf-8")
+                rootfs_path = ram / "rootfs-manifest.json"
+                rootfs = stage.read_json(rootfs_path)
+                rootfs_path.write_text(json.dumps({**rootfs, "image_sha256": "0" * 64}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "invalid inspected rootfs manifest"):
+                    stage.release(inputs, pub, priv, candidate)
+                rootfs_path.write_text(json.dumps(rootfs), encoding="utf-8")
                 (ram / "ram-upgrade.pub").write_bytes(bytes(32))
                 with self.assertRaisesRegex(ValueError, "Embedded release key differs"):
                     stage.release(inputs, pub, priv, candidate)
