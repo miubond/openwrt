@@ -818,8 +818,6 @@ export interface FirmwareInfo {
   currentVersion: string
   /** 本机最后一次成功刷写固件的本地时间，YYYY-MM-DD HH:MM:SS；尚未通过升级页刷写时回退为当前镜像写入时间 */
   buildDate: string
-  /** upload=Web 上传/验签目录；image=镜像构建时间回填；build=无目录时回退构建戳 */
-  buildDateSource?: 'upload' | 'image' | 'build' | ''
   hardware: string
   canUpgrade: boolean
   /** 设备端：存在 /etc/mp716/allow-flash-upgrade 时为 true */

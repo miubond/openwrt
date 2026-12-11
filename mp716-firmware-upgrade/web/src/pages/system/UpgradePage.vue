@@ -19,14 +19,6 @@ const fileName = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 const flashEnabled = computed(() => !!info.value?.flashUpgradeEnabled)
 
-const releaseLabel = computed(() => {
-  const src = info.value?.buildDateSource
-  if (src === 'upload') return t('upgrade.releaseUpload')
-  if (src === 'image') return t('upgrade.releaseImage')
-  if (src === 'build') return t('upgrade.releaseBuild')
-  return t('upgrade.release')
-})
-
 function show(value?: string) {
   const raw = (value || '').trim()
   return raw || '—'
@@ -101,7 +93,7 @@ onMounted(() => void load())
           <div class="value">{{ show(info?.currentVersion) }}</div>
         </div>
         <div class="row">
-          <div class="label">{{ releaseLabel }}</div>
+          <div class="label">{{ t('upgrade.release') }}</div>
           <div class="value">{{ show(info?.buildDate) }}</div>
         </div>
 
