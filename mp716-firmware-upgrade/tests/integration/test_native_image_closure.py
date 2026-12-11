@@ -22,7 +22,8 @@ class NativeImageClosureTests(unittest.TestCase):
     def check_listing(self, mutation='', prefix='', compression=''):
         (ROOT / 'build').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='image-closure-', dir=ROOT / 'build') as directory:
-            harness = 'set -eu\n' + CONTRACT + r'''
+            harness_path = Path(directory) / 'run-check.sh'
+            harness = '#!/usr/bin/env bash\nset -eu\n' + CONTRACT + r'''
 listing="$TEST_DIR/listing"
 for entry in "${native_entries[@]}"; do printf '%s%s\n' "$TEST_PREFIX" "$entry"; done > "$listing"
 printf '%susr/lib/pppd/2.5.2/pppoe.so\n' "$TEST_PREFIX" >> "$listing"
@@ -34,9 +35,10 @@ done
 # Stock init scripts are retained for inspection; their rc.d links are forbidden.
 printf '%setc/init.d/openvpn\n' "$TEST_PREFIX" >> "$listing"
 ''' + mutation + '\ncheck_native_rootfs "$listing" "$TEST_PREFIX"\n'
+            harness_path.write_text(harness, encoding='utf-8', newline='\n')
             env = {**os.environ, 'TEST_DIR': shell_path(Path(directory)),
                    'TEST_PREFIX': prefix, 'TEST_COMPRESSION': compression}
-            return subprocess.run([BASH, '-c', harness], env=env, text=True, capture_output=True)
+            return subprocess.run([BASH, shell_path(harness_path)], env=env, text=True, capture_output=True)
 
     def test_complete_ram_and_lan_listings_pass_the_same_contract(self):
         for prefix, compression in [('', ''), ('squashfs-root/', '.zst')]:
@@ -63,8 +65,14 @@ printf '%setc/init.d/openvpn\n' "$TEST_PREFIX" >> "$listing"
                         listing.write_text('\n'.join(rows + [f'lrwxrwxrwx root/root 0 {prefix}var -> {target}',
                                                             f'{mode} root/root 0 {prefix}tmp']) + '\n')
                         env = {**os.environ, 'TEST_LISTING': shell_path(listing), 'TEST_PREFIX': prefix}
-                        command = CONTRACT + '\ncheck_native_rootfs_access "$TEST_LISTING" "$TEST_PREFIX"\n'
-                        check = subprocess.run([BASH, '-c', command], env=env, text=True, capture_output=True)
+                        script = listing.parent / f'check-access-{prefix.replace("/", "_")}.sh'
+                        script.write_text(
+                            '#!/usr/bin/env bash\nset -eu\n' + CONTRACT +
+                            '\ncheck_native_rootfs_access "$TEST_LISTING" "$TEST_PREFIX"\n',
+                            encoding='utf-8',
+                            newline='\n',
+                        )
+                        check = subprocess.run([BASH, shell_path(script)], env=env, text=True, capture_output=True)
                         self.assertEqual(check.returncode, result, check.stderr)
 
     def test_missing_native_runtime_module_is_rejected(self):

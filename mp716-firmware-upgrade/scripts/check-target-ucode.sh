@@ -69,7 +69,7 @@ if [ -f "$root/usr/lib/ucode/uclient.so" ]; then
 	echo 'WireGuard downloader modules load on target'
 fi
 install -d -m 1777 "$root/tmp"
-for test in auth-bootstrap firmware-job firmware-upload-time stock-014-web cloud-report cloud-wan modem-imei qos-wan vpn-profile; do
+for test in auth-bootstrap firmware-job firmware-upload-time recovery-supervisor stock-014-web cloud-report cloud-wan modem-imei qos-wan vpn-profile; do
 	install -m 644 "$project/integration/ram-web/tests/$test.uc" "$root/mp716-ci/$test-test.uc"
 	sudo chroot --userspec="$runner_user" "$root" /mp716-ci/qemu-mipsel-static /usr/bin/ucode \
 		"/mp716-ci/$test-test.uc"

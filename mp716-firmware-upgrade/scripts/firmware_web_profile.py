@@ -1,6 +1,7 @@
 """Build the device-specific Vue UI in a temporary copy of the pinned source."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,10 +13,12 @@ import tempfile
 PROJECT = Path(__file__).resolve().parents[1]
 WEB = PROJECT / "web"
 PATCH = PROJECT / "config/native-web-vpn.patch"
-PROFILE_FILES = ("src/nav.ts", "src/router/index.ts", "src/nav.spec.ts", "native-web-contract.json")
+RECOVERY_PATCH = PROJECT / "config/native-web-recovery.patch"
+TEST_PATCH = PROJECT / "config/native-web-tests.patch"
+RELEASE_PATCHES = (PATCH, RECOVERY_PATCH)
 
 
-def stage(directory, files):
+def stage(directory, files, patches=RELEASE_PATCHES, *, partial=False):
     for name in files:
         destination = directory / name
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -23,13 +26,27 @@ def stage(directory, files):
     # The staging directory may be inside the firmware checkout. Apply paths
     # relative to this copy, regardless of the caller's Git work tree.
     env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(directory.parent)}
-    subprocess.run(["git", "apply", "--no-index", str(PATCH)], cwd=directory, env=env, check=True)
+    includes = [f"--include={name}" for name in files] if partial else []
+    for patch in patches:
+        subprocess.run(["git", "apply", "--no-index", *includes, str(patch)], cwd=directory, env=env, check=True)
+
+
+def profile_digest():
+    return hashlib.sha256(b"".join(hashlib.sha256(patch.read_bytes()).digest()
+                                   for patch in (*RELEASE_PATCHES, TEST_PATCH))).hexdigest()
+
+
+def effective_web_version():
+    with tempfile.TemporaryDirectory() as temp:
+        directory = Path(temp).resolve()
+        stage(directory, ("package.json",), (RECOVERY_PATCH,), partial=True)
+        return json.loads((directory / "package.json").read_text(encoding="utf-8"))["version"]
 
 
 def effective_contract():
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp).resolve()
-        stage(directory, PROFILE_FILES)
+        stage(directory, ("native-web-contract.json",), partial=True)
         return json.loads((directory / "native-web-contract.json").read_text(encoding="utf-8"))
 
 
@@ -39,7 +56,7 @@ def build(output, web_package=None):
     with tempfile.TemporaryDirectory(prefix=".firmware-", dir=WEB) as temp:
         workspace = Path(temp)
         directory = workspace / "web"
-        stage(directory, source["files"])
+        stage(directory, source["files"], (*RELEASE_PATCHES, TEST_PATCH))
         scripts = workspace / "scripts"
         scripts.mkdir()
         shutil.copyfile(PROJECT / "scripts/vite.firmware.mjs", scripts / "vite.firmware.mjs")
@@ -55,7 +72,12 @@ def build(output, web_package=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dist", type=Path, required=True)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--dist", type=Path)
+    action.add_argument("--version", action="store_true")
     parser.add_argument("--web-package", type=Path)
     args = parser.parse_args()
-    build(args.dist.resolve(), args.web_package.resolve() if args.web_package else None)
+    if args.version:
+        print(effective_web_version())
+    else:
+        build(args.dist.resolve(), args.web_package.resolve() if args.web_package else None)

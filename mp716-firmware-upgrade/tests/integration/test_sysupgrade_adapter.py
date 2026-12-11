@@ -10,8 +10,11 @@ import subprocess
 import tarfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from packer.image_format import split_sysupgrade_metadata
 from packer.mp716_fwpack import pack_file
+from packer.sign_factory_recovery import factory_recovery_payload
 from tests.support.images import signed_image, uimage_payload, unified_candidate, write_meminfo, write_profile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +61,9 @@ class SysupgradeAdapterTests(unittest.TestCase):
             "CONFIG_ALLOWLIST=/lib/upgrade/mp716-config.allow",
             f'CONFIG_ALLOWLIST="{posix(self.allowlist)}"',
         )
+        self.recovery_switch = self.root / "allow-factory-recovery"
+        source = source.replace("FACTORY_RECOVERY_ALLOW=/etc/mp716/allow-factory-recovery",
+                                f'FACTORY_RECOVERY_ALLOW="{posix(self.recovery_switch)}"')
         self.staged_upload = self.root / "mp716-firmware-upload-apply.mp716upd"
         source = source.replace(
             "APPLY_STAGING_PATH=/tmp/mp716-firmware-upload-apply.mp716upd",
@@ -74,6 +80,10 @@ class SysupgradeAdapterTests(unittest.TestCase):
                 'test "$*" = "-t 2 call system board" || exit 98\n'
                 'test "${MP716_HANDOFF_DISCONNECTED:-0}" = 0\n'
             ),
+            "jsonfilter": (
+                'test "$*" = "-e @.image_type" || exit 98\n'
+                "sed -n 's/.*\"image_type\":[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'\n"
+            ),
             "sysupgrade": (
                 'printf "sysupgrade %s\\n" "$*" >> "$MP716_TRACE"\n'
                 'test_only=0\n[ "$1" != -T ] || { test_only=1; shift; }\n'
@@ -88,6 +98,10 @@ class SysupgradeAdapterTests(unittest.TestCase):
                 'if command -v cygpath >/dev/null 2>&1; then\n'
                 '  root=$(cygpath -m "$root"); image=$(cygpath -m "$image")\n'
                 'fi\n'
+                'downgrade=\n'
+                'if [ "$#" -eq 8 ] && [ "$8" = --allow-downgrade ]; then\n'
+                '  downgrade=$8; set -- "$1" "$2" "$3" "$4" "$5" "$6" "$7"\n'
+                'fi\n'
                 'case "$#" in\n'
                 '  7) out=$5; pending=$7\n'
                 '     if command -v cygpath >/dev/null 2>&1; then out=$(cygpath -m "$out"); pending=$(cygpath -m "$pending"); fi\n'
@@ -98,7 +112,7 @@ class SysupgradeAdapterTests(unittest.TestCase):
                 '  3) set -- ;;\n'
                 '  *) exit 91 ;;\n'
                 'esac\n'
-                'exec "$exe" check --root "$root" --image "$image" "$@"\n'
+                'exec "$exe" check --root "$root" --image "$image" "$@" $downgrade\n'
             ),
         }.items():
             path = bindir / name
@@ -197,6 +211,35 @@ class SysupgradeAdapterTests(unittest.TestCase):
         self.assertNotIn("demo.mp716upd", trace)
         self.assertNotIn("-F", trace)
         self.check_archive_and_boot(keep=False)
+
+    def test_factory_recovery_requires_switch_and_flashes_without_config_archive(self) -> None:
+        self.platform.write_text("confirmed\n", encoding="utf-8")
+        self.gate.write_text("serial-recovery-verified\n", encoding="utf-8")
+        self.env["MP716_FACTORY_RECOVERY"] = "1"
+        stock, _, _ = split_sysupgrade_metadata(unified_candidate())
+        with patch("packer.sign_factory_recovery.REFERENCE_SHA256", hashlib.sha256(stock).hexdigest()):
+            payload = factory_recovery_payload(stock)
+        (self.root / "expected.bin").write_bytes(payload)
+        blob, _, _ = signed_image(payload, seed=self.seed, image_type="factory-recovery",
+                                  firmware_version="0.14.0", allow_downgrade=True)
+        recovery = self.root / "recovery.mp716upd"
+        recovery.write_bytes(blob)
+        disabled = self.run_adapter("apply", posix(recovery))
+        self.assertIn("factory_recovery_disabled", disabled.stdout)
+        self.assertFalse(self.trace.exists())
+        self.recovery_switch.touch()
+        keep = self.run_adapter("apply", posix(recovery), "--keep-config")
+        self.assertIn("factory_recovery_disabled", keep.stdout)
+        self.assertFalse(self.trace.exists())
+        ordinary = self.run_adapter("apply", posix(self.custom))
+        self.assertIn("factory_recovery_type", ordinary.stdout)
+        self.assertFalse(self.trace.exists())
+        result = self.run_adapter("apply", posix(recovery))
+        self.assertEqual(result.returncode, 99, result.stdout + result.stderr)
+        checked, applied = self.trace.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(checked.startswith("sysupgrade -T -n "), checked)
+        self.assertEqual(applied, checked.replace(" -T", "", 1))
+        self.assertFalse((self.root / "submitted.tgz").exists())
 
     def test_keep_config_carries_the_pending_record_with_existing_settings(self) -> None:
         self.platform.write_text("confirmed\n", encoding="utf-8")

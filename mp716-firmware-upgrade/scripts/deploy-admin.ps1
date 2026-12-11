@@ -35,8 +35,9 @@ function Push-RawFile {
 
 $files = @(
   'httpd.uc', 'build-meta.uc', 'capabilities.uc', 'dispatch.uc', 'native-routes.json',
-  'firmware-job.uc', 'firmware-verify-task.uc', 'firmware-boot-confirm.uc', 'upgrade-policy.uc',
-  'mp716-open-production-gate.sh'
+  'admin-tick.uc', 'admin-state.uc', 'firmware-job.uc', 'firmware-apply.uc', 'firmware-verify-task.uc',
+  'firmware-boot-confirm.uc', 'factory-recovery.uc', 'recovery-supervisor.uc', 'system-admin.uc',
+  'upgrade-policy.uc', 'mp716-open-production-gate.sh'
 )
 foreach ($f in $files) {
   $p = Join-Path $RamWeb $f

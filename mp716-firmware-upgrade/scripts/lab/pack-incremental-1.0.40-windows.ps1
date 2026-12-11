@@ -1,46 +1,52 @@
-﻿# 在 Windows 上准备 1.0.40 增量构建输入（实际打 squashfs 须在 Linux VM 跑 incremental-production-1.0.40.sh）
+﻿# 在 Windows 上导出已提交的 1.0.40 源码供 Linux 构建。
 param(
   [string]$OutDir = (Join-Path $PSScriptRoot '..\..\build\MP716-1.0.40-incremental')
 )
 $ErrorActionPreference = 'Stop'
-$FwRoot = Resolve-Path (Join-Path $PSScriptRoot '..\..')
-$OpenwrtRoot = Resolve-Path (Join-Path $FwRoot '..')
-Set-Location $FwRoot
+$FwRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$OpenwrtRoot = (Resolve-Path (Join-Path $FwRoot '..')).Path
 
-$version = (Get-Content config\firmware.version -Raw).Trim()
+function Invoke-Checked([string]$Executable) {
+  & $Executable @args
+  if ($LASTEXITCODE -ne 0) { throw "$Executable exited with status $LASTEXITCODE" }
+}
+
+$version = (Get-Content (Join-Path $FwRoot 'config\firmware.version') -Raw).Trim()
 if ($version -ne '1.0.40') { throw "config/firmware.version must be 1.0.40 (got $version)" }
-
-if (-not (Test-Path web\dist-openwrt\index.html)) {
-  throw 'Run: cd web && npm run build:openwrt'
+git -C $OpenwrtRoot diff --quiet HEAD -- mp716-firmware-upgrade
+if ($LASTEXITCODE -ne 0) { throw 'Commit all tracked firmware changes before exporting a release.' }
+$commit = Invoke-Checked git -C $OpenwrtRoot rev-parse HEAD
+$OutDir = (New-Item -ItemType Directory -Force -Path $OutDir).FullName
+$staging = (New-Item -ItemType Directory -Path (Join-Path $OutDir ([guid]::NewGuid().ToString()))).FullName
+$archiveName = "mp716-source-$($commit.Substring(0, 10)).tar.gz"
+try {
+  $gitData = Join-Path $staging 'source.git'
+  Invoke-Checked git init --bare --quiet --template= $gitData
+  Invoke-Checked git -C $gitData fetch --quiet --depth=1 --no-tags $OpenwrtRoot "$($commit):refs/heads/release"
+  Invoke-Checked git -C $gitData symbolic-ref HEAD refs/heads/release
+  $entries = @('HEAD', 'objects', 'refs')
+  if (Test-Path (Join-Path $gitData 'shallow')) { $entries += 'shallow' }
+  Invoke-Checked tar.exe --format=ustar -czf (Join-Path $staging $archiveName) -C $gitData @entries
+  Move-Item -LiteralPath (Join-Path $staging $archiveName) -Destination (Join-Path $OutDir $archiveName) -Force
+} finally {
+  $resolved = (Resolve-Path -LiteralPath $staging).Path
+  if ([IO.Path]::GetDirectoryName($resolved) -eq $OutDir) {
+    Remove-Item -Recurse -Force -LiteralPath $resolved
+  }
 }
-python scripts/build_host.py
-New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-
-$commit = git -C $OpenwrtRoot rev-parse --short HEAD
-$archive = Join-Path $OutDir "mp716-firmware-upgrade-$commit.tar.gz"
-git -C $OpenwrtRoot archive -o $archive HEAD:mp716-firmware-upgrade
-$distZip = Join-Path $OutDir 'web-dist-openwrt.zip'
-if (Test-Path web\dist-openwrt) {
-  Compress-Archive -Path web\dist-openwrt\* -DestinationPath $distZip -Force
-}
-Copy-Item scripts\lab\incremental-production-1.0.40.sh $OutDir -Force
+$linuxScript = 'incremental-production-1.0.40.sh'
+$sourceScript = [IO.File]::ReadAllText((Join-Path $PSScriptRoot $linuxScript))
+[IO.File]::WriteAllText((Join-Path $OutDir $linuxScript), $sourceScript.Replace("`r`n", "`n"))
 @"
-# MP716 $version 增量包（Windows 侧已准备）
+# MP716 $version 构建输入
 
-- 源码归档: $(Split-Path $archive -Leaf) @ $commit
-- Web dist: web-dist-openwrt.zip（解压到 source/mp716-firmware-upgrade/web/dist-openwrt）
-- firmware: $version / web $(node -p "require('./web/package.json').version")
+源码提交 $commit
 
-## Linux VM（与 1.0.39 相同 OpenWrt 工具链缓存）
+将归档和 Linux 脚本复制到构建机的同一目录。脚本从该提交构建 Web 和固件。
 
-``````sh
-mkdir -p ~/mp716-release-1040/source
-tar -xzf mp716-firmware-upgrade-$commit.tar.gz -C ~/mp716-release-1040/source
-unzip -q web-dist-openwrt.zip -d ~/mp716-release-1040/source/mp716-firmware-upgrade/web/dist-openwrt
-bash incremental-production-1.0.40.sh ~/mp716-release-1040/source
-cp ~/mp716-release-1040/signed/MP716-$version.bin .
-``````
+    bash $linuxScript $archiveName
+
+签名并完成离线验签的 BIN 输出到 ~/mp716-release-1040/signed/。
 "@ | Set-Content -Path (Join-Path $OutDir 'README.md') -Encoding utf8
 
 Write-Host "READY $OutDir"
-Write-Host "compiled_inputs_sha256=$(python -c \"import importlib.util; s=importlib.util.spec_from_file_location('p','scripts/imagebuilder-pin.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.base_digest())\")"

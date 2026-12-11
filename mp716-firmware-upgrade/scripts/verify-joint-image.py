@@ -16,6 +16,7 @@ from packer.image_format import inspect_payload
 from packer.size_budget import (
     ERASE_BLOCK_BYTES, FIRMWARE_PARTITION_BYTES, ROOTFS_DATA_BUDGET_BYTES, check_sysupgrade_image,
 )
+from scripts.firmware_web_profile import profile_digest
 
 
 def digest(path):
@@ -23,9 +24,9 @@ def digest(path):
 
 
 def verify(image, unsquashfs, web_report, staged_root):
-    web_profile_hash = digest(PROJECT / "config/native-web-vpn.patch")
+    web_profile_hash = profile_digest()
     if web_report.get("firmware_web_profile_sha256") != web_profile_hash:
-        raise ValueError("Vue build report does not match the firmware VPN profile")
+        raise ValueError("Vue build report does not match the firmware Web profile")
     budget = check_sysupgrade_image(image)
     if not budget.ok:
         raise ValueError(budget.reason)

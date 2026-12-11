@@ -108,6 +108,8 @@ void mp716_report_write_json(FILE *fp, const struct mp716_report *report)
 	fprintf(fp, ",\"fake_mtd\":%s", report->fake_mtd ? "true" : "false");
 	fprintf(fp, ",\"firmware_version\":");
 	json_string(fp, report->firmware_version);
+	fprintf(fp, ",\"image_type\":");
+	json_string(fp, report->image_type);
 	fprintf(fp, ",\"flash_write\":false");
 	fprintf(fp, ",\"hardware_revision\":");
 	json_string(fp, report->hardware_revision);

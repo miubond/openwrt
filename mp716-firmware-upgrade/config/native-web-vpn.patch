@@ -32,13 +32,27 @@ index 99de377..0c9a470 100644
      "POST vpn/wireguard/client/import",
      "POST wireless/acl",
 diff --git a/src/nav.spec.ts b/src/nav.spec.ts
-index 5b74728..0c92492 100644
+index 5b74728..7b92db4 100644
 --- a/src/nav.spec.ts
 +++ b/src/nav.spec.ts
-@@ -15,12 +15,26 @@ describe('primaryNav coverage', () => {
+@@ -1,12 +1,9 @@
+-import { describe, expect, it, vi } from 'vitest'
++import { describe, expect, it } from 'vitest'
+ import {
+-  filterNavChildren,
+   findNavChildByPath,
+   findPrimaryByPath,
+-  navAdapterMode,
+   navLeaves,
+   primaryNav,
+-  visibleNavSections,
+ } from './nav'
+
+ describe('primaryNav coverage', () => {
+@@ -15,12 +12,26 @@ describe('primaryNav coverage', () => {
      expect(new Set(paths).size).toBe(paths.length)
    })
- 
+
 -  it('matches factory menulist leaf count (28)', () => {
 -    const paths = primaryNav.flatMap((item) => {
 -      const leaves = navLeaves(item).filter((c) => !c.native)
@@ -66,12 +80,12 @@ index 5b74728..0c92492 100644
 +    expect(router.resolve('/advanced/vpn/openvpn').name).toBe('vpn-openvpn')
 +    expect(router.resolve('/advanced/vpn/wireguard-client').name).toBe('vpn-wireguard-client')
    })
- 
+
    it('keeps native-only WireGuard client under the VPN group', () => {
-@@ -30,43 +44,6 @@ describe('primaryNav coverage', () => {
+@@ -30,43 +41,6 @@ describe('primaryNav coverage', () => {
    })
  })
- 
+
 -describe('filterNavChildren', () => {
 -  const vpnSection = primaryNav.find((item) => item.key === 'advanced')!.sections!.find((s) => s.labelKey === 'nav.groupVpn')!
 -    .children
@@ -112,7 +126,7 @@ index 5b74728..0c92492 100644
  describe('findNavChildByPath', () => {
    it('resolves new network and wifi entries', () => {
      expect(findNavChildByPath('/advanced/vpn/openvpn')).toBeNull()
-@@ -75,7 +52,7 @@ describe('findNavChildByPath', () => {
+@@ -75,7 +49,7 @@ describe('findNavChildByPath', () => {
      expect(findNavChildByPath('/network/qos')).toBeNull()
      expect(findNavChildByPath('/wifi/clients')).toBeNull()
      expect(findNavChildByPath('/advanced/security/dmz')).toBeNull()
@@ -120,7 +134,7 @@ index 5b74728..0c92492 100644
 +    expect(findNavChildByPath('/advanced/vpn/pptpd')).toBeNull()
    })
  })
- 
+
 diff --git a/src/nav.ts b/src/nav.ts
 index 9659317..54c7c16 100644
 --- a/src/nav.ts
@@ -151,7 +165,7 @@ index 3432406..6eb6f9c 100644
 +++ b/src/router/index.ts
 @@ -89,44 +89,7 @@ const router = createRouter({
          { path: 'devices', name: 'devices', component: () => import('@/pages/DevicesPage.vue'), meta: { title: '终端管理' } },
- 
+
          // VPN
 -        {
 -          path: 'advanced/vpn/pptpd',

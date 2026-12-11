@@ -1,2 +1,4 @@
 # Generated frontend provenance hashes use committed LF text bytes on all hosts.
 mp716-firmware-upgrade/web/** text=auto eol=lf
+mp716-firmware-upgrade/config/native-web-*.patch text eol=lf
+mp716-firmware-upgrade/scripts/lab/incremental-production-*.sh text eol=lf

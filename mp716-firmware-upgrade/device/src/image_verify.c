@@ -348,8 +348,20 @@ int mp716_manifest_parse(const uint8_t *raw, uint32_t len, struct mp716_manifest
 		return fail_detail(detail, detail_len, MP716_ERR_MANIFEST, "manifest fields do not match the schema");
 	if (strcmp(out->product, "MP716") != 0)
 		return fail_detail(detail, detail_len, MP716_ERR_PRODUCT, "product is not MP716");
-	if (strcmp(out->image_type, "vendor-compatible") != 0)
-		return fail_detail(detail, detail_len, MP716_ERR_MANIFEST, "image_type is not vendor-compatible");
+	if (strcmp(out->image_type, "vendor-compatible") != 0 &&
+	    strcmp(out->image_type, "factory-recovery") != 0)
+		return fail_detail(detail, detail_len, MP716_ERR_MANIFEST, "image_type is not allowed");
+	if (strcmp(out->image_type, "factory-recovery") == 0) {
+		if (strcmp(out->base_firmware, "014") != 0)
+			return fail_detail(detail, detail_len, MP716_ERR_BASE_FIRMWARE,
+					   "factory recovery base_firmware must be 014");
+		if (strcmp(out->firmware_version, "0.14.0") != 0 || strcmp(out->custom_firmware, "0.14.0") != 0)
+			return fail_detail(detail, detail_len, MP716_ERR_MANIFEST,
+					   "factory recovery firmware_version must be 0.14.0");
+		if (!out->allow_downgrade)
+			return fail_detail(detail, detail_len, MP716_ERR_MANIFEST,
+					   "factory recovery requires allow_downgrade");
+	}
 	if (forbidden_hardware(out->hardware_revision))
 		return fail_detail(detail, detail_len, MP716_ERR_HW_REVISION, "hardware revision is empty or a placeholder");
 	if (out->base_firmware[0] == 0)
@@ -716,6 +728,12 @@ static int check_profile(const struct mp716_manifest *manifest, const struct mp7
 		return fail_detail(detail, detail_len, MP716_ERR_BASE_FIRMWARE, "base firmware does not match the device");
 	if (strcmp(profile->vendor_software_version, profile->base_firmware) != 0)
 		return fail_detail(detail, detail_len, MP716_ERR_VERSION, "profile vendor version and base firmware disagree");
+	if (strcmp(manifest->image_type, "factory-recovery") == 0) {
+		if (!operator_allow_downgrade)
+			return fail_detail(detail, detail_len, MP716_ERR_DOWNGRADE,
+					   "factory recovery requires operator downgrade approval");
+		return MP716_OK;
+	}
 	if (profile->installed_custom_firmware[0]) {
 		if (mp716_semver_parse(profile->installed_custom_firmware, installed) != 0 ||
 		    mp716_semver_parse(manifest->firmware_version, next) != 0)
@@ -842,6 +860,7 @@ int mp716_verify_image_to(const char *image_path, const char *pubkey_path, const
 	snprintf(report->product, sizeof(report->product), "%s", manifest.product);
 	snprintf(report->hardware_revision, sizeof(report->hardware_revision), "%s", manifest.hardware_revision);
 	snprintf(report->firmware_version, sizeof(report->firmware_version), "%s", manifest.firmware_version);
+	snprintf(report->image_type, sizeof(report->image_type), "%s", manifest.image_type);
 	snprintf(report->base_firmware, sizeof(report->base_firmware), "%s", manifest.base_firmware);
 	snprintf(report->custom_firmware, sizeof(report->custom_firmware), "%s", manifest.custom_firmware);
 	snprintf(report->web_ui, sizeof(report->web_ui), "%s", manifest.web_ui);

@@ -4,6 +4,10 @@
 
 正式固件将 OpenWrt、Vue、Native API 和 VPN 打入同一个升级包。生产签名、Image Builder 快速构建和设备验收见 [固件与 Web 联合发布](docs/joint-firmware-release.md)。
 
+原厂 014 与自研双向迁移（离线工具、factory_recovery、实验室刷写门禁）见 [双向迁移项目](docs/mp716-bidirectional-migration-program.md) 与 [scripts/firmware-migration/README.md](scripts/firmware-migration/README.md)。
+
+全链路防变砖、Recovery Supervisor 与故障注入计划见 [防变砖架构](docs/mp716-anti-brick-recovery-architecture.md)、[scripts/recovery-fault-injection/README.md](scripts/recovery-fault-injection/README.md)。
+
 1.0.28 的签名产物、真机 Wi-Fi 检查和待验收项见 [1.0.28 发布候选与验收记录](docs/mp716-1.0.28-release-and-acceptance.md)。
 
 3CF6 的 1.0.33 保留配置升级及各项冷启动恢复时间见 [1.0.33 真机验收记录](docs/mp716-1.0.33-device-test.md)。

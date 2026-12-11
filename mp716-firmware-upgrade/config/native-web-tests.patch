@@ -1,0 +1,49 @@
+--- a/src/pages/DevicesPage.spec.ts
++++ b/src/pages/DevicesPage.spec.ts
+@@ -12,4 +12,5 @@
+ vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+ vi.mock('@/api', () => ({
++  getApiMode: () => 'device',
+   getRouterApi: () => api,
+   unwrap: (r: { data: unknown }) => r.data,
+--- a/src/pages/advanced/WireGuardPages.spec.ts
++++ b/src/pages/advanced/WireGuardPages.spec.ts
+@@ -103,5 +103,5 @@
+   })
+ 
+-  it('shows live tunnel fields inside details only when connected', async () => {
++  it('shows tunnel health while keeping the cloud endpoint hidden', async () => {
+     api.getWireGuardStatus.mockResolvedValue({ ok: true, data: client() })
+     await open()
+@@ -112,5 +112,5 @@
+     expect(wrapper.get('details').attributes()).toHaveProperty('open')
+     expect(wrapper.text()).toContain('10.66.66.5/32')
+-    expect(wrapper.text()).toContain('154.204.30.43:51820')
++    expect(wrapper.text()).not.toContain('154.204.30.43:51820')
+     expect(wrapper.text()).toContain('2.0 KB')
+     expect(wrapper.text()).toContain('1.0 KB')
+--- a/tests/unit/native-adapter.spec.ts
++++ b/tests/unit/native-adapter.spec.ts
+@@ -7,16 +7,10 @@
+ beforeEach(() => { request.mockReset(); request.mockResolvedValue({ ok: true, data: { accepted: true, rollbackSec: 0 } }) })
+ describe('native file operations', () => {
+-  it('uploads OpenVPN file content, not only filename and length', async () => {
+-    const file = new NodeFile(['client\nremote vpn.example.org\n'], 'client.ovpn')
+-    await adapter.uploadOpenVpn(file as unknown as File, 'config')
+-    const [url, options] = request.mock.calls[0]!
+-    expect(url).toBe('/cgi-bin/mp716/vpn/openvpn/upload')
+-    expect(options.token).toBe('test-session')
+-    expect(atob(options.body.contentBase64)).toBe('client\nremote vpn.example.org\n')
+-    expect(options.body.kind).toBe('config')
+-  })
+-  it('rejects oversized OpenVPN files before reading/sending their contents', async () => {
+-    const file = new NodeFile([new Uint8Array(256 * 1024 + 1)], 'large.pem')
+-    expect((await adapter.uploadOpenVpn(file as unknown as File, 'cert')).ok).toBe(false)
++  it.each(['config', 'cert'] as const)('rejects local OpenVPN %s uploads in cloud-managed mode', async (kind) => {
++    const file = new NodeFile(['fixture'], 'client.ovpn')
++    expect(await adapter.uploadOpenVpn(file as unknown as File, kind)).toMatchObject({
++      ok: false,
++      code: 'FORBIDDEN',
++    })
+     expect(request).not.toHaveBeenCalled()
+   })

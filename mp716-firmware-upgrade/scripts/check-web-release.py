@@ -10,7 +10,7 @@ from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "scripts"))
-from firmware_web_profile import PATCH, effective_contract
+from firmware_web_profile import effective_contract, profile_digest
 
 ASSET = re.compile(r"assets/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css|svg|png|webp|woff2?)")
 PUBLIC = {"index.html", "favicon.svg"}
@@ -83,7 +83,7 @@ def main():
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     try:
-        report = {"api_contract": check_contract(), "firmware_web_profile_sha256": hashlib.sha256(PATCH.read_bytes()).hexdigest()}
+        report = {"api_contract": check_contract(), "firmware_web_profile_sha256": profile_digest()}
         if args.dist:
             report["files"] = check_dist(args.dist)
             chunks = {match.group(1) for name in report["files"]

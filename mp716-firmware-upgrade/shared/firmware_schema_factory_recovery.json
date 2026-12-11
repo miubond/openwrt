@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mp716-factory-recovery-manifest-v1",
+  "title": "MP716 factory-recovery manifest",
+  "description": "Signed container that restores stock 014 firmware. Does not preserve self-built overlay. Cloud ledger retention is a runtime policy, not part of the signed manifest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "allow_downgrade",
+    "base_firmware",
+    "build_time",
+    "custom_firmware",
+    "firmware_version",
+    "format_version",
+    "hardware_revision",
+    "image_type",
+    "payload_sha256",
+    "payload_size",
+    "product",
+    "signing_key_id",
+    "upgrade_engine",
+    "web_ui"
+  ],
+  "properties": {
+    "image_type": { "const": "factory-recovery" },
+    "base_firmware": { "const": "014" },
+    "firmware_version": { "const": "0.14.0" },
+    "custom_firmware": { "const": "0.14.0" },
+    "allow_downgrade": { "const": true },
+    "product": { "const": "MP716" },
+    "format_version": { "const": 1 },
+    "payload_size": { "type": "integer", "minimum": 1, "maximum": 8060928 }
+  }
+}

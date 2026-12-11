@@ -212,6 +212,7 @@ def verify_file(
                 raise ImageError(code("usage"), "usage", "the unified BIN is already a native sysupgrade image")
             if profile.get("base_firmware") != "014":
                 raise ImageError(code("base_firmware"), "base_firmware", "sysupgrade export targets stock firmware 014")
+        if extract_sysupgrade is not None or manifest["image_type"] == "factory-recovery":
             payload = parsed["payload"]
             body, _, metadata = split_sysupgrade_metadata(payload)
             if structure.squashfs_offset + structure.squashfs_bytes_used > len(body):
@@ -222,7 +223,8 @@ def verify_file(
                 raise ImageError(code("product"), "product", "sysupgrade metadata does not target MP716")
             if len(payload) > PRODUCTION_MAX_BYTES:
                 raise ImageError(code("size"), "size", "sysupgrade does not leave the MP716 overlay budget")
-            write_sysupgrade(extract_sysupgrade, payload)
+        if extract_sysupgrade is not None:
+            write_sysupgrade(extract_sysupgrade, parsed["payload"])
             report["extracted_sysupgrade"] = str(extract_sysupgrade)
             report["stock_014_compatibility"] = "REQUIRES_SYSUPGRADE_TEST"
     except ImageError as exc:
@@ -298,6 +300,10 @@ def _check_profile(manifest: dict, profile: dict, operator_allow_downgrade: bool
         raise ImageError(code("base_firmware"), "base_firmware", "base firmware does not match the device")
     if profile.get("vendor_software_version") != profile.get("base_firmware"):
         raise ImageError(code("version"), "version", "profile vendor version and base firmware disagree")
+    if manifest["image_type"] == "factory-recovery":
+        if not operator_allow_downgrade:
+            raise ImageError(code("downgrade"), "downgrade", "factory recovery requires operator downgrade approval")
+        return
     installed = profile.get("installed_custom_firmware", "")
     if installed:
         parse_semver(installed)

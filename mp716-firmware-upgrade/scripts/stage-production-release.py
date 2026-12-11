@@ -19,6 +19,7 @@ from packer.image_format import ImageError
 from packer.mp716_fwverify import load_profile, load_public_key
 from packer.size_budget import ROOTFS_DATA_BUDGET_BYTES, check_mp716upd
 from packer.unified_image import prepare_prefix
+from scripts.firmware_web_profile import effective_web_version, profile_digest
 
 
 def require(condition, message):
@@ -76,7 +77,7 @@ def release(inputs, public_path, key, output, *, unified_candidate=None):
     epoch = int(git("show", "-s", "--format=%ct", commit))
     build_time = datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     source = read_json(PROJECT / "web/frontend-source.json")
-    web_version = read_json(PROJECT / "web/package.json")["version"]
+    web_version = effective_web_version()
     lan, ram = inputs / "target-images", inputs / "ram-images"
     sysupgrade = artifact(lan, "*-yunxm_mp716-squashfs-sysupgrade.bin")
     initramfs = artifact(ram, "*-yunxm_mp716-initramfs*-kernel.bin")
@@ -91,9 +92,9 @@ def release(inputs, public_path, key, output, *, unified_candidate=None):
             and inspected["overlay_bytes"] >= ROOTFS_DATA_BUDGET_BYTES, "Sysupgrade inspection mismatch")
     if unified_candidate:
         require(inspected.get("unified_bin_supported") is True, "Inspected image lacks the unified BIN upgrade runtime")
-    web_profile_hash = digest(PROJECT / "config/native-web-vpn.patch")
+    web_profile_hash = profile_digest()
     require(inspected.get("firmware_web_profile_sha256") == web_profile_hash,
-            "Inspected Vue build does not match the release VPN profile")
+            "Inspected Vue build does not match the release Web profile")
     for image, directory, kind in ((sysupgrade, lan, "sysupgrade"), (initramfs, ram, "initramfs")):
         abi = read_json(directory / "vpn-plugin-abi-report.json")
         delivery = abi["delivery"]

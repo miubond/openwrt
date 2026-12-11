@@ -217,6 +217,20 @@ assert(reported.device_model == 'MP716' && reported.firmware_version == '1.0.22'
 let unavailable = build_report({ ...body, firmware_version: 'unknown', agent_version: '', client_max: 2008 });
 assert(!('firmware_version' in unavailable) && !('agent_version' in unavailable) &&
 	!('client_max' in unavailable), 'omits_invalid_or_unavailable_metadata');
+let health = build_report({
+	DeviceID: '001CA3363CF6',
+	system_health: 'DEGRADED',
+	web_healthy: 1,
+	auth_healthy: 0,
+	overlay_available_kb: 512,
+	memory_available_kb: 32768,
+	last_recovery_reason: 'partial_services',
+});
+assert(health.system_health == 'DEGRADED' && health.web_healthy == 1 && health.auth_healthy === 0 &&
+	health.overlay_available_kb == 512 && health.last_recovery_reason == 'partial_services',
+	'recovery_telemetry_fields_in_report');
+assert(!('system_health' in build_report({ DeviceID: '001CA3363CF6', system_health: 'bogus' })),
+	'invalid_system_health_omitted');
 let factory_only = build_report({ DeviceID: '001CA3363CF6', IMEI: '001CA3363CF6' });
 assert(factory_only.DeviceID == '001CA3363CF6' && factory_only.IMEI === '', 'no_modem_uses_the_factory_identity_without_a_fake_imei');
 rejects(() => build_report({}), 'DeviceID', 'build_requires_device_identity');
@@ -341,8 +355,8 @@ assert(resumed.amound_end == 8, 'agent_restart_keeps_same_boot_baseline');
 let legacy = traffic_after_delta({ amound_end: 7, counter_boot: BOOT_A, last_wan_bytes: 1024 },
 	{ ...WIRED, bytes: 999999 }, BOOT_A);
 assert(legacy.amound_end == 7, 'legacy_unscoped_counter_rebases_without_charging');
-let unavailable = traffic_after_delta(t1, null, BOOT_A);
-assert(unavailable.amound_end == 7 && unavailable.last_wan_bytes == t1.last_wan_bytes, 'invalid_sample_keeps_baseline');
+let unavailable_sample = traffic_after_delta(t1, null, BOOT_A);
+assert(unavailable_sample.amound_end == 7 && unavailable_sample.last_wan_bytes == t1.last_wan_bytes, 'invalid_sample_keeps_baseline');
 let wired_policy = limitspeed_scope(owned, 'fixture.invalid', 443, WIRED);
 assert(wired_policy && wired_policy != limitspeed_scope(owned, 'fixture.invalid', 443, USB) &&
 	wired_policy != limitspeed_scope(owned, 'fixture.invalid', 443, { ...WIRED, ifindex: 22 }) &&

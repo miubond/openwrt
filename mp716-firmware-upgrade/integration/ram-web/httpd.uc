@@ -7,7 +7,8 @@ import { cursor } from 'uci';
 import { acquire, release } from '/usr/share/mp716/admin-state.uc';
 import { root_password_unset, setup_lan_client, setup_password_valid, web_login_account, web_login_password_set } from '/usr/share/mp716/auth-bootstrap.uc';
 import { firmware_version, firmware_upload_date } from '/usr/share/mp716/build-meta.uc';
-import { FIRMWARE_MAX_BYTES, stream_firmware_upload, job_status_payload, reverify_job_image, job_get, job_mark_phase, firmware_capacity_check, job_clear_apply_result, with_job_lock, job_can_apply, firmware_boot_result, firmware_service_status } from '/usr/share/mp716/firmware-job.uc';
+import { FIRMWARE_MAX_BYTES, stream_firmware_upload, job_status_payload, firmware_boot_result, firmware_service_status } from '/usr/share/mp716/firmware-job.uc';
+import { apply_firmware_job } from '/usr/share/mp716/firmware-apply.uc';
 import { firmware_verifier_present, firmware_flash_allowed, firmware_policy_payload, flash_gate_confirmed, upgrade_policy } from '/usr/share/mp716/upgrade-policy.uc';
 import { route_native } from '/usr/share/mp716/dispatch.uc';
 import { system_action_status } from '/usr/share/mp716/system-admin.uc';
@@ -233,88 +234,20 @@ function firmware_keep_settings() {
 	return index(['0', 'false', 'no'], v) < 0;
 }
 
-const APPLY_STAGING_PATH = '/tmp/mp716-firmware-upload-apply.mp716upd';
-
-function apply_firmware_package(path, keep, verify_report, extras) {
-	if (!firmware_flash_allowed())
-		return { ok: false, status: 403, code: 'FORBIDDEN', message: '固件刷写未开启（生产需 gate+platform；开发需实验室开关）' };
-	if (!stat('/usr/sbin/mp716-sysupgrade'))
-		return { ok: false, status: 404, code: 'NOT_IMPLEMENTED', message: '未安装 OpenWrt sysupgrade 适配器' };
-	let cmd = '/usr/sbin/mp716-sysupgrade apply ' + shellquote(path);
-	if (type(extras?.uploaded_at) == 'int' && extras.uploaded_at > 0)
-		cmd = 'MP716_UPLOAD_COMPLETED_AT=' + shellquote(sprintf('%d', extras.uploaded_at)) +
-			' MP716_UPLOAD_JOB_ID=' + shellquote(extras.job_id) + ' ' + cmd;
-	if (keep)
-		cmd += ' --keep-config';
-	if (upgrade_policy() == 'laboratory' && stat('/etc/mp716/allow-flash-upgrade') && !flash_gate_confirmed()) {
-		let gate = '/tmp/mp716-lab-flash-gate', plat = '/tmp/mp716-lab-platform';
-		writefile(gate, 'serial-recovery-verified\n');
-		writefile(plat, 'confirmed\n');
-		cmd = 'MP716_GATE_FILE=' + shellquote(gate) + ' MP716_PLATFORM_FILE=' + shellquote(plat) + ' ' + cmd;
-	}
-	let child = popen('/bin/sh -c ' + shellquote(cmd + ' 2>&1'), 'r');
-	if (!child)
-		return { ok: false, status: 500, code: 'INTERNAL', message: '无法启动固件刷写' };
-	let output = child.read('all') || '';
-	let status = child.close();
-	let async_submit = false;
-	try {
-		let row = json(trim(output));
-		async_submit = row?.detail == 'submitted';
-	} catch (e) {}
-	if (status == 0) {
-		let data = {
-			ok: true, code: 0, signature_checked: true, flash_write: true, upgraded: false,
-			detail: async_submit ? 'submitted' : 'ok', message: '固件刷写已提交，设备将重启',
-		};
-		if (type(verify_report) == 'object' && verify_report)
-			for (let k, v in verify_report)
-				if (k != 'flash_write' && k != 'ok' && k != 'upgraded')
-					data[k] = v;
-		if (type(extras) == 'object' && extras)
-			for (let k, v in extras)
-				data[k] = v;
-		return { ok: true, data: data, async_submit: async_submit };
-	}
-	if (stat(path) && !async_submit)
-		unlink(path);
-	let report;
-	try { report = json(output); } catch (e) { report = null; }
-	if (report)
-		return { ok: false, status: 400, code: 'VALIDATION', message: report.detail || report.error || '固件刷写失败', details: report };
-	return { ok: false, status: 400, code: 'VALIDATION', message: trim(output) || '固件刷写失败', details: { output: substr(output, 0, 4096) } };
-}
-
-function apply_locked_job(job_id, keep) {
-	if (!firmware_flash_allowed())
-		return fail(403, 'FORBIDDEN', '固件刷写未开放，请核对恢复验收和设备发布公钥');
-	let job = job_get(job_id);
-	if (!job_can_apply(job))
-		return fail(400, 'VALIDATION', '升级任务已过期、被替换或已提交');
-	let rev = reverify_job_image(job);
-	if (rev.error)
-		return fail(400, 'VALIDATION', rev.error, rev.report);
-	let cap = firmware_capacity_check(job.size, rev.report.unified_bin === true ? 'apply_in_place' : 'apply');
-	if (!cap.ok) {
-		let st = cap.code == 'LOW_TMP' ? 507 : cap.code == 'LOW_MEMORY' ? 507 : 400;
-		return fail(st, cap.code || 'VALIDATION', cap.message || '容量不足', cap);
-	}
-	job_clear_apply_result();
-	job_mark_phase(job_id, 'submitted', { keep: keep == true });
-	let result = apply_firmware_package(job.path, keep, rev.report, { job_id, taskId: job_id, uploaded_at: job.created_at });
-	if (!result.ok) {
-		job_mark_phase(job_id, stat(job.path) ? 'verified' : 'failed', { keep: keep == true });
-		return fail(result.status || 400, result.code || 'VALIDATION', result.message || '固件刷写失败', result.details);
-	}
-	job_mark_phase(job_id, 'applying', { path: APPLY_STAGING_PATH });
-	return ok(result.data);
+function firmware_upload_options() {
+	let fr = lc(trim(query_value('factory_recovery') || ''));
+	return { factory_recovery: index(['1', 'true', 'yes'], fr) >= 0 };
 }
 
 function apply_job_by_id(job_id, keep) {
-	let result = with_job_lock(() => apply_locked_job(job_id, keep));
-	if (result?.error)
-		return fail(result.error.code == 'DEVICE_BUSY' ? 409 : 500, result.error.code, result.error.message);
-	return result;
+	let result = apply_firmware_job(job_id, keep, null);
+	if (result?.error) {
+		let code = result.error.code || 'VALIDATION';
+		let status = result.http_status || (code == 'DEVICE_BUSY' ? 409 : code == 'FORBIDDEN' ? 403 :
+			code == 'LOW_MEMORY' || code == 'LOW_TMP' ? 507 : 400);
+		return fail(status, code, result.error.message, result.error.details);
+	}
+	return ok(result.data);
 }
 
 function upload_firmware_package(allow_inline_flash) {
@@ -335,7 +268,7 @@ function upload_firmware_package(allow_inline_flash) {
 	let async_verify = mode == 'verify' && query_value('async') == '1';
 	if (async_verify && !stat('/usr/sbin/mp716-upgraded'))
 		return fail(503, 'NOT_IMPLEMENTED', '设备缺少异步验签所需的固件校验器');
-	let uploaded = stream_firmware_upload(size, async_verify);
+	let uploaded = stream_firmware_upload(size, async_verify, firmware_upload_options());
 	if (uploaded.error) {
 		let e = uploaded.error;
 		if (type(e) != 'object' || !e)
@@ -428,12 +361,15 @@ function main() {
 	if (method == 'GET' && path == '/cgi-bin/mp716/auth/prelogin') {
 		let c = cursor();
 		let firstBoot = c.get('system', '@system[0]', 'mp716_wizard_complete') == '0' ? 1 : 0;
-		let setupRequired = root_password_unset(readfile('/etc/shadow')) && !!setup_visible(connect());
+		let setup_pending = root_password_unset(readfile('/etc/shadow'));
+		let upgrade = query_value('upgrade') == '1';
+		let prelogin_ubus = (setup_pending || upgrade) ? connect() : null;
+		let setupRequired = setup_pending && !!setup_visible(prelogin_ubus);
 		return ok({
 			firstBoot: firstBoot, needAuthorized: 1, setupRequired: setupRequired,
 			bootId: trim(readfile('/proc/sys/kernel/random/boot_id') || ''),
 			firmwareVersion: firmware_version(), firmwareBoot: firmware_boot_result(),
-			...(query_value('upgrade') == '1' ? { firmwareServices: firmware_service_status(c) } : {}),
+			...(upgrade ? { firmwareServices: firmware_service_status(c, prelogin_ubus?.call('network.interface.lan', 'status', {})) } : {}),
 			...system_action_status(),
 		});
 	}

@@ -122,7 +122,7 @@ def stage(
                  "firewall-admin.uc", "network-services.uc", "network-routes.uc", "network-qos.uc", "port-links.sh",
                  "vpn.uc", "vpn-config.uc", "vpn-runtime.uc", "vpn-render.uc", "vpn-hook.uc", "vpn-services.uc", "vpn-health.uc", "vpn-retired.uc", "vpn-prune.uc", "wireguard.uc", "wg-health.uc", "wg-reconnect.uc",
                  "vpn-ppp-up.sh", "vpn-ppp-down.sh", "vpn-openvpn-up.sh", "vpn-openvpn-down.sh", "timefix.sh", "mp716-uplink.sh",
-                 "firmware-job.uc", "firmware-verify-task.uc", "firmware-boot-confirm.uc", "upgrade-policy.uc",
+                 "firmware-job.uc", "firmware-apply.uc", "firmware-verify-task.uc", "firmware-boot-confirm.uc", "factory-recovery.uc", "recovery-supervisor.uc", "upgrade-policy.uc",
                  "mp716-open-production-gate.sh",
                  "cloud-report-lib.uc", "cloud-https.uc", "cloud-wan.uc", "cloud-wg-decrypt.sh", "modem-imei.uc",
                  "cloud-report.uc", "cloud-report-io.sh", "cloud-report-loop.sh", "cloud-factory-reset.sh",

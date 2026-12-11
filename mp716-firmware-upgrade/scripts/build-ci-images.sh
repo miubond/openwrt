@@ -9,7 +9,7 @@ export MP716_HOSTPKG_SESSION
 # END HOSTPKG BUILD SESSION
 mkdir -p build/target-images build/ram-images build/ci-logs
 FIRMWARE_VERSION=$(cat config/firmware.version)
-WEB_VERSION=$(node -p 'require("./web/package.json").version')
+WEB_VERSION=$(python3 scripts/firmware_web_profile.py --version)
 profile=config/test-device.profile
 if [ -n "${MP716_PRODUCTION_PUBLIC_KEY:-}" ]; then
   profile=config/production-device.profile

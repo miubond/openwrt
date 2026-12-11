@@ -1,0 +1,346 @@
+--- a/package.json
++++ b/package.json
+@@ -2,5 +2,5 @@
+   "name": "mp716-web",
+   "private": true,
+-  "version": "0.2.14",
++  "version": "0.2.16",
+   "type": "module",
+   "scripts": {
+--- a/src/api/adapters/device-adapter.ts
++++ b/src/api/adapters/device-adapter.ts
+@@ -498,10 +498,21 @@
+   }
+
++  getFactoryRecoveryInfo() {
++    return this.call<import('../types').FactoryRecoveryInfo>('system/factory-recovery/info')
++  }
++  async applyFactoryRecovery(params: { jobId: string; confirmToken: string }) {
++    return this.call<ConfigApplyResult>('system/factory-recovery/apply', {
++      job_id: params.jobId,
++      taskId: params.jobId,
++      confirmToken: params.confirmToken,
++    })
++  }
+   async uploadFirmware(
+     file: Blob,
+-    options?: { keepSettings?: boolean; flash?: boolean },
++    options?: { keepSettings?: boolean; flash?: boolean; factoryRecovery?: boolean },
+   ): Promise<ApiResponse<ConfigApplyResult>> {
+     const flash = options?.flash === true
+     const keep = options?.keepSettings !== false
++    const factoryRecovery = options?.factoryRecovery === true
+     const token = this.getToken()
+     const controller = new AbortController()
+@@ -512,4 +523,5 @@
+       else params.set('async', '1')
+       if (!keep) params.set('keep', '0')
++      if (factoryRecovery) params.set('factory_recovery', '1')
+       const query = params.toString()
+       const response = await fetch(this.path('system/firmware-package/verify') + (query ? `?${query}` : ''), {
+--- a/src/api/adapters/factory-cgi-adapter.ts
++++ b/src/api/adapters/factory-cgi-adapter.ts
+@@ -2209,4 +2209,10 @@
+     return blocked<ConfigApplyResult>('applyFirmwareV2')
+   }
++  getFactoryRecoveryInfo() {
++    return blocked<import('../types').FactoryRecoveryInfo>('getFactoryRecoveryInfo')
++  }
++  applyFactoryRecovery() {
++    return blocked<ConfigApplyResult>('applyFactoryRecovery')
++  }
+   async getSystemLogs(limit?: number): Promise<ApiResponse<SystemLogState>> {
+     void limit
+--- a/src/api/adapters/mock-adapter.ts
++++ b/src/api/adapters/mock-adapter.ts
+@@ -923,4 +923,17 @@
+     })
+   }
++  async getFactoryRecoveryInfo(): Promise<ApiResponse<import('../types').FactoryRecoveryInfo>> {
++    return success({
++      visible: true,
++      flashAllowed: false,
++      currentVersion: '1.0.34',
++      targetVersion: '0.14.0',
++      targetLabel: '原厂 WEB014',
++      status: 'VALIDATION_ONLY',
++    })
++  }
++  async applyFactoryRecovery(): Promise<ApiResponse<ConfigApplyResult>> {
++    return success({ accepted: true, rollbackSec: 0, flashWrite: true, validated: true })
++  }
+
+   async getFirmwareV2Info(): Promise<ApiResponse<import('../types').FirmwareV2EngineInfo>> {
+--- a/src/api/contract-manifest.ts
++++ b/src/api/contract-manifest.ts
+@@ -73,4 +73,6 @@
+   { path: 'system/firmware-v2/status', methods: ['GET'], auth: true, delegate: 'httpd', adapterMethod: 'getFirmwareV2Status' },
+   { path: 'system/firmware-v2/apply', methods: ['POST'], auth: true, delegate: 'httpd', adapterMethod: 'applyFirmwareV2' },
++  { path: 'system/factory-recovery/info', methods: ['GET'], auth: true, delegate: 'httpd', adapterMethod: 'getFactoryRecoveryInfo' },
++  { path: 'system/factory-recovery/apply', methods: ['POST'], auth: true, delegate: 'httpd', adapterMethod: 'applyFactoryRecovery' },
+   { path: 'system/restore', methods: ['POST'], auth: true, delegate: 'httpd', adapterMethod: 'restoreConfig', bodyShape: 'multipart|{content}' },
+   { path: 'system/backup', methods: ['POST'], auth: true, delegate: 'httpd', adapterMethod: 'backupConfig' },
+--- a/src/api/router-api.ts
++++ b/src/api/router-api.ts
+@@ -29,4 +29,5 @@
+   DiagnosticResult,
+   DiagnosticType,
++  FactoryRecoveryInfo,
+   FirmwareInfo,
+   FirmwareV2EngineInfo,
+@@ -203,6 +204,12 @@
+   uploadFirmware(
+     file: Blob,
+-    options?: { keepSettings?: boolean; flash?: boolean },
+-  ): Promise<ApiResponse<ConfigApplyResult>>
++    options?: { keepSettings?: boolean; flash?: boolean; factoryRecovery?: boolean },
++  ): Promise<ApiResponse<ConfigApplyResult>>
++
++  getFactoryRecoveryInfo(): Promise<ApiResponse<FactoryRecoveryInfo>>
++  applyFactoryRecovery(params: {
++    jobId: string
++    confirmToken: string
++  }): Promise<ApiResponse<ConfigApplyResult>>
+
+   getFirmwareV2Info(): Promise<ApiResponse<FirmwareV2EngineInfo>>
+--- a/src/api/types.ts
++++ b/src/api/types.ts
+@@ -602,8 +602,24 @@
+   flash_write: boolean
+   firmware_version?: string
++  image_type?: string
+   bytes_programmed?: number
+   erased?: boolean
+   detail?: string
+   error?: string
++}
++
++export interface FactoryRecoveryInfo {
++  visible: boolean
++  flashAllowed?: boolean
++  currentVersion?: string
++  targetVersion?: string
++  targetLabel?: string
++  imageType?: string
++  partitionBytes?: number
++  preserveCloudLedger?: boolean
++  keepUserConfig?: boolean
++  uploadHint?: string
++  risk?: string
++  status?: string
+ }
+
+--- a/src/i18n/locales/zh-CN.ts
++++ b/src/i18n/locales/zh-CN.ts
+@@ -332,4 +332,13 @@
+     validating: '校验中…',
+     startUpgrade: '开始升级',
++    factoryRecoveryTitle: '原厂系统恢复（研发/售后）',
++    factoryRecoveryRisk: '将刷写原厂 014，不保留自研配置；仅写入 firmware 分区。失败可能需串口救砖。',
++    factoryRecoveryTarget: '目标版本',
++    factoryRecoveryValidate: '校验恢复包',
++    factoryRecoveryApply: '恢复原厂',
++    factoryRecoveryConfirmTitle: '确认恢复原厂',
++    factoryRecoveryConfirmBody: '输入确认后写入原厂固件并重启。云端档案策略由设备端控制，不保证保留业务配置。',
++    factoryRecoveryToken: 'RESTORE_STOCK_014',
++    factoryRecoveryHidden: '当前策略下不可见原厂恢复入口',
+     confirmAck: '我已了解升级风险并完成备份',
+     confirmRequired: '请勾选二次确认',
+--- a/src/pages/system/UpgradeNativePage.vue
++++ b/src/pages/system/UpgradeNativePage.vue
+@@ -9,5 +9,5 @@
+ import FirmwareServicesStatus from '@/components/FirmwareServicesStatus.vue'
+ import { ApiCallError, formatApiError, getRouterApi, unwrap } from '@/api'
+-import type { FirmwareInfo, FirmwareVerificationReport } from '@/api'
++import type { FactoryRecoveryInfo, FirmwareInfo, FirmwareVerificationReport } from '@/api'
+ import type { FirmwareServices } from '@/api/types'
+ import {
+@@ -47,4 +47,17 @@
+ })
+ const confirmOpen = ref(false)
++const recoveryInfo = ref<FactoryRecoveryInfo | null>(null)
++const recoveryFile = ref<File | null>(null)
++const recoveryFileName = ref('')
++const recoveryFileInput = ref<HTMLInputElement | null>(null)
++const recoveryJobId = ref('')
++const recoveryVerifyReady = ref(false)
++const recoveryVerification = ref<FirmwareVerificationReport | null>(null)
++const recoveryUploading = ref(false)
++const recoveryApplying = ref(false)
++const recoveryConfirmOpen = ref(false)
++const recoveryCanApply = computed(
++  () => !!recoveryInfo.value?.flashAllowed && recoveryVerifyReady.value && !!recoveryJobId.value,
++)
+ const canApply = computed(() => flashEnabled.value && verifyReady.value && !!jobId.value)
+ const outcomeKind = computed<'success' | 'warn' | 'error'>(() => {
+@@ -71,4 +84,6 @@
+   try {
+     info.value = unwrap(await api.getFirmwareInfo())
++    const ri = await api.getFactoryRecoveryInfo()
++    recoveryInfo.value = ri.ok ? ri.data : null
+   } catch (e) {
+     toast.error(formatApiError(e, t))
+@@ -205,4 +220,56 @@
+ }
+
++function onRecoveryFile(e: Event) {
++  const next = (e.target as HTMLInputElement).files?.[0] ?? null
++  recoveryFile.value = next
++  recoveryFileName.value = next?.name || ''
++  recoveryVerification.value = null
++  recoveryJobId.value = ''
++  recoveryVerifyReady.value = false
++}
++
++async function runRecoveryVerify() {
++  if (!recoveryFile.value) {
++    toast.error(t('upgrade.noFile'))
++    return
++  }
++  recoveryUploading.value = true
++  try {
++    const result = unwrap(
++      await getRouterApi().uploadFirmware(recoveryFile.value, { keepSettings: false, factoryRecovery: true }),
++    )
++    recoveryVerification.value = result.verificationReport || null
++    recoveryJobId.value = (result.jobId || '').trim()
++    recoveryVerifyReady.value = !!result.validated && !!recoveryJobId.value
++    toast.success(t('upgrade.successValidateOnly'))
++  } catch (e) {
++    toast.error(formatApiError(e, t))
++  } finally {
++    recoveryUploading.value = false
++  }
++}
++
++async function runRecoveryApply() {
++  recoveryConfirmOpen.value = false
++  if (!recoveryJobId.value) return
++  recoveryApplying.value = true
++  try {
++    const result = unwrap(
++      await getRouterApi().applyFactoryRecovery({
++        jobId: recoveryJobId.value,
++        confirmToken: 'RESTORE_STOCK_014',
++      }),
++    )
++    if (result.flashWrite) {
++      toast.success(t('upgrade.factoryRecoveryApply'))
++      await router.push({ name: 'sys-reboot', query: { wait: '1', upgrade: '1', version: '0.14.0' } })
++    }
++  } catch (e) {
++    toast.error(formatApiError(e, t))
++  } finally {
++    recoveryApplying.value = false
++  }
++}
++
+ onMounted(() => void load())
+ </script>
+@@ -313,4 +380,61 @@
+     </UiCard>
+
++    <UiCard
++      v-if="recoveryInfo?.visible"
++      :title="t('upgrade.factoryRecoveryTitle')"
++      class="recovery-card"
++    >
++      <p class="warn">{{ recoveryInfo.risk || t('upgrade.factoryRecoveryRisk') }}</p>
++      <div class="row">
++        <div class="label">{{ t('upgrade.factoryRecoveryTarget') }}</div>
++        <div class="value">
++          {{ show(recoveryInfo.targetLabel) }} ({{ show(recoveryInfo.targetVersion) }})
++        </div>
++      </div>
++      <div class="row">
++        <div class="label">{{ t('upgrade.version') }}</div>
++        <div class="value">{{ show(recoveryInfo.currentVersion) }}</div>
++      </div>
++      <h3 class="status">{{ recoveryInfo.status }}</h3>
++      <div class="row upload-row">
++        <div class="label">{{ t('upgrade.fileLabel') }}</div>
++        <div class="picker">
++          <input
++            ref="recoveryFileInput"
++            class="hidden"
++            type="file"
++            accept=".mp716upd,.mp7fw"
++            @change="onRecoveryFile"
++          />
++          <div class="file-box">
++            <input class="name" :value="recoveryFileName" readonly />
++            <button class="select" type="button" @click="recoveryFileInput?.click()">
++              {{ t('upgrade.pick') }}
++            </button>
++          </div>
++          <UiButton
++            variant="secondary"
++            :disabled="recoveryUploading || recoveryApplying || !recoveryFile"
++            @click="runRecoveryVerify"
++          >
++            {{ recoveryUploading ? t('upgrade.verifying') : t('upgrade.factoryRecoveryValidate') }}
++          </UiButton>
++          <UiButton
++            variant="primary"
++            :disabled="!recoveryCanApply || recoveryApplying || recoveryUploading"
++            @click="recoveryConfirmOpen = true"
++          >
++            {{ recoveryApplying ? t('upgrade.upgrading') : t('upgrade.factoryRecoveryApply') }}
++          </UiButton>
++        </div>
++      </div>
++      <p v-if="recoveryJobId" class="hint">{{ t('upgrade.jobReady', { id: recoveryJobId }) }}</p>
++      <section v-if="recoveryVerification" class="verification">
++        <p :class="recoveryVerification.ok ? 'signature-pass' : 'warn'">
++          {{ recoveryVerification.image_type || recoveryVerification.firmware_version }}
++        </p>
++      </section>
++    </UiCard>
++
+     <UiModal
+       :open="confirmOpen"
+@@ -322,4 +446,14 @@
+       {{ t('upgrade.confirmBody') }}
+     </UiModal>
++
++    <UiModal
++      :open="recoveryConfirmOpen"
++      :title="t('upgrade.factoryRecoveryConfirmTitle')"
++      danger
++      @close="recoveryConfirmOpen = false"
++      @confirm="runRecoveryApply"
++    >
++      {{ t('upgrade.factoryRecoveryConfirmBody') }}
++    </UiModal>
+   </div>
+ </template>
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,5 +1,5 @@
+ {
+   "name": "mp716-web",
+-  "version": "0.2.14",
++  "version": "0.2.16",
+   "lockfileVersion": 3,
+   "requires": true,
+@@ -7,5 +7,5 @@
+     "": {
+       "name": "mp716-web",
+-      "version": "0.2.14",
++      "version": "0.2.16",
+       "dependencies": {
+         "@lucide/vue": "^1.72.0",
+--- a/native-web-contract.json
++++ b/native-web-contract.json
+@@ -26,4 +26,5 @@
+     "GET system/config-task/:id",
+     "GET system/device",
++    "GET system/factory-recovery/info",
+     "GET system/firmware",
+     "GET system/info",
+@@ -68,4 +69,5 @@
+     "POST system/config-task/confirm",
+     "POST system/factory-reset",
++    "POST system/factory-recovery/apply",
+     "POST system/firmware-package/verify",
+     "POST system/logs",

@@ -153,6 +153,9 @@ def transform_nav_spec(text: str) -> str:
         "    expect(findNavChildByPath('/advanced/vpn/pptpd')).toBeNull()",
         1,
     )
+    text = text.replace("import { describe, expect, it, vi }", "import { describe, expect, it }", 1)
+    for name in ("filterNavChildren", "navAdapterMode", "visibleNavSections"):
+        text = text.replace(f"  {name},\n", "", 1)
     return text
 
 
@@ -180,7 +183,8 @@ def main() -> int:
                 text = transform_nav_spec(text)
             after_path.write_text(text, encoding="utf-8", newline="\n")
         proc = subprocess.run(
-            ["git", "diff", "--no-index", "--src-prefix=a/", "--dst-prefix=b/", "before", "after"],
+            ["git", "-c", "diff.suppressBlankEmpty=true", "diff", "--no-index",
+             "--src-prefix=a/", "--dst-prefix=b/", "before", "after"],
             cwd=temp,
             capture_output=True,
             text=True,

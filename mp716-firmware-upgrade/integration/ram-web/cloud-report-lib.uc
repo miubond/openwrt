@@ -484,6 +484,23 @@ export function build_report(fields) {
 		body.endpoint_failed = fields.endpoint_failed;
 	if (fields.remote_access_commands === true) body.remote_access_commands = true;
 	if (report_endpoint(fields.report_url, false)?.authenticated) body.report_url = fields.report_url;
+	let state_re = /^(BOOTING|INITIALIZING|CHECKING|HEALTHY|DEGRADED|SAFE_MODE|RECOVERY_REQUIRED|UPGRADING)$/;
+	for (let name in ['system_health', 'boot_state']) {
+		let v = fields[name];
+		if (type(v) == 'string' && match(v, state_re)) body[name] = v;
+	}
+	for (let name in ['web_healthy', 'auth_healthy', 'ssh_healthy', 'lan_healthy', 'recovery_mode', 'config_rollback_pending']) {
+		if (type(fields[name]) == 'int') body[name] = fields[name] ? 1 : 0;
+	}
+	if (type(fields.wan_healthy) == 'int') body.wan_healthy = fields.wan_healthy ? 1 : 0;
+	else if (type(fields.wan_healthy) == 'bool') body.wan_healthy = fields.wan_healthy ? 1 : 0;
+	if (type(fields.overlay_available_kb) == 'int' && fields.overlay_available_kb >= 0)
+		body.overlay_available_kb = fields.overlay_available_kb;
+	if (type(fields.memory_available_kb) == 'int' && fields.memory_available_kb >= 0)
+		body.memory_available_kb = fields.memory_available_kb;
+	if (type(fields.last_recovery_reason) == 'string' && length(fields.last_recovery_reason) <= 128 &&
+		!match(fields.last_recovery_reason, /[[:cntrl:]]/))
+		body.last_recovery_reason = fields.last_recovery_reason;
 	return body;
 };
 

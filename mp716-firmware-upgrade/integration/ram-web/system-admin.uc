@@ -6,6 +6,7 @@ import { validate_openvpn } from '/usr/share/mp716/vpn-config.uc';
 import { prune_retired_vpn, saved_openvpn_enabled } from '/usr/share/mp716/vpn-retired.uc';
 import { save_web_password_hash, web_login_account, web_password_hash_valid } from '/usr/share/mp716/auth-bootstrap.uc';
 import { command, store, load, acquire, release, expire, pending, blocking_pending, dismiss_failed_pending, begin, applied, rollback, uptime, ensure_dirs } from '/usr/share/mp716/admin-state.uc';
+import { firmware_job_busy } from '/usr/share/mp716/firmware-job.uc';
 
 const ADMIN_RUNTIME = '/tmp/mp716-admin';
 const ACTION_FILE = ADMIN_RUNTIME + '/system-action';
@@ -32,6 +33,8 @@ export function system_action_status() {
 };
 
 function start_system_action(reset) {
+	if (firmware_job_busy())
+		return { error: 'DEVICE_BUSY', message: '固件升级进行中，暂不允许重启或恢复出厂' };
 	let previous = stat(ACTION_FILE);
 	if (system_action_status().systemAction?.state == 'pending' && previous && time() - previous.mtime < 300)
 		return { error: 'DEVICE_BUSY', message: '已有重启或恢复出厂请求正在执行' };
@@ -359,6 +362,7 @@ export function schedule_due(s,boot,current_uptime,epoch,now) {
 	return {fire:!!((int(s.weeks)&(1<<day))&&int(s.hour)==now.hour&&int(s.minute)==now.min&&s.last!=stamp),stamp:stamp};
 };
 export function tick_system() {
+	if (firmware_job_busy()) return;
 	if(!acquire())return;
 	try {
 		if(!pending()) {

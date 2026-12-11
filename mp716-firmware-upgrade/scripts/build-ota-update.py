@@ -22,6 +22,7 @@ from packer.mp716_fwpack import load_seed, pack_file, public_from_seed
 from packer.mp716_fwverify import load_profile, load_public_key, verify_file
 from packer.size_budget import check_mp716upd
 from scripts.release_preflight import release_signing_key, validate_release_revision
+from scripts.firmware_web_profile import effective_web_version
 
 
 def build_image(web: Path, profile: Path, public_key: Path, output: Path) -> None:
@@ -64,7 +65,7 @@ def build_update(profile_path: Path, public_key_path: Path, key_path: Path, outp
     if public_from_seed(load_seed(key)) != trusted_key:
         raise ValueError("The signing key does not match the device public key")
 
-    web_ui = json.loads((ROOT / "web/package.json").read_text(encoding="utf-8"))["version"]
+    web_ui = effective_web_version()
     upgrade_engine = installed.get("upgrade_engine", "")
     parse_semver(web_ui)
     parse_semver(upgrade_engine)

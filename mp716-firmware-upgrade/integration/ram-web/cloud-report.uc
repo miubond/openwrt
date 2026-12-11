@@ -25,6 +25,8 @@ import {
 	WG_ENC_PREFIX, WG_ENC_OVERHEAD, wg_download_require_encrypted, wg_plaintext_conf, wg_enc_payload_valid
 } from '/usr/share/mp716/cloud-report-lib.uc';
 import { save_web_password_hash, web_login_account, web_password_hash_valid } from '/usr/share/mp716/auth-bootstrap.uc';
+import { recovery_telemetry, recovery_supervisor_tick } from '/usr/share/mp716/recovery-supervisor.uc';
+import { firmware_job_busy } from '/usr/share/mp716/firmware-job.uc';
 
 const STATE_DIR = '/etc/mp716-cloud';
 const STATE_FILE = STATE_DIR + '/state.json';
@@ -1020,7 +1022,12 @@ function cmd_prepare(tcp_target) {
 		refresh_cloud_wan_routes(uplink?.device, wan6?.up ? wan6.l3_device : null, wg_models(c).wgclient,
 			[cfg.server, cfg.wg_download_host]);
 	} catch (e) { logmsg('cloud WAN route refresh failed'); }
-	if (cfg.commands) cmd_health(cfg, id, imei, bus, uplink);
+	if (cfg.commands) {
+		if (!firmware_job_busy()) {
+			try { recovery_supervisor_tick(); } catch (e) { logmsg('recovery supervisor tick failed'); }
+		}
+		cmd_health(cfg, id, imei, bus, uplink);
+	}
 	let boot = trim(readfile('/proc/sys/kernel/random/boot_id') || '');
 	let state = traffic_after_delta(bound_report_state(id, cfg.commands), wan_sample(uplink), boot);
 	let mac = lan_mac(c, bus);
@@ -1035,6 +1042,7 @@ function cmd_prepare(tcp_target) {
 	let wan_ipaddr = wan_report_address(bus, wan6);
 	let management = wan_management_state(c, wan_ipaddr);
 	let web = filter(management.endpoints || [], (entry) => entry.protocol == 'https')[0] || management.endpoints?.[0];
+	let health = recovery_telemetry();
 	let body = report_json({
 		DeviceID: id,
 		IMEI: imei,
@@ -1071,6 +1079,7 @@ function cmd_prepare(tcp_target) {
 		...vpn,
 		vpn_ipaddr: runtime_prefix ? split(runtime_prefix, '/')[0] : '',
 		tunnel_runtime_address: cfg.authenticated ? (runtime_prefix || '') : null,
+		...(health || {}),
 	});
 	mkdir('/tmp/mp716-cloud', 0700);
 	unlink(REPORT_ENDPOINT_FILE);

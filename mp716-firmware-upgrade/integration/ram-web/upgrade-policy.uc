@@ -32,6 +32,10 @@ export function firmware_verifier_present() {
 	return !!(stat('/usr/sbin/mp716-upgraded') || stat('/usr/sbin/mp716-package-verify'));
 };
 
+export function factory_recovery_enabled() {
+	return !!stat('/etc/mp716/allow-factory-recovery');
+};
+
 function production_signing_key_verified() {
 	let expected = trim_file('/etc/mp716-upgrade/production-release.sha256');
 	if (!match(expected, /^[0-9a-f]{64}$/))

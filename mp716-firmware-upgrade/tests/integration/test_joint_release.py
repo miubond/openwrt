@@ -168,13 +168,13 @@ class JointReleaseTests(unittest.TestCase):
             inspected = {
                 "image_sha256": stage.digest(payload), "api_contract": stage.config("native-api.version"),
                 "firmware_source_commit": stage.git("rev-parse", "HEAD"),
-                "firmware_web_profile_sha256": stage.digest(ROOT / "config/native-web-vpn.patch"),
+                "firmware_web_profile_sha256": stage.profile_digest(),
                 "kernel": "fixture", "overlay_bytes": FIRMWARE_PARTITION_BYTES - ERASE_BLOCK_BYTES,
                 "flash_span_bytes": len(body),
             }
             (lan / "joint-image.json").write_text(json.dumps(inspected), encoding="utf-8")
             version = stage.config("firmware.version")
-            web = stage.read_json(ROOT / "web/package.json")["version"]
+            web = stage.effective_web_version()
             profile = stage.load_profile(ROOT / "config/production-device.profile")
             profile.update(installed_custom_firmware=version, web_ui=web)
             (inputs / "target-device.profile").write_text(

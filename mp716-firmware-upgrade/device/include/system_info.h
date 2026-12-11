@@ -23,6 +23,7 @@ struct mp716_report {
 	char product[16];
 	char hardware_revision[40];
 	char firmware_version[24];
+	char image_type[32];
 	char base_firmware[16];
 	char custom_firmware[24];
 	char vendor_software_version[16];

@@ -9,7 +9,7 @@ on:
       - 'mp716-firmware-upgrade/scripts/vite.firmware.mjs'
       - 'mp716-firmware-upgrade/scripts/firmware_web_profile.py'
       - 'mp716-firmware-upgrade/scripts/build-release-web.sh'
-      - 'mp716-firmware-upgrade/config/native-web-vpn.patch'
+      - 'mp716-firmware-upgrade/config/native-web-*.patch'
       - 'mp716-firmware-upgrade/scripts/check-web-release.py'
       - 'mp716-firmware-upgrade/config/native-api.version'
       - 'mp716-firmware-upgrade/integration/ram-web/native-routes.json'

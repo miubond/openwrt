@@ -129,6 +129,7 @@ class NativeAdminStageTests(unittest.TestCase):
         self.assertIn("option tcp_command_ack '0'", cloud_config)
         tick = (self.root / 'usr/share/mp716/admin-tick.uc').read_text(encoding='utf-8')
         self.assertIn('tick_system()', tick)
+        self.assertIn('recovery_supervisor_tick()', tick)
         self.assertIn('warm_api_cache', tick)
         keep = (self.root / 'lib/upgrade/keep.d/mp716-admin').read_text()
         paths = keep.splitlines()

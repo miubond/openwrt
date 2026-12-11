@@ -53,7 +53,7 @@ python3 integration/ram-web/stage.py integration/ram-web/web-input.zip "$overlay
 install -D -m 0755 integration/ram-web/03_mp716_ram_web "$overlay/etc/board.d/03_mp716_ram_web"
 bash scripts/write-release-upgrade-policy-overlay.sh "$overlay"
 version=$(cat config/firmware.version)
-web_version=$(node -p 'require("./web/package.json").version')
+web_version=$(python3 scripts/firmware_web_profile.py --version)
 sed -e "s/^installed_custom_firmware=.*/installed_custom_firmware=$version/" \
     -e "s/^web_ui=.*/web_ui=$web_version/" config/test-device.profile > "$overlay/etc/mp716-upgrade/device.profile"
 repositories=("$tree"/repositories*)

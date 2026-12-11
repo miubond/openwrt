@@ -7,8 +7,12 @@ import { route_firewall } from '/usr/share/mp716/firewall-admin.uc';
 import { route_network_services } from '/usr/share/mp716/network-services.uc';
 import { route_network_routes } from '/usr/share/mp716/network-routes.uc';
 import { route_network_qos } from '/usr/share/mp716/network-qos.uc';
+import { route_factory_recovery } from '/usr/share/mp716/factory-recovery.uc';
+import { route_recovery_supervisor } from '/usr/share/mp716/recovery-supervisor.uc';
 
 function handler_chain(path) {
+	if (path == 'system/recovery/status') return [route_recovery_supervisor];
+	if (match(path, /^system\/factory-recovery\//)) return [route_factory_recovery];
 	if (match(path, /^vpn\//)) return [route_vpn, route_admin];
 	if (match(path, /^tools\//)) return [route_diagnostics, route_admin];
 	if (match(path, /^firewall\//)) return [route_firewall, route_admin];

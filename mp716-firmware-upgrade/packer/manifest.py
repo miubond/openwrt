@@ -99,6 +99,17 @@ def loads_manifest(raw: bytes) -> tuple[dict[str, Any], bytes]:
     return parsed, canonical
 
 
+def validate_factory_recovery_fields(fields: dict[str, Any]) -> None:
+    if fields.get("image_type") != "factory-recovery":
+        return
+    if fields.get("base_firmware") != "014":
+        raise ImageError(code("base_firmware"), "base_firmware", "factory recovery must target stock 014")
+    if fields.get("firmware_version") != "0.14.0" or fields.get("custom_firmware") != "0.14.0":
+        raise ImageError(code("manifest"), "manifest", "factory recovery firmware_version must be 0.14.0")
+    if fields.get("allow_downgrade") is not True:
+        raise ImageError(code("manifest"), "manifest", "factory recovery requires allow_downgrade=true")
+
+
 def validate_fields(fields: dict[str, Any]) -> None:
     extra = set(fields) - set(REQUIRED)
     missing = set(REQUIRED) - set(fields)
@@ -112,8 +123,10 @@ def validate_fields(fields: dict[str, Any]) -> None:
         raise ImageError(code("manifest"), "manifest", "payload_size is not a payload length")
     if fields["product"] != "MP716":
         raise ImageError(code("product"), "product", "product is not MP716")
-    if fields["image_type"] != "vendor-compatible":
-        raise ImageError(code("manifest"), "manifest", "image_type is not vendor-compatible")
+    if fields["image_type"] not in ("vendor-compatible", "factory-recovery"):
+        raise ImageError(code("manifest"), "manifest", "image_type is not allowed")
+    if fields["image_type"] == "factory-recovery":
+        validate_factory_recovery_fields(fields)
     hardware = fields["hardware_revision"]
     if not isinstance(hardware, str) or hardware.strip().lower() in FORBIDDEN_HARDWARE or len(hardware) > 32:
         raise ImageError(code("hw_revision"), "hw_revision", "hardware revision is empty or a placeholder")

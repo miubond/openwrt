@@ -6,9 +6,11 @@ set -eu
 
 POLICY_DIR=/etc/mp716-upgrade
 CONFIG_ALLOWLIST=/lib/upgrade/mp716-config.allow
+FACTORY_RECOVERY_ALLOW=/etc/mp716/allow-factory-recovery
 APPLY_STAGING_PATH=/tmp/mp716-firmware-upload-apply.mp716upd
 GATE_FILE="${MP716_GATE_FILE:-$POLICY_DIR/flash-gate}"
 PLATFORM_FILE="${MP716_PLATFORM_FILE:-$POLICY_DIR/platform}"
+factory_recovery="${MP716_FACTORY_RECOVERY:-0}"
 if [ -n "${MP716_TEST_ROOT:-}" ]; then
 	RESULT_FILE="$MP716_TEST_ROOT/apply-result.json"
 else
@@ -191,6 +193,9 @@ check_container() {
 		printf '%s\n' '{"ok":false,"error":"checker_missing","flash_write":false}'
 		return 1
 	fi
+	if [ "$factory_recovery" = 1 ]; then
+		set -- "$@" --allow-downgrade
+	fi
 	mp716-upgraded check --image "$file" "$@"
 }
 
@@ -205,6 +210,12 @@ case "$cmd" in
 		printf '{"ok":true,"kind":"%s","command":"%s","flash_write":false}\n' "$kind" "$(plan_command)"
 		;;
 	apply)
+		if [ "$factory_recovery" = 1 ] && {
+			[ ! -f "$FACTORY_RECOVERY_ALLOW" ] || [ "$keep" -ne 0 ];
+		}; then
+			record_failure '{"ok":false,"error":"factory_recovery_disabled","flash_write":false}'
+			exit 24
+		fi
 		if ! platform_confirmed; then
 			printf '%s\n' '{"ok":false,"error":"platform_unconfirmed","flash_write":false}'
 			exit 12
@@ -236,10 +247,10 @@ case "$cmd" in
 				exit 1
 			fi
 			if [ "$keep" -eq 1 ]; then
-				MP716_APPLY_CHILD=1 MP716_GATE_FILE="$GATE_FILE" MP716_PLATFORM_FILE="$PLATFORM_FILE" \
+				MP716_APPLY_CHILD=1 MP716_FACTORY_RECOVERY="$factory_recovery" MP716_GATE_FILE="$GATE_FILE" MP716_PLATFORM_FILE="$PLATFORM_FILE" \
 					setsid "$0" apply "$stable" --keep-config >/tmp/sysupgrade-run.log 2>&1 </dev/null &
 			else
-				MP716_APPLY_CHILD=1 MP716_GATE_FILE="$GATE_FILE" MP716_PLATFORM_FILE="$PLATFORM_FILE" \
+				MP716_APPLY_CHILD=1 MP716_FACTORY_RECOVERY="$factory_recovery" MP716_GATE_FILE="$GATE_FILE" MP716_PLATFORM_FILE="$PLATFORM_FILE" \
 					setsid "$0" apply "$stable" >/tmp/sysupgrade-run.log 2>&1 </dev/null &
 			fi
 			printf '%s\n' '{"ok":true,"flash_write":true,"detail":"submitted"}'
@@ -304,6 +315,13 @@ case "$cmd" in
 			apply_failed "$report"
 			exit "$status"
 		}
+		if [ "$factory_recovery" = 1 ]; then
+			image_type=$(printf '%s\n' "$report" | jsonfilter -e '@.image_type') || image_type=
+			if [ "$image_type" != factory-recovery ]; then
+				apply_failed '{"ok":false,"error":"factory_recovery_type","flash_write":false}'
+				exit 23
+			fi
+		fi
 		if [ -n "$upload_at" ]; then
 			{
 				printf 'job_id=%s\nuploaded_at=%s\n' "$upload_job" "$upload_at"
@@ -376,6 +394,12 @@ for s in mp716-admin uhttpd dnsmasq miniupnpd cron; do
 done
 sync
 (echo 3 > /proc/sys/vm/drop_caches) 2>/dev/null || true
+if [ '$factory_recovery' = 1 ]; then
+	init_before=\$(readlink /proc/1/exe || true)
+	step=sysupgrade
+	sysupgrade -n "\$payload"
+	exit \$?
+fi
 mkdir '$root' || exit 1
 if [ '$keep' -eq 1 ]; then
 	[ -s '$CONFIG_ALLOWLIST' ] || exit 1

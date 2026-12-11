@@ -72,18 +72,30 @@ export function firmware_boot_result() {
 	return { state: result.state || '', expectedVersion: result.expected_custom_firmware || '' };
 };
 
-export function firmware_service_status(config) {
+export function ssh_lan_ipv4_listening(lan, listeners) {
+	if (!lan?.up) return false;
+	let addresses = {};
+	for (let entry in lan['ipv4-address'] || []) {
+		let octets = match(entry.address || '', /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+		if (!octets || int(octets[1]) > 255 || int(octets[2]) > 255 ||
+		    int(octets[3]) > 255 || int(octets[4]) > 255 || entry.address == '0.0.0.0') continue;
+		// The MP716 kernel prints IPv4 addresses in little-endian order in /proc/net/tcp.
+		addresses[sprintf('%02X%02X%02X%02X', int(octets[4]), int(octets[3]), int(octets[2]), int(octets[1]))] = true;
+	}
+	if (!length(keys(addresses))) return false;
+	addresses['00000000'] = true;
+	for (let line in split(listeners || '', '\n')) {
+		let row = match(line, /^[ \t]*[0-9]+:[ \t]+([0-9A-Fa-f]{8}):0016[ \t]+[0-9A-Fa-f]+:[0-9A-Fa-f]+[ \t]+0A[ \t]/);
+		if (row && addresses[uc(row[1])]) return true;
+	}
+	return false;
+};
+
+export function firmware_service_status(config, lan) {
 	let wifi_disabled = config.get('wireless', 'radio0', 'disabled') == '1' ||
 		config.get('wireless', 'default_radio0', 'disabled') == '1';
 	let wifi_up = trim(readfile('/sys/class/net/phy0-ap0/carrier', 8) || '') == '1';
-	let ssh_listening = false;
-	for (let path in ['/proc/net/tcp', '/proc/net/tcp6']) {
-		let listeners = readfile(path, 8192) || '';
-		if (match(listeners, /(^|\n)[ \t]*[0-9]+:[ \t]+[0-9A-Fa-f]+:0016[ \t]+[0-9A-Fa-f]+:[0-9A-Fa-f]+[ \t]+0A[ \t]/)) {
-			ssh_listening = true;
-			break;
-		}
-	}
+	let ssh_listening = ssh_lan_ipv4_listening(lan, readfile('/proc/net/tcp', 65536));
 	let agent_enabled = config.get('mp716_cloud', 'main', 'enabled') == '1';
 	let agent_reported = false;
 	let response_path = '/tmp/mp716-cloud/response.json';
@@ -287,10 +299,11 @@ function parse_verify_report(raw, status, require_no_flash) {
 	return { report: report };
 }
 
-function run_check(path, require_no_flash) {
+function run_check(path, require_no_flash, allow_downgrade) {
 	let timeout = '/bin/busybox timeout -s KILL ' + VERIFY_TIMEOUT + ' ';
+	let downgrade = allow_downgrade == true ? ' --allow-downgrade' : '';
 	let child = popen(timeout + '/usr/sbin/mp716-upgraded check --image ' + shellquote(path) +
-		' --meminfo /proc/meminfo --require-memory', 'r');
+		' --meminfo /proc/meminfo --require-memory' + downgrade, 'r');
 	if (child) {
 		let raw = child.read('all');
 		let status = child.close();
@@ -313,7 +326,7 @@ export function reverify_job_image(job) {
 	let info = stat(job.path);
 	if (type(info.size) == 'int' && job.size > 0 && info.size != job.size)
 		return { error: '镜像已被替换或截断' };
-	let check = run_check(job.path, true);
+	let check = run_check(job.path, true, job.factory_recovery == true);
 	if (check.error) return check;
 	let sig = check.report?.payload_sha256 || check.report?.sha256 || '';
 	if (length(job.payload_sha256) && sig && job.payload_sha256 != sig)
@@ -336,6 +349,9 @@ function verify_staged_job(job) {
 	job.updated_at = time();
 	job.verify_report = check.report;
 	job.payload_sha256 = check.report.payload_sha256 || check.report.sha256 || '';
+	if (job.factory_recovery && check.report?.image_type != 'factory-recovery')
+		return { error: { code: 'VALIDATION', message: '不是 factory-recovery 签名包',
+			details: check.report } };
 	if (!store_job(job))
 		return { error: { code: 'INTERNAL', message: '无法保存固件任务' } };
 	return { job: job, report: check.report };
@@ -346,7 +362,8 @@ function remove_orphan_images() {
 		unlink(orphan);
 }
 
-function stream_firmware_body(size, async_verify) {
+function stream_firmware_body(size, async_verify, upload_options) {
+	upload_options = type(upload_options) == 'object' ? upload_options : {};
 	let active = load_active_job();
 	if (active && index(['queued', 'verifying', 'submitted', 'applying', 'rebooting'], active.phase) >= 0)
 		return { error: { code: 'DEVICE_BUSY', message: '已有进行中的升级任务', job_id: active.job_id } };
@@ -382,6 +399,7 @@ function stream_firmware_body(size, async_verify) {
 	let job = {
 		job_id: id, phase: 'queued', path: path, size: size,
 		created_at: time(), started_uptime: clock(true)[0], capacity: { before: cap },
+		factory_recovery: upload_options.factory_recovery == true,
 	};
 	if (async_verify) {
 		if (store_job(job)) return { job: job };
@@ -393,8 +411,8 @@ function stream_firmware_body(size, async_verify) {
 	return result;
 }
 
-export function stream_firmware_upload(size, async_verify) {
-	return with_job_lock(() => stream_firmware_body(size, async_verify));
+export function stream_firmware_upload(size, async_verify, upload_options) {
+	return with_job_lock(() => stream_firmware_body(size, async_verify, upload_options));
 };
 
 function fail_verification(job, error) {
