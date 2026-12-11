@@ -95,6 +95,8 @@ export function default_state() {
 		command_ack: 0,
 		pending_qos_ack: 0,
 		pending_access_ack: 0,
+		access_fail_ack: 0,
+		access_fail_count: 0,
 		command_rejected: 0,
 		command_reject_reason: '',
 		command_ack_endpoint: '',
@@ -136,6 +138,8 @@ export function normalize_state(doc) {
 		base.pending_qos_ack = 0;
 	if (type(base.pending_access_ack) != 'int' || base.pending_access_ack <= base.command_ack)
 		base.pending_access_ack = 0;
+	if (type(base.access_fail_ack) != 'int' || base.access_fail_ack < 0) base.access_fail_ack = 0;
+	if (type(base.access_fail_count) != 'int' || base.access_fail_count < 0) base.access_fail_count = 0;
 	if (type(base.command_rejected) != 'int' || base.command_rejected <= base.command_ack)
 		base.command_rejected = 0;
 	if (type(base.command_reject_reason) != 'string' ||

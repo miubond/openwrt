@@ -39,6 +39,21 @@ PuTTY 需 `-hostkey SHA256:<指纹>` 或更新缓存。
 | 写前备份 | `MP716-firmware-backup-before-014-20261211-092545.bin`，SHA-256 `eea72c90f01e009ac934dcdaa2b2d000d2f5bf60390ae5a91cb6d2a6a9b6b5db` |
 | 写入命令 | `mtd -r write /tmp/stock014.bin firmware` |
 | 刷后 HTTP | 原厂 React；`/cgi-bin/mp716/` 404 |
-| 刷后 SSH :22 | 约 12 次探测均未监听（原厂常见） |
+| 刷后 SSH :22 | 上午约 12 次探测均未监听；下午 Telnet `root`/`admin` OK，临时 LAN SSH 监督逻辑已验收 |
+
+## 014 上 Telnet / 临时 LAN SSH
+
+完整步骤（探测 → Telnet `root` → 可选临时 Dropbear → cleanup）见 [mp716-ssh-restore-stock-014.md § 原厂 014：LAN Telnet 与临时 SSH](../../../mp716-firmware-upgrade/docs/mp716-ssh-restore-stock-014.md)。
+
+| 工具 | 路径 |
+|------|------|
+| PC 非交互 Telnet | `mp716-firmware-upgrade/scripts/lab/telnet-run.py` |
+| 路由器临时 SSH 生成器 | `mp716-firmware-upgrade/scripts/lab/stock-014-temp-lan-ssh.sh` |
+
+要点：
+
+1. **23** 开放；刷回后 **22** 常关闭，且多数 014 **无** 闪存内 `dropbear`。
+2. Telnet：**root** + 设备当前 shadow（实验室导入改密备份后可为 **`admin`**，2026-12-11 已验收）。
+3. 临时 SSH：mipsel **`dropbearmulti`** 进 `/tmp`，`-l br-lan -p <LAN_IP>:22`，15 分钟看门狗 + `cleanup.sh`。
 
 自研 root 密码 `12345678` 仅适用于刷**前**的 OpenWrt 会话，不适用于刷后的原厂网页/SSH。

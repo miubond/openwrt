@@ -23,6 +23,19 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def supports_unified_upgrade(root):
+    verifier = root / "usr/sbin/mp716-upgraded"
+    httpd = root / "usr/share/mp716/httpd.uc"
+    apply = root / "usr/share/mp716/firmware-apply.uc"
+    return (
+        all(path.is_file() for path in (verifier, httpd, apply))
+        and b'"unified_bin"' in verifier.read_bytes()
+        and b"from '/usr/share/mp716/firmware-apply.uc'" in httpd.read_bytes()
+        and b"apply_firmware_job(job_id" in httpd.read_bytes()
+        and b"rev.report.unified_bin === true ? 'apply_in_place'" in apply.read_bytes()
+    )
+
+
 def verify(image, unsquashfs, web_report, staged_root):
     web_profile_hash = profile_digest()
     if web_report.get("firmware_web_profile_sha256") != web_profile_hash:
@@ -74,9 +87,7 @@ def verify(image, unsquashfs, web_report, staged_root):
             "overlay_bytes": free,
             "api_contract": web_report["api_contract"],
             "firmware_web_profile_sha256": web_profile_hash,
-            "unified_bin_supported": (root / verifier).is_file()
-            and b'"unified_bin"' in (root / verifier).read_bytes()
-            and b"apply_in_place" in (root / "usr/share/mp716/httpd.uc").read_bytes(),
+            "unified_bin_supported": supports_unified_upgrade(root),
             "native_overlay_files": len(paths),
             "web_files": len(observed),
         }

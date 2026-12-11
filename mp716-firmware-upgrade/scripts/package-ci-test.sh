@@ -24,11 +24,24 @@ cleanup() {
   if [ "$synthetic_payload" -eq 1 ]; then rm -f -- build/payload.bin; fi
 }
 trap cleanup EXIT
-if [ -d build/ram-images ]; then
+dual_ram=0
+if [ -d build/ram-images ] && [ -f build/ram-images/ram-upgrade.pub ]; then
+  dual_ram=1
+fi
+if [ "$dual_ram" -eq 1 ]; then
   if [ ! -f build/payload.bin ] || [ ! -f "$SIGNING_KEY" ] ||
      ! cmp -s build/ram-images/ram-upgrade.pub build/ci-release/upgrade.pub ||
      ! cmp -s build/target-images/sysupgrade-upgrade.pub build/ci-release/upgrade.pub; then
     echo "Missing CI payload or signing key pair matching both compiled images." >&2
+    exit 2
+  fi
+elif [ -d build/target-images ]; then
+  sysupgrade_pub=build/target-images/sysupgrade-upgrade.pub
+  if [ ! -f "$sysupgrade_pub" ] && [ -f build/target-images/test-upgrade.pub ]; then
+    sysupgrade_pub=build/target-images/test-upgrade.pub
+  fi
+  if [ ! -f build/payload.bin ] || [ ! -f "$SIGNING_KEY" ] || ! cmp -s "$sysupgrade_pub" build/ci-release/upgrade.pub; then
+    echo "Missing LAN sysupgrade payload or signing key matching the compiled image." >&2
     exit 2
   fi
 else

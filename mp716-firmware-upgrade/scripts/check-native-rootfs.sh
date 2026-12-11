@@ -101,26 +101,27 @@ check_native_rootfs_access() {
 			if (prefix != "" && name == substr(prefix, 1, length(prefix) - 1)) {
 				public_seen[name] = mode
 			}
-			if (prefix == "" && name == ".") {
-				public_seen[name] = mode
-			}
 		}
 		BEGIN {
 			split(public_traverse, paths, " ")
 			for (i = 1; i <= length(paths); i++) public_required[prefix paths[i]] = 1
 			if (prefix != "") public_required[substr(prefix, 1, length(prefix) - 1)] = 1
-			else public_required["."] = 1
 		}
 		{
-			if (substr($1, 1, 1) == "l" && $(NF - 1) == "->") {
-				name = $(NF - 2)
-				sub(/^\.\//, "", name)
+			link = substr($1, 1, 1) == "l" && $(NF - 1) == "->"
+			name = link ? $(NF - 2) : $NF
+			if (prefix == "" && (name == "." || name == "./" || name == "/")) {
+				# CPIO can omit the implicit root directory created by the
+				# kernel. Check any entry that explicitly sets its mode.
+				public_required["."] = 1
+				public_seen["."] = $1
+			}
+			sub(/^\.\//, "", name)
+			if (link) {
 				if (name == prefix "var" && ($NF == "tmp" || $NF == "./tmp" || $NF == "/tmp"))
 					var_uses_tmp = 1
 				next
 			}
-			name = $NF
-			sub(/^\.\//, "", name)
 			if (name == prefix "tmp") tmp_mode = $1
 			if (substr($1, 1, 1) == "d") mark_public(name, $1)
 			if (!(name in required) || substr($1, 1, 1) != substr(required[name], 1, 1)) next

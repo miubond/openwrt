@@ -6,7 +6,7 @@ import { popen, stdin, writefile, unlink, chmod, stat, readfile, mkdir } from 'f
 import { cursor } from 'uci';
 import { acquire, release } from '/usr/share/mp716/admin-state.uc';
 import { root_password_unset, setup_lan_client, setup_password_valid, web_login_account, web_login_password_set } from '/usr/share/mp716/auth-bootstrap.uc';
-import { firmware_version, firmware_upload_date } from '/usr/share/mp716/build-meta.uc';
+import { firmware_version, firmware_publish_meta } from '/usr/share/mp716/build-meta.uc';
 import { FIRMWARE_MAX_BYTES, stream_firmware_upload, job_status_payload, firmware_boot_result, firmware_service_status } from '/usr/share/mp716/firmware-job.uc';
 import { apply_firmware_job } from '/usr/share/mp716/firmware-apply.uc';
 import { firmware_verifier_present, firmware_flash_allowed, firmware_policy_payload, flash_gate_confirmed, upgrade_policy } from '/usr/share/mp716/upgrade-policy.uc';
@@ -154,8 +154,10 @@ function trim_file(path) {
 function firmware_info_payload() {
 	let upload = firmware_verifier_present();
 	let pol = firmware_policy_payload();
+	let publish = firmware_publish_meta();
 	let payload = {
-		currentVersion: firmware_version(), buildDate: firmware_upload_date(), hardware: 'MP716',
+		currentVersion: firmware_version(), buildDate: publish.date, buildDateSource: publish.source,
+		hardware: 'MP716',
 		canUpgrade: upload, flashUpgradeEnabled: pol.flashUpgradeEnabled,
 		validationOnly: pol.validationOnly,
 		hardwareValidated: pol.hardwareValidated,

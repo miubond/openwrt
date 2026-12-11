@@ -42,7 +42,9 @@
 
 - [ ] `wan_management=0`、`wan_ssh=0` 各下发一次，规则删除，**LAN SSH 仍可用**（22 / LAN）
 
-## 6. 未覆盖（已知）
+## 6. 闭环判定与失败回传
 
-- 设备**不主动**上报 `access_apply_failed` 时，永久执行失败会健康重试，队列可能长期 offered
+- 管理台「已开启」必须以设备心跳 **`wan_management_enabled` / `wan_ssh_management_enabled`** 为准，并与 **`command_ack` ≥ 该批 `command_id`** 同时满足。
+- 远程管理须 **单独一批** 下发（勿与 Wi‑Fi/VPN/限速混批，否则 `command_ack` 会等整批 `pending_command` 清空）。
+- 同一 `pending_access_ack` 连续 **5** 次执行失败后，设备上报 **`command_rejected` + `access_apply_failed`**，云端应标失败而非永久 offered。
 - 真机全路径文档状态仍为 **UNVERIFIED**，本清单通过后记入验收记录

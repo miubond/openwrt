@@ -211,9 +211,10 @@ assert(split.vpn_status == 1 && split.vpn_connected == 0 && split.vpn_state == '
 let js = report_json(body);
 assert(index(js, '"IMEI":"490154203237518"') >= 0 || index(js, '"IMEI": "490154203237518"') >= 0, 'report_json');
 let reported = json(report_json({ ...body, device_model: 'MP716', firmware_version: '1.0.22',
-	agent_version: '1.0.0', client_max: 0 }));
+	agent_version: '1.0.0' }));
 assert(reported.device_model == 'MP716' && reported.firmware_version == '1.0.22' &&
-	reported.agent_version == '1.0.0' && reported.client_max === 0, 'reports_optional_metadata_and_explicit_unlimited');
+	reported.agent_version == '1.0.0' && !('client_max' in reported), 'unlimited_omits_client_max');
+assert(json(report_json({ ...body, client_max: 0 })).client_max === 0, 'explicit_zero_still_reports_unlimited');
 let unavailable = build_report({ ...body, firmware_version: 'unknown', agent_version: '', client_max: 2008 });
 assert(!('firmware_version' in unavailable) && !('agent_version' in unavailable) &&
 	!('client_max' in unavailable), 'omits_invalid_or_unavailable_metadata');

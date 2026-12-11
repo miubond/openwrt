@@ -29,6 +29,10 @@ on:
         description: Stage stock 014 first-install lab candidate (independent from production signing)
         type: boolean
         default: false
+      lan_only:
+        description: Skip RAM initramfs; verify standalone LAN Image Builder upgrade path only
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -85,16 +89,21 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Validate Image Builder inputs
+      - name: Resolve Image Builder baseline
         id: builder
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.imagebuilder_run || vars.MP716_IMAGEBUILDER_RUN_ID }}
           MANIFEST_SHA: ${{ inputs.imagebuilder_sha256 || vars.MP716_IMAGEBUILDER_MANIFEST_SHA256 }}
         run: |
-          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo 'Set workflow inputs or repository vars MP716_IMAGEBUILDER_RUN_ID'; exit 1; }
-          [[ "$MANIFEST_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo 'Set MP716_IMAGEBUILDER_MANIFEST_SHA256'; exit 1; }
-          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
-          echo "manifest_sha=$MANIFEST_SHA" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          if [[ "$RUN_ID" =~ ^[0-9]+$ && "$MANIFEST_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+            echo "manifest_sha=$MANIFEST_SHA" >> "$GITHUB_OUTPUT"
+          else
+            python3 scripts/resolve-imagebuilder-baseline.py --github-output "$GITHUB_OUTPUT"
+          fi
+          echo "Resolved Image Builder run_id=$(grep ^run_id= "$GITHUB_OUTPUT" | cut -d= -f2-)"
 
       - uses: actions/setup-node@v4
         with:
@@ -169,12 +178,13 @@ jobs:
         env:
           CCACHE_COMPILERCHECK: content
           CCACHE_MAXSIZE: 1Gi
+          MP716_FAST_SKIP_RAM: ${{ (github.event_name == 'workflow_dispatch' && !inputs.lan_only && '0') || (github.event_name == 'push' && '1') || (inputs.lan_only && '1') || '0' }}
         run: |
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           bash scripts/build-fast-firmware-package.sh build/standalone-builder "${{ steps.builder.outputs.manifest_sha }}"
-
-      - name: Package and verify test container
-        run: bash scripts/package-ci-test.sh "$RUNNER_TEMP/mp716-test"
+          mkdir -p "$RUNNER_TEMP/mp716-test"
+          cp build/ci-release/test.mp716upd build/ci-release/*.json "$RUNNER_TEMP/mp716-test/" 2>/dev/null || true
+          cp build/ci-release/upgrade.pub "$RUNNER_TEMP/mp716-test/ci-test.pub" 2>/dev/null || true
 
       - name: Stage stock 014 first-install candidate
         if: ${{ inputs.factory_install_014 }}
@@ -185,16 +195,27 @@ jobs:
             --output build/factory-install-014
           (cd build/factory-install-014 && sha256sum -c SHA256SUMS)
 
-      - name: Upload fast build images
+      - name: Upload fast LAN sysupgrade image
         uses: actions/upload-artifact@v4
         with:
-          name: mp716-fast-lan-ram-UNVERIFIED-${{ github.sha }}
+          name: mp716-fast-lan-UNVERIFIED-${{ github.sha }}
           path: |
             mp716-firmware-upgrade/build/target-images/*-squashfs-sysupgrade.bin
             mp716-firmware-upgrade/build/target-images/*.json
+            mp716-firmware-upgrade/build/target-images/*-imagebuilder-test.mp716upd
+            mp716-firmware-upgrade/build/target-images/imagebuilder-standalone-report.json
+            mp716-firmware-upgrade/build/payload.bin
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload fast RAM initramfs image
+        if: ${{ steps.images.outcome == 'success' && hashFiles('mp716-firmware-upgrade/build/ram-images/*-initramfs-ram-web-kernel.bin') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-fast-ram-UNVERIFIED-${{ github.sha }}
+          path: |
             mp716-firmware-upgrade/build/ram-images/*-initramfs-ram-web-kernel.bin
             mp716-firmware-upgrade/build/ram-images/*.json
-            mp716-firmware-upgrade/build/payload.bin
           if-no-files-found: error
           compression-level: 0
 
@@ -203,7 +224,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mp716-fast-build-reports-${{ github.run_id }}
-          path: mp716-firmware-upgrade/build/*-report.json
+          path: |
+            mp716-firmware-upgrade/build/*-report.json
+            mp716-firmware-upgrade/build/firmware-package-manifest.json
           if-no-files-found: warn
 
       - name: Summary

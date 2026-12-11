@@ -50,12 +50,22 @@ python3 scripts/check-native-vpn-crypto.py --openvpn-wireguard build/target-imag
 set -- build/target-images/*-yunxm_mp716-squashfs-sysupgrade.bin
 test "$#" -eq 1
 cp "$1" build/payload.bin
-TIMEFORMAT='RAM initramfs elapsed: %3R s'
-{ time bash scripts/build-openwrt-cached.sh --ram-web web/dist-openwrt \
-	build/ram-device.profile build/ram-images; } 2>&1 | tee build/ci-logs/initramfs.log
-grep -E '^(MP716 (toolchain cache|build plan)|RAM initramfs elapsed:)' build/ci-logs/initramfs.log \
-	> build/ram-images/build-timing.txt || true
-(cd build/ram-images && sha256sum -c SHA256SUMS)
-python3 scripts/check-native-vpn-crypto.py --openvpn-wireguard build/ram-images/openwrt.config \
-	build/ram-images/initramfs-files.txt --report build/ram-images/vpn-crypto-report.json \
-	2>&1 | tee build/ci-logs/initramfs-vpn-crypto.log
+if [ "${MP716_FAST_SKIP_RAM:-0}" = 1 ]; then
+	echo 'RAM initramfs skipped: standalone Image Builder LAN upgrade path' | tee build/ci-logs/initramfs.log
+	mkdir -p build/ram-images
+	printf '{"skipped":true,"reason":"lan_only_fast_path","hardware_acceptance":"UNVERIFIED"}\n' \
+		> build/ram-images/fast-path-skip.json
+else
+	TIMEFORMAT='RAM initramfs elapsed: %3R s'
+	{ time bash scripts/build-openwrt-cached.sh --ram-web web/dist-openwrt \
+		build/ram-device.profile build/ram-images; } 2>&1 | tee build/ci-logs/initramfs.log
+	grep -E '^(MP716 (toolchain cache|build plan)|RAM initramfs elapsed:)' build/ci-logs/initramfs.log \
+		> build/ram-images/build-timing.txt || true
+	(cd build/ram-images && sha256sum -c SHA256SUMS)
+	python3 scripts/check-native-vpn-crypto.py --openvpn-wireguard build/ram-images/openwrt.config \
+		build/ram-images/initramfs-files.txt --report build/ram-images/vpn-crypto-report.json \
+		2>&1 | tee build/ci-logs/initramfs-vpn-crypto.log
+fi
+mkdir -p build/ci-test-artifacts
+TIMEFORMAT='Test container elapsed: %3R s'
+{ time bash scripts/package-ci-test.sh "$PWD/build/ci-test-artifacts"; } 2>&1 | tee build/ci-logs/package-ci-test.log

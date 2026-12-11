@@ -114,6 +114,7 @@ def main():
     try:
         image = args.image.read_bytes()
         version = (PROJECT / "config/firmware.version").read_text().strip()
+        delivery_name = args.image.name
         if args.unsquashfs:
             info = inspect_payload(image)
             if not info.kernel_crc_ok:
@@ -128,7 +129,12 @@ def main():
         else:
             database, layout = inspect_ram(image, args.cpio.read_bytes(), args.embedded.read_bytes(),
                                           json.loads(args.web_report.read_text()), version)
-        report = {"image": args.image.name, "image_sha256": hashlib.sha256(image).hexdigest(),
+            # OpenWrt names the kernel before the assembly script copies it
+            # under the RAM Web delivery name. The verifier also binds bytes.
+            if delivery_name.endswith("-initramfs-kernel.bin"):
+                delivery_name = delivery_name.removesuffix("-kernel.bin") + "-ram-web-kernel.bin"
+        report = {"image": delivery_name, "source_image": args.image.name,
+                  "image_sha256": hashlib.sha256(image).hexdigest(),
                   "bytes": len(image), "firmware_version": version, "layout": layout,
                   "packages": package_versions(database)}
         args.output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")

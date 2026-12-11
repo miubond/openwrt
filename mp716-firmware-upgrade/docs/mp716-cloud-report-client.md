@@ -39,13 +39,13 @@ TCP 周期上报本身承担心跳。每轮新建连接，发一行 JSON，读�
 ## 协议与指令
 
 - `DeviceID` 使用 Factory 分区偏移 `0x04` 的出厂 MAC，格式为 12 位大写十六进制，不带冒号。`MAC` 是 LAN MAC。`IMEI` 是通过 Luhn 校验的 15 位模组 IMEI，未取得时填空字符串。TCP 的 `key`、`vpn_account`、`vpn_key` 固定为空字符串。服务端收到空值时保留已保存凭证。HTTPS 原有凭证策略见设备的 `vpn_only` 和 `report_wifi_key` 配置。
-- `device_model` 上报 `MP716`。`firmware_version` 读取当前固件标识，`agent_version` 来自运行的 Agent 二进制。`client_max` 读取启用的无线 AP 的 `max_num_sta`，未配置上限时上报 `0`，没有启用的 AP 时省略。未携带的版本字段保留服务端上次观测值。
+- `device_model` 上报 `MP716`。`firmware_version` 读取当前固件标识，`agent_version` 来自运行的 Agent 二进制。`client_max` 读 UCI `max_num_sta`；**未写入 UCI 时上报 `32`**，与 Web「基础设置 → 最大用户数」默认展示一致（并非 hostapd 无限制）。显式 `0`/删除 UCI 后云端下发 `client_max: 0` 表示取消条目。`conn_cnt` 优先用 `hostapd.*.get_clients` 统计。没有启用的 AP 时省略 `client_max`。未携带的版本字段保留服务端上次观测值。
 - TCP 和 HTTPS 从运行接口读取 `vpn_ipaddr`。HTTPS 还保留带前缀的兼容字段 `tunnel_runtime_address`。读取不到运行地址时这两个字段为空。
 - `status != 0` 时按回执 `nexttime` 重试，不执行 command，也不推进成功应答序号和流量基线。`nexttime=0` 表示立即重试。
 - 白名单为 ssid、key、hidden、amound_end、limitspeed、client_max、server、port、vpn_file、vpn_account、vpn_key、vpn_status、wan_management、wan_ssh、admin_password_hash。未知字段仅记录名称；已知字段类型错误则拒绝。缺失字段不变更。
 - HTTPS 完整上报携带 `remote_access_commands: true`，服务端据此单独下发 `wan_management` / `wan_ssh` / `admin_password_hash`。未声明能力的旧固件会跳过远程管理行，其余 Wi‑Fi/VPN 指令照常排队。
 - 远程管理指令只在允许管理指令的 HTTPS 通道执行。TCP 或 `vpn_only` 设备收到这类指令时通过 `command_rejected` + `command_reject_reason` 拒绝该批次。出厂默认关闭 WAN 管理，恢复出厂或设备身份变更后关闭由指令打开的 WAN 访问。
-  - `wan_management`：1 仅放行 uhttpd 的通配 HTTPS 监听端口。端口也由 HTTP 使用或 Web 登录账号无可用密码时，设备拒绝开放。0 删除云端管理规则。两种操作均移除原厂 014 迁移的 HTTP 放行例外，重载后核对规则和管理状态。
+  - `wan_management`：1 仅放行 uhttpd 的通配 HTTPS 监听端口。若镜像尚未配置 `listen_https`，Agent 会生成自签证书并添加 `0.0.0.0:443`。同一端口同时用于 HTTP、或 Web 管理员密码未设置时，设备拒绝开放。0 删除云端管理规则。两种操作均移除原厂 014 迁移的 HTTP 放行例外，重载后核对规则和管理状态。远程管理指令在全部子任务成功前**不推进** `command_ack`，心跳里可看到 `command_ack` 小于服务端 `command_id`。
   - `wan_ssh`：1 让 dropbear 监听所有地址并新增规则 `mp716_wan_ssh` 放行 SSH 端口；0 恢复仅 LAN 监听并删除规则。LAN SSH 始终可用。root 没有密码时拒绝开放。`dropbear.<主实例>.mp716_wan_ssh=1` 记录该选择，保留配置升级后 `95-mp716-ssh-lan` 不会改回仅 LAN。
   - `admin_password_hash`：SHA-512 crypt 哈希（`$6$…`），同时设置 Web 管理员与 SSH root 密码。设备预检并暂存原凭据，更新失败或 rpcd 重启失败时恢复原凭据，成功后旧 Web 会话失效。
   - 同一批次同时改密码和开放 WAN 时先改密码。整批操作完成并通过状态复核后才发送回执，未完成的操作保留待重试。

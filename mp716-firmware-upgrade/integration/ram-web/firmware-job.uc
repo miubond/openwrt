@@ -3,6 +3,7 @@
  * 上传、验签和 apply 共用一个 /tmp 镜像。验签任务由管理服务启动。
  */
 import { popen, stdin, writefile, unlink, chmod, stat, readfile, mkdir, open, rename, glob } from 'fs';
+import { persist_web_upload_catalog } from '/usr/share/mp716/build-meta.uc';
 
 export const FIRMWARE_MAX_BYTES = 8060928;
 export const STREAM_CHUNK = 65536;
@@ -354,6 +355,7 @@ function verify_staged_job(job) {
 			details: check.report } };
 	if (!store_job(job))
 		return { error: { code: 'INTERNAL', message: '无法保存固件任务' } };
+	persist_web_upload_catalog(job);
 	return { job: job, report: check.report };
 }
 

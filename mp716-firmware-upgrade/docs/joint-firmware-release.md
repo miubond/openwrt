@@ -46,9 +46,18 @@ python3 scripts/stage-production-release.py --inputs build/sign-inputs \
 
 ## Image Builder
 
-首次全量编译时启用 `export_imagebuilder`。从该次构建日志记录 `MP716 Image Builder manifest SHA256`，后续手动运行工作流时填入 `imagebuilder_run` 和 `imagebuilder_sha256`。快速构建校验清单、归档、已解析的软件包配置和编译输入，随后使用新版 Vue 与 ucode 重新生成 SquashFS。内核、DTS、C 代码、编译配置或 VPN 软件包来源变更后，请重新导出 Image Builder。
+非生产场景下，**MP716 Firmware Package** 在 push 时默认导出 standalone Image Builder（`mp716-imagebuilder-<run_id>`），并上传固定名称制品 **`mp716-imagebuilder-registry`**（含 `run_id` 与 `imagebuilder-manifest.json` 的 `manifest_sha256`）。**MP716 Fast Firmware Package** 在未配置仓库变量时，会通过 `resolve-imagebuilder-baseline.py` 自动解析最新 registry。
 
-OpenWrt Image Builder 不打包编译进内核的 initramfs。需要同版本的 RAM 镜像或正式签名产物时，运行全量固件工作流。
+| 路径 | 行为 |
+| --- | --- |
+| 全量 Firmware Package（push，非 production） | 编译 LAN+RAM，导出 Image Builder + registry |
+| Fast Firmware Package（默认 `lan_only`） | 仅 Web + Image Builder 重打 LAN sysupgrade；`MP716_FAST_SKIP_RAM=1` 跳过 initramfs |
+| Fast Firmware Package（`lan_only=false`） | 在 Image Builder 基线上再增量编译 RAM initramfs |
+| Firmware Package `imagebuilder_run` 快捷任务 | 使用已上传的 Image Builder tarball，默认同样仅验 LAN 独立升级路径 |
+
+`build-imagebuilder.sh` 末尾会运行 `verify-imagebuilder-standalone.py`，确认 joint 检查、VPN、ucode、离线 `mp716upd` 验签与 sysupgrade 产物齐全（`hardware_acceptance` 仍为 **UNVERIFIED**）。可选仓库变量 `MP716_IMAGEBUILDER_RUN_ID` / `MP716_IMAGEBUILDER_MANIFEST_SHA256` 用于钉死基线；未设置时以 registry 最新项为准。
+
+OpenWrt Image Builder 不打包编译进内核的 initramfs。需要同版本 RAM 镜像或正式签名产物时，运行全量固件工作流，或在 Fast 工作流关闭 `lan_only`。
 
 ## 配置保留和真机验收
 

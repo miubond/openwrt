@@ -56,13 +56,20 @@ printf '%setc/init.d/openvpn\n' "$TEST_PREFIX" >> "$listing"
             listing = Path(directory) / 'modes.txt'
             for prefix in ('', 'squashfs-root/'):
                 root = prefix.rstrip('/') or '.'
-                rows = [f'drwxr-xr-x root/root 0 {root}']
-                rows += [f'drwxr-xr-x root/root 0 {prefix}{path}' for path in directories]
+                rows = [f'drwxr-xr-x root/root 0 {prefix}{path}' for path in directories]
                 rows += [f'-rwxr-xr-x root/root 0 {prefix}{path}' for path in executables]
                 rows += [f'-rw-r--r-- root/root 0 {prefix}{path}' for path in readable]
-                for target, mode, result in [('tmp', 'drwxrwxrwt', 0), ('/tmp', 'drwx-----T', 1), ('etc', 'drwxrwxrwt', 1)]:
-                    with self.subTest(prefix=prefix, target=target, mode=mode):
-                        listing.write_text('\n'.join(rows + [f'lrwxrwxrwx root/root 0 {prefix}var -> {target}',
+                root_row = f'drwxr-xr-x root/root 0 {root}'
+                for target, mode, root_entries, result in (
+                    ('tmp', 'drwxrwxrwt', [root_row], 0),
+                    ('/tmp', 'drwx-----T', [root_row], 1),
+                    ('etc', 'drwxrwxrwt', [root_row], 1),
+                    ('tmp', 'drwxrwxrwt', [], int(bool(prefix))),
+                    ('tmp', 'drwxrwxrwt', [f'drwx------ root/root 0 {root}'], 1),
+                    ('tmp', 'drwxrwxrwt', [f'lrwxrwxrwx root/root 0 {root} -> tmp'], 1),
+                ):
+                    with self.subTest(prefix=prefix, target=target, mode=mode, root_entries=root_entries):
+                        listing.write_text('\n'.join(root_entries + rows + [f'lrwxrwxrwx root/root 0 {prefix}var -> {target}',
                                                             f'{mode} root/root 0 {prefix}tmp']) + '\n')
                         env = {**os.environ, 'TEST_LISTING': shell_path(listing), 'TEST_PREFIX': prefix}
                         script = listing.parent / f'check-access-{prefix.replace("/", "_")}.sh'

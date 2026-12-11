@@ -85,7 +85,9 @@ $backup = "$env:USERPROFILE\Downloads\MP716-firmware-backup-before-014-$(Get-Dat
 | `http://192.168.199.1/` | 原厂 React（`react-cms`、`/static/js/`），非 Vue `/mp716/` |
 | `/cgi-bin/mp716/auth/prelogin` | 404 |
 | `/cgi-bin/cgi_huayi.cgi` | 存在（未登录可能 500） |
-| TCP 22 | 常为**关闭**；登录用网页 **admin** + 出厂网页密码；SSH 需在原厂后台开启 |
+| TCP 23 / 22 | **23** 开放；刷后 **22** 常关闭。口令见下表；临时 SSH 见 [文档 § Telnet 流程](../../../mp716-firmware-upgrade/docs/mp716-ssh-restore-stock-014.md)；脚本 `scripts/lab/telnet-run.py`、`scripts/lab/stock-014-temp-lan-ssh.sh` |
+
+刷回 014 后若需维护但无 SSH：先 **Telnet** `root@192.168.199.1:23`，再按需跑临时 Dropbear（勿与「自研 SSH 刷 014」前置混淆——刷写前仍需自研栈的 **22**）。
 
 ### 回滚
 

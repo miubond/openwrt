@@ -54,6 +54,14 @@ const outcomeKind = computed<'success' | 'warn' | 'error'>(() => {
   return 'error'
 })
 
+const releaseLabel = computed(() => {
+  const src = info.value?.buildDateSource
+  if (src === 'upload') return t('upgrade.releaseUpload')
+  if (src === 'image') return t('upgrade.releaseImage')
+  if (src === 'build') return t('upgrade.releaseBuild')
+  return t('upgrade.release')
+})
+
 function show(value?: string) {
   const raw = (value || '').trim()
   return raw || '—'
@@ -153,6 +161,13 @@ async function runVerify() {
     jobId.value = (result.jobId || '').trim()
     verifyReady.value = !!result.validated && !!jobId.value
     outcome.value = flashEnabled.value ? t('upgrade.successVerifyReady') : t('upgrade.successValidateOnly')
+    if (verifyReady.value) {
+      try {
+        info.value = unwrap(await getRouterApi().getFirmwareInfo())
+      } catch {
+        /* 发布时间刷新失败不阻断验签 */
+      }
+    }
     toast.success(outcome.value)
   } catch (e) {
     verification.value = readVerificationReport(e instanceof ApiCallError ? e.details : null)
@@ -225,7 +240,7 @@ onMounted(() => void load())
           <div class="value">{{ show(info?.currentVersion) }}</div>
         </div>
         <div class="row">
-          <div class="label">{{ t('upgrade.release') }}</div>
+          <div class="label">{{ releaseLabel }}</div>
           <div class="value">{{ show(info?.buildDate) }}</div>
         </div>
         <p v-if="!canUpload" class="warn">{{ t('upgrade.uploadDisabled') }}</p>

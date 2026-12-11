@@ -1,7 +1,7 @@
 #!/usr/bin/env ucode
 'use strict';
 import { popen } from 'fs';
-import { record_firmware_installed, record_firmware_upload } from '/usr/share/mp716/build-meta.uc';
+import { record_firmware_installed, record_firmware_upload, seed_upload_provenance_if_missing } from '/usr/share/mp716/build-meta.uc';
 import { job_mark_boot_confirmed, job_cleanup } from '/usr/share/mp716/firmware-job.uc';
 
 function device_state_name() {
@@ -21,3 +21,4 @@ if (st == 'SUCCESS') {
 } else if (st == 'FAILED') {
 	job_cleanup('');
 }
+seed_upload_provenance_if_missing();

@@ -44,6 +44,8 @@ const WAN_WEB_LABEL = 'MP716-WAN-Web';
 const WAN_SSH_LABEL = 'MP716-WAN-SSH';
 const STOCK_WEB_LABEL = 'Stock-014-HTTP-management';
 const FRAME_MAX = 65536;
+const ACCESS_APPLY_FAIL_MAX = 5;
+const WIFI_REPORT_DEFAULT_MAX_STA = 32;
 
 function quote(s) {
 	return "'" + replace(sprintf('%s', s), "'", "'\\''") + "'";
@@ -165,27 +167,54 @@ function lan_ip(c) {
 	return split(ip, '/')[0] || '192.168.199.1';
 }
 
-function wifi_fields(c, include_key) {
-	let ssid = '', key = '', hidden = 0, conn = 0, ap = null;
-	let client_max = null;
-	c.foreach('wireless', 'wifi-iface', (row) => {
-		if (ap || (row.disabled ?? '0') == '1') return;
-		if ((row.mode || 'ap') != 'ap') return;
-		ap = row;
-	});
-	if (ap) {
-		ssid = ap.ssid || '';
-		key = include_key ? (ap.key || '') : '';
-		hidden = (ap.hidden || '0') == '1' ? 1 : 0;
-		let configured_max = ap.max_num_sta ?? '0';
-		if (match(configured_max, /^[0-9]{1,4}$/)) client_max = int(configured_max);
+function cloud_ap(c) {
+	let ap = 'default_radio0';
+	if (!c.get('wireless', ap)) {
+		c.foreach('wireless', 'wifi-iface', (row) => {
+			if ((row.mode || 'ap') == 'ap' && (row.disabled ?? '0') != '1')
+				ap = row['.name'];
+		});
 	}
-	let st = command("iw dev 2>/dev/null | awk '/Interface/{iface=$2} /type AP/{print iface}' | head -1");
-	let ifname = trim(st.output || '');
-	if (length(ifname)) {
-		let assoc = command('iw dev ' + quote(ifname) + ' station dump 2>/dev/null | grep -c "^Station " || true');
-		conn = int(trim(assoc.output || '0'));
+	return ap;
+}
+
+function wifi_conn_count(bus) {
+	let count = 0;
+	if (bus) {
+		try {
+			let status = bus.call('network.wireless', 'status', {});
+			for (let name, radio in status || {}) {
+				for (let iface in radio.interfaces || []) {
+					if (iface.config?.mode != 'ap' || !match(iface.ifname || '', /^[A-Za-z0-9_.-]{1,24}$/))
+						continue;
+					let clients = bus.call('hostapd.' + iface.ifname, 'get_clients', {})?.clients || {};
+					for (let addr, data in clients)
+						if (data.assoc || data.authorized) count++;
+				}
+			}
+			return count;
+		} catch (e) { }
 	}
+	let ifname = trim(command("/usr/sbin/iw dev 2>/dev/null | awk '/Interface/{iface=$2} /type AP/{print iface}' | head -1").output || '');
+	if (!length(ifname)) return 0;
+	return int(trim(command('/usr/sbin/iw dev ' + quote(ifname) +
+		' station dump 2>/dev/null | grep -c "^Station " || true').output || '0'));
+}
+
+function wifi_fields(c, include_key, bus) {
+	let ap_name = cloud_ap(c);
+	let ssid = '', key = '', hidden = 0, client_max = null;
+	if (c.get('wireless', ap_name)) {
+		ssid = c.get('wireless', ap_name, 'ssid') || '';
+		key = include_key ? (c.get('wireless', ap_name, 'key') || '') : '';
+		hidden = (c.get('wireless', ap_name, 'hidden') || '0') == '1' ? 1 : 0;
+		let configured_max = trim(c.get('wireless', ap_name, 'max_num_sta') || '');
+		if (match(configured_max, /^[1-9][0-9]{0,3}$/))
+			client_max = int(configured_max);
+		else if ((c.get('wireless', ap_name, 'disabled') || '0') != '1')
+			client_max = WIFI_REPORT_DEFAULT_MAX_STA;
+	}
+	let conn = wifi_conn_count(bus);
 	return { ssid, key: b64_encode(key), hidden, conn_cnt: conn, client_max };
 }
 
@@ -326,17 +355,6 @@ function download_wg_config(url, secret) {
 	return decode_wg_download(raw, secret);
 }
 
-function cloud_ap(c) {
-	let ap = 'default_radio0';
-	if (!c.get('wireless', ap)) {
-		c.foreach('wireless', 'wifi-iface', (row) => {
-			if ((row.mode || 'ap') == 'ap' && (row.disabled ?? '0') != '1')
-				ap = row['.name'];
-		});
-	}
-	return ap;
-}
-
 function wifi_apply(cmd) {
 	let c = cursor();
 	let ap = cloud_ap(c);
@@ -369,9 +387,9 @@ function wifi_apply(cmd) {
 function enforce_client_max(max) {
 	max = int(max || 0);
 	if (max <= 0) return;
-	let ifname = trim(command("iw dev 2>/dev/null | awk '/Interface/{iface=$2} /type AP/{print iface}' | head -1").output || '');
+	let ifname = trim(command("/usr/sbin/iw dev 2>/dev/null | awk '/Interface/{iface=$2} /type AP/{print iface}' | head -1").output || '');
 	if (!length(ifname)) return;
-	let dump = command('iw dev ' + quote(ifname) + ' station dump 2>/dev/null');
+	let dump = command('/usr/sbin/iw dev ' + quote(ifname) + ' station dump 2>/dev/null');
 	let macs = [];
 	for (let line in split(dump.output || '', '\n')) {
 		let m = match(line, /^Station ([0-9a-f:]{17}) /);
@@ -379,7 +397,7 @@ function enforce_client_max(max) {
 	}
 	while (length(macs) > max) {
 		let victim = pop(macs);
-		command('iw dev ' + quote(ifname) + ' station del ' + quote(victim) + ' >/dev/null 2>&1');
+		command('/usr/sbin/iw dev ' + quote(ifname) + ' station del ' + quote(victim) + ' >/dev/null 2>&1');
 	}
 }
 
@@ -569,6 +587,61 @@ function web_password_set(c) {
 	return root_password_set(readfile('/etc/shadow'));
 }
 
+function uhttpd_primary(c) {
+	let name = null;
+	c.foreach('uhttpd', 'uhttpd', (s) => { if (!name) name = s['.name']; });
+	return name;
+}
+
+function uhttpd_wan_https_ready(c) {
+	let sections = [];
+	c.foreach('uhttpd', 'uhttpd', (section) => push(sections, section));
+	return length(wan_web_ports(sections)) > 0;
+}
+
+/** WAN 管理仅放行独立 HTTPS 口；镜像默认常只有 HTTP，执行指令前补齐证书与 0.0.0.0:443。 */
+function ensure_uhttpd_wan_https(c) {
+	if (uhttpd_wan_https_ready(c)) return;
+	let main = uhttpd_primary(c);
+	if (!main) die('Web 服务未配置');
+	let cert = '/etc/uhttpd.crt';
+	let key = '/etc/uhttpd.key';
+	if (!stat(cert) || !stat(key)) {
+		let gen = null;
+		for (let tool in ['/usr/bin/px5g', '/sbin/px5g', 'px5g']) {
+			gen = command(tool + ' selfsigned -days 730 -newkey rsa:2048 -keyout ' + quote(key) +
+				' -out ' + quote(cert) + ' 2>/dev/null');
+			if (gen.code == 0 && stat(cert) && stat(key)) break;
+		}
+		if (!stat(cert) || !stat(key)) {
+			for (let tool in ['/usr/bin/openssl', '/usr/sbin/openssl', 'openssl']) {
+				gen = command(tool + ' req -x509 -nodes -newkey rsa:2048 -keyout ' + quote(key) +
+					' -out ' + quote(cert) + ' -days 730 -subj /CN=MP716 2>/dev/null');
+				if (gen.code == 0 && stat(cert) && stat(key)) break;
+			}
+		}
+		if ((!stat(cert) || !stat(key)) && stat('/rom/etc/uhttpd.crt') && stat('/rom/etc/uhttpd.key')) {
+			command('cp /rom/etc/uhttpd.crt ' + quote(cert) + ' && cp /rom/etc/uhttpd.key ' + quote(key));
+		}
+		if (!stat(cert) || !stat(key))
+			die('无法生成 HTTPS 证书（镜像缺 px5g/openssl，需预置 /etc/uhttpd.crt）');
+		chmod(key, 0600);
+		chmod(cert, 0644);
+	}
+	if (!c.set('uhttpd', main, 'cert', cert) || !c.set('uhttpd', main, 'key', key))
+		die('无法配置 HTTPS 证书');
+	let raw = c.get('uhttpd', main, 'listen_https');
+	let sockets = type(raw) == 'array' ? raw : (length(trim(raw || '')) ? split(raw, /\s+/) : []);
+	let wan = '0.0.0.0:443';
+	if (index(sockets, wan) < 0) push(sockets, wan);
+	if (!c.set('uhttpd', main, 'listen_https', sockets)) die('无法配置 HTTPS 监听');
+	if (!c.commit('uhttpd')) die('无法提交 Web 服务配置');
+	if (command('/etc/init.d/uhttpd restart >/dev/null 2>&1').code != 0) die('Web 服务重载失败');
+	let listens = int(trim(command("netstat -ltn 2>/dev/null | grep -c ':443 ' || true").output || '0'));
+	if (listens < 1) die('uhttpd 未监听 TCP 443');
+	if (!uhttpd_wan_https_ready(c)) die('Web 服务没有可单独放行的 HTTPS 监听端口');
+}
+
 function apply_admin_password(hash) {
 	let c = cursor();
 	let separate_web = web_login_account(c) == 'admin';
@@ -661,6 +734,7 @@ function apply_wan_management(enable, bus) {
 	let ports = null;
 	if (enable) {
 		if (!web_password_set(c)) die('管理员密码未设置，不能开放 WAN 管理');
+		ensure_uhttpd_wan_https(c);
 		let sections = [];
 		c.foreach('uhttpd', 'uhttpd', (section) => push(sections, section));
 		ports = wan_web_ports(sections);
@@ -713,6 +787,27 @@ function apply_wan_ssh(enable) {
 	if (wan_management_state(cursor()).ssh !== enable) die('WAN SSH 状态与指令不一致');
 }
 
+function note_access_apply_outcome(state, had_access_task, access_task_failed) {
+	if (!state.pending_access_ack || !access_fields_present(state.pending_command)) {
+		state.access_fail_ack = 0;
+		state.access_fail_count = 0;
+		return;
+	}
+	if (!had_access_task || !access_task_failed) return;
+	let ack = state.pending_access_ack;
+	if (state.access_fail_ack != ack) {
+		state.access_fail_ack = ack;
+		state.access_fail_count = 0;
+	}
+	state.access_fail_count++;
+	if (state.access_fail_count >= ACCESS_APPLY_FAIL_MAX) {
+		reject_access_command(state, ack, 'access_apply_failed');
+		state.access_fail_ack = 0;
+		state.access_fail_count = 0;
+		logmsg('access batch rejected after repeated apply failures');
+	}
+}
+
 function apply_command(cmd, state, cfg, bus, command_id) {
 	cmd = filter_command(cmd, (k) => logmsg('ignored unknown command field: ' + k));
 	if (cmd.key != null) {
@@ -759,7 +854,10 @@ function apply_command(cmd, state, cfg, bus, command_id) {
 	if (vpn_fields_present(cmd))
 		push(queue, { name: 'vpn', fields: ['vpn_file','vpn_status','vpn_account','vpn_key'], run: () => apply_vpn(cmd, state, bus) });
 	// One task per subsystem, serialized with the Web configuration lock.
+	let had_access_task = false;
+	let access_task_failed = false;
 	for (let task in queue) {
+		if (index(['password', 'wan_web', 'wan_ssh'], task.name) >= 0) had_access_task = true;
 		if (task.after_password && state.pending_command.admin_password_hash != null) {
 			logmsg('task waits for password change: ' + task.name);
 			continue;
@@ -767,11 +865,20 @@ function apply_command(cmd, state, cfg, bus, command_id) {
 		try {
 			task.run();
 			for (let k in task.fields) delete state.pending_command[k];
+			if (index(['password', 'wan_web', 'wan_ssh'], task.name) >= 0) {
+				state.access_fail_count = 0;
+				state.access_fail_ack = state.pending_access_ack || 0;
+			}
 			complete_access_ack(state);
 			save_state(state);
 		}
-		catch (e) { logmsg('task failed: ' + task.name); }
+		catch (e) {
+			logmsg('task failed: ' + task.name + ': ' + (e?.message || e));
+			if (index(['password', 'wan_web', 'wan_ssh'], task.name) >= 0)
+				access_task_failed = true;
+		}
 	}
+	note_access_apply_outcome(state, had_access_task, access_task_failed);
 	if (complete_access_ack(state)) save_state(state);
 	return state;
 };
@@ -1033,7 +1140,7 @@ function cmd_prepare(tcp_target) {
 	let mac = lan_mac(c, bus);
 	save_state(state);
 	let include_credentials = cfg.authenticated && !cfg.vpn_only;
-	let wifi = wifi_fields(c, wifi_key_reporting(cfg.authenticated, cfg.vpn_only, cfg.report_url, cfg.report_wifi_key));
+	let wifi = wifi_fields(c, wifi_key_reporting(cfg.authenticated, cfg.vpn_only, cfg.report_url, cfg.report_wifi_key), bus);
 	let agent_version = command('/usr/sbin/mp716-cloud-agent --version 2>/dev/null');
 	let model = wg_models(c), runtime;
 	try { runtime = wg_status(bus, model); } catch (e) {}

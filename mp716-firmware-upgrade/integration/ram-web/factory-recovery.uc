@@ -39,10 +39,10 @@ export function factory_recovery_info() {
 
 export function route_factory_recovery(bus, method, path, body, owner) {
 	if (!match(path, /^system\/factory-recovery\//)) return null;
-	if (!factory_recovery_visible()) return { error: 'NOT_IMPLEMENTED', message: '未授权' };
 	if (!match(owner || '', /^[a-f0-9]{32}$/)) return { error: 'VALIDATION', message: '无效会话' };
 	if (method == 'GET' && path == 'system/factory-recovery/info')
 		return { data: factory_recovery_info() };
+	if (!factory_recovery_visible()) return { error: 'NOT_IMPLEMENTED', message: '未授权' };
 	if (method != 'POST') return { error: 'VALIDATION', message: '无效请求方式' };
 	if (firmware_job_busy())
 		return { error: 'DEVICE_BUSY', message: '升级任务进行中' };

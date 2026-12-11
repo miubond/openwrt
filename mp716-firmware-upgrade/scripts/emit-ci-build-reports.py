@@ -123,7 +123,15 @@ def main():
             collect_profile(label, BUILD / path)
         )
     status = "failed" if args.status else "passed"
-    if not args.status and args.route != "fast-imagebuilder":
+    if not args.status and args.route == "fast-imagebuilder":
+        if manifests.get("lan") is None or not layouts["lan"]["joint_image"]:
+            raise ValueError("Fast Image Builder output is missing LAN joint image reports")
+        lan_only = (BUILD / "ram-images/fast-path-skip.json").is_file()
+        if not lan_only and (
+            manifests.get("ram") is None or not layouts["ram"]["build_report"]
+        ):
+            raise ValueError("Completed fast firmware build is missing RAM rootfs reports")
+    elif not args.status:
         if None in manifests.values() or not all(layout["build_report"] for layout in layouts.values()):
             raise ValueError("Completed image build is missing final rootfs reports")
     audit_path = BUILD / "toolchain-cache-audit.json"

@@ -112,3 +112,4 @@ python3 packer/mp716_fwverify.py "$package" --public-key "$output/test-upgrade.p
   --profile config/test-device.profile | tee "$output/offline-verify.json"
 python3 scripts/check-production-image-budget.py "$package"
 (cd "$output" && sha256sum "${package##*/}" test-upgrade.pub >> SHA256SUMS)
+python3 scripts/verify-imagebuilder-standalone.py "$output"
