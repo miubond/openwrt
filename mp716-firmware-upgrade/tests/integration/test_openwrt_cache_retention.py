@@ -147,5 +147,7 @@ class OpenWrtCacheRetentionTests(unittest.TestCase):
         self.assertIn("steps.toolchain-ready.outputs.ready == 'true'", section)
         self.assertIn('continue-on-error: true', section)
         self.assertIn('toolchain-verified', section)
-        for forbidden in ('/files', '/bin/targets', '/build_dir/target-', '.priv', 'build/ci-release'):
+        # Compiled target trees are cached for LAN/RAM incremental reuse, never bin images or overlays.
+        self.assertIn('baseline-lan', section)
+        for forbidden in ('/files', '/bin/targets', '/bin-', '.priv', 'build/ci-release'):
             self.assertNotIn(forbidden, section)
