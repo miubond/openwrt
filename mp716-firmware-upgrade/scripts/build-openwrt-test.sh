@@ -7,6 +7,7 @@ project=$(cd "$(dirname "$0")/.." && pwd -P)
 pin=$(cat "$project/config/openwrt.commit")
 
 serial_rx=0
+ram_web=0
 web_input=""
 lan_candidate=0
 test_public_key=${MP716_TEST_PUBLIC_KEY:-${MP716_RAM_TEST_PUBLIC_KEY:-}}
@@ -20,7 +21,7 @@ case "${1:-}" in
 	--ram-web|--lan-candidate)
 		web_input=$(realpath -e "${2:?Missing Web input}")
 		if [ "$1" = --ram-web ]; then
-			serial_rx=1
+			ram_web=1
 		else
 			lan_candidate=1
 		fi
@@ -311,7 +312,7 @@ elif ! grep -Fxq '# CONFIG_TARGET_ROOTFS_INITRAMFS is not set' .config; then
 	echo "LAN candidate requires initramfs to be disabled after make defconfig." >&2
 	exit 2
 fi
-if [ "$serial_rx" -eq 1 ]; then
+if [ "$serial_rx" -eq 1 ] && [ "$ram_web" -ne 1 ]; then
 	required_config+=(CONFIG_BUSYBOX_CUSTOM CONFIG_BUSYBOX_CONFIG_RX)
 	grep -Fxq '# CONFIG_TARGET_ROOTFS_SQUASHFS is not set' .config
 else
@@ -420,44 +421,47 @@ if [ -n "$web_input" ]; then
 		"$linux_dir/../image-mt7628an_yunxm_mp716.dtb" > "$output/board.dts"
 	python3 "$project/scripts/check-test-dts.py" "$output/board.dts" "$lan_candidate"
 fi
-if [ "$serial_rx" -eq 1 ]; then
-	[ "${#initramfs[@]}" -eq 1 ] && [ "${#sysupgrade[@]}" -eq 0 ] || {
-		echo "Expected only the MP716 initramfs image." >&2
+if [ "$ram_web" -eq 1 ] || [ "$serial_rx" -eq 1 ]; then
+	[ "${#initramfs[@]}" -eq 1 ] || {
+		echo "Expected exactly one MP716 initramfs image." >&2
 		exit 2
 	}
+	if [ "$serial_rx" -eq 1 ] && [ "$ram_web" -ne 1 ]; then
+		[ "${#sysupgrade[@]}" -eq 0 ] || {
+			echo "Expected only the MP716 initramfs image." >&2
+			exit 2
+		}
+	fi
 	archives=("$target_dir"/linux-ramips_mt76x8/linux-*/usr/initramfs_data.cpio)
 	[ "${#archives[@]}" -eq 1 ] || { echo "Missing MP716 initramfs CPIO archive." >&2; exit 2; }
 	staging_dir/host/bin/cpio -it < "${archives[0]}" > "$output/initramfs-files.txt"
-	entries=(usr/bin/rx sbin/sysupgrade usr/libexec/validate_firmware_image "${wireless_entries[@]}" "${network_entries[@]}")
-	grep -Eq '^(\./)?lib/modules/[^/]+/mt7603e\.ko(\.(xz|zst|gz))?$' "$output/initramfs-files.txt"
-	name=openwrt-ramips-mt76x8-yunxm_mp716-initramfs-rx-kernel.bin
-	if [ -n "$web_input" ]; then
-		entries+=(etc/mp716-upgrade/upgrade.pub usr/share/mp716/strict-uclient-tls)
+	if [ "$ram_web" -eq 1 ]; then
 		name=openwrt-ramips-mt76x8-yunxm_mp716-initramfs-ram-web-kernel.bin
-	fi
-	for entry in "${entries[@]}"; do
-		grep -Eq "^(\\./)?$entry$" "$output/initramfs-files.txt" || {
-			echo "Missing initramfs entry: $entry" >&2
-			exit 2
-		}
-	done
-	if [ -n "$web_input" ]; then
-		# CPIO implementations may prefix relative entries with ./.
 		sed 's@^\./@@' "$output/initramfs-files.txt" > "$output/native-rootfs-files.txt"
 		check_native_rootfs "$output/native-rootfs-files.txt" ''
 		staging_dir/host/bin/cpio -itv < "${archives[0]}" > "$output/native-rootfs-modes.txt"
 		check_native_rootfs_access "$output/native-rootfs-modes.txt" ''
-		if [ -n "${MP716_WEB_RELEASE_REPORT:-}" ]; then
-			python3 "$project/scripts/inspect-built-rootfs.py" "${initramfs[0]}" \
-				--cpio "${archives[0]}" --embedded "${archives[0]%/*}/initramfs_inc_data" \
-				--web-report "$MP716_WEB_RELEASE_REPORT" --output "$output/rootfs-manifest.json"
-		fi
-		if [ "${MP716_REQUIRE_UCODE_COMPILE:-0}" = 1 ]; then
-			bash "$project/scripts/check-target-ucode.sh" initramfs staging_dir/host/bin/cpio "${archives[0]}" \
-				2>&1 | tee "$output/ucode-compile.log"
-		fi
+	else
+		entries=(usr/bin/rx sbin/sysupgrade usr/libexec/validate_firmware_image "${wireless_entries[@]}" "${network_entries[@]}")
+		grep -Eq '^(\./)?lib/modules/[^/]+/mt7603e\.ko(\.(xz|zst|gz))?$' "$output/initramfs-files.txt"
+		name=openwrt-ramips-mt76x8-yunxm_mp716-initramfs-rx-kernel.bin
+		for entry in "${entries[@]}"; do
+			grep -Eq "^(\\./)?$entry$" "$output/initramfs-files.txt" || {
+				echo "Missing initramfs entry: $entry" >&2
+				exit 2
+			}
+		done
 	fi
-	if [ -n "$web_input" ] && [ -n "$image_public_key" ]; then
+	if [ "$ram_web" -eq 1 ] && [ -n "${MP716_WEB_RELEASE_REPORT:-}" ]; then
+		python3 "$project/scripts/inspect-built-rootfs.py" "${initramfs[0]}" \
+			--cpio "${archives[0]}" --embedded "${archives[0]%/*}/initramfs_inc_data" \
+			--web-report "$MP716_WEB_RELEASE_REPORT" --output "$output/rootfs-manifest.json"
+	fi
+	if [ "${MP716_REQUIRE_UCODE_COMPILE:-0}" = 1 ]; then
+		bash "$project/scripts/check-target-ucode.sh" initramfs staging_dir/host/bin/cpio "${archives[0]}" \
+			2>&1 | tee "$output/ucode-compile.log"
+	fi
+	if [ -n "$image_public_key" ]; then
 		staging_dir/host/bin/cpio -i --to-stdout 'etc/mp716-upgrade/upgrade.pub' './etc/mp716-upgrade/upgrade.pub' \
 			< "${archives[0]}" > "$output/ram-upgrade.pub"
 		if ! cmp -s "$image_public_key" "$output/ram-upgrade.pub"; then
