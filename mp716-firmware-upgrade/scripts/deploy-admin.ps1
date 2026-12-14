@@ -56,6 +56,10 @@ $sysupLocal = Join-Path $RamWeb '..\openwrt-package\files\usr\sbin\mp716-sysupgr
 if (Test-Path $sysupLocal) {
   Push-RawFile -LocalPath (Resolve-Path $sysupLocal).Path -RemotePath '/usr/sbin/mp716-sysupgrade' -Mode '755' -Text
 }
+$stockVerifyLocal = Join-Path $RamWeb '..\openwrt-package\files\usr\sbin\mp716-stock-014-verify'
+if (Test-Path $stockVerifyLocal) {
+  Push-RawFile -LocalPath (Resolve-Path $stockVerifyLocal).Path -RemotePath '/usr/sbin/mp716-stock-014-verify' -Mode '755' -Text
+}
 
 $policyRemote = if ($KeepLaboratoryPolicy) {
   @'

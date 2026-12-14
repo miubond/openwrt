@@ -217,6 +217,11 @@ def stage(
         dest_sysup.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(sysupgrade, dest_sysup)
         dest_sysup.chmod(0o755)
+    stock_verify = sysupgrade.with_name("mp716-stock-014-verify")
+    if stock_verify.is_file():
+        dest_stock = root / "usr/sbin/mp716-stock-014-verify"
+        shutil.copyfile(stock_verify, dest_stock)
+        dest_stock.chmod(0o755)
     init = root / "etc/init.d/mp716-admin"
     init.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(__file__).with_name("mp716-admin.init"), init)

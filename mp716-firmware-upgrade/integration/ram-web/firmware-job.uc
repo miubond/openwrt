@@ -286,21 +286,40 @@ export function job_cleanup(id) {
 	});
 };
 
-function parse_verify_report(raw, status, require_no_flash) {
+function parse_verify_report(raw, status, require_no_flash, allow_stock014) {
 	let report;
 	try {
 		report = json(raw || '');
 	} catch (e) {
 		return { error: '固件校验器返回无效结果' };
 	}
-	if (status != 0 || report?.ok != true || report?.signature_checked != true)
+	if (status != 0 || report?.ok != true)
+		return { error: report?.detail || report?.error || '固件校验失败', report: report };
+	let signed = report?.signature_checked == true;
+	let stock = report?.stock_014_verified == true;
+	if (!signed && !(allow_stock014 == true && stock))
 		return { error: report?.detail || report?.error || '固件校验失败', report: report };
 	if (require_no_flash && report?.flash_write != false)
 		return { error: '验证模式不得刷写 Flash', report: report };
 	return { report: report };
 }
 
+function run_stock014_check(path, require_no_flash) {
+	if (!stat('/usr/sbin/mp716-stock-014-verify'))
+		return null;
+	let child = popen('/usr/sbin/mp716-stock-014-verify ' + shellquote(path), 'r');
+	if (!child) return null;
+	let raw = child.read('all');
+	let status = child.close();
+	let parsed = parse_verify_report(raw, status, require_no_flash, true);
+	return parsed.error ? null : parsed;
+}
+
 function run_check(path, require_no_flash, allow_downgrade) {
+	if (allow_downgrade == true) {
+		let stock = run_stock014_check(path, require_no_flash);
+		if (stock?.report) return stock;
+	}
 	let timeout = '/bin/busybox timeout -s KILL ' + VERIFY_TIMEOUT + ' ';
 	let downgrade = allow_downgrade == true ? ' --allow-downgrade' : '';
 	let child = popen(timeout + '/usr/sbin/mp716-upgraded check --image ' + shellquote(path) +
@@ -310,7 +329,7 @@ function run_check(path, require_no_flash, allow_downgrade) {
 		let status = child.close();
 		try {
 			json(raw || '');
-			return parse_verify_report(raw, status, require_no_flash);
+			return parse_verify_report(raw, status, require_no_flash, allow_downgrade == true);
 		} catch (e) { }
 	}
 	// The legacy verifier stages stdin again. Use the file-based verifier when installed.
@@ -318,7 +337,7 @@ function run_check(path, require_no_flash, allow_downgrade) {
 		return { error: '固件校验器未返回结果' };
 	child = popen(timeout + '/usr/sbin/mp716-package-verify < ' + shellquote(path), 'r');
 	if (!child) return { error: '无法启动固件校验器' };
-	return parse_verify_report(child.read('all'), child.close(), require_no_flash);
+	return parse_verify_report(child.read('all'), child.close(), require_no_flash, allow_downgrade == true);
 }
 
 export function reverify_job_image(job) {
@@ -350,9 +369,16 @@ function verify_staged_job(job) {
 	job.updated_at = time();
 	job.verify_report = check.report;
 	job.payload_sha256 = check.report.payload_sha256 || check.report.sha256 || '';
-	if (job.factory_recovery && check.report?.image_type != 'factory-recovery')
-		return { error: { code: 'VALIDATION', message: '不是 factory-recovery 签名包',
-			details: check.report } };
+	if (job.factory_recovery) {
+		let kind = check.report?.image_type;
+		if (kind != 'factory-recovery' && kind != 'stock-014-bin')
+			return { error: { code: 'VALIDATION',
+				message: '请上传实测 014 原厂 .bin 或 factory-recovery 签名包',
+				details: check.report } };
+		if (check.report?.firmware_version != '0.14.0')
+			return { error: { code: 'VALIDATION', message: '原厂恢复目标版本不是 0.14.0',
+				details: check.report } };
+	}
 	if (!store_job(job))
 		return { error: { code: 'INTERNAL', message: '无法保存固件任务' } };
 	persist_web_upload_catalog(job);

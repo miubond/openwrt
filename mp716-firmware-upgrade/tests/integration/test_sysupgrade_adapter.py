@@ -71,7 +71,11 @@ class SysupgradeAdapterTests(unittest.TestCase):
         )
         self.script.write_bytes(source.encode("utf-8"))
         for name, body in {
-            "mtd": 'printf "mtd\\n" >> "$MP716_TRACE"\nexit 98\n',
+            "mtd": (
+                'printf "mtd %s\\n" "$*" >> "$MP716_TRACE"\n'
+                '[ "${MP716_MTD_FAIL:-0}" = 0 ] || exit 98\n'
+                'exit 0\n'
+            ),
             "readlink": (
                 'if [ "$*" = /proc/1/exe ]; then printf "/sbin/procd\\n"; exit 0; fi\n'
                 'exec /usr/bin/readlink "$@"\n'
@@ -118,6 +122,11 @@ class SysupgradeAdapterTests(unittest.TestCase):
             path = bindir / name
             path.write_bytes(("#!/bin/sh\n" + body).encode("utf-8"))
             path.chmod(path.stat().st_mode | stat.S_IEXEC)
+        stock_verify_src = ROOT / "integration" / "openwrt-package" / "files" / "usr" / "sbin" / "mp716-stock-014-verify"
+        if stock_verify_src.is_file():
+            stock_bin = bindir / "mp716-stock-014-verify"
+            stock_bin.write_bytes(stock_verify_src.read_bytes().replace(b"\r\n", b"\n"))
+            stock_bin.chmod(stock_bin.stat().st_mode | stat.S_IEXEC)
         self.custom = self.root / "demo.mp716upd"
         payload = uimage_payload() + b"test-metadata-placeholder"
         blob, self.seed, self.public = signed_image(payload)
@@ -240,6 +249,41 @@ class SysupgradeAdapterTests(unittest.TestCase):
         self.assertTrue(checked.startswith("sysupgrade -T -n "), checked)
         self.assertEqual(applied, checked.replace(" -T", "", 1))
         self.assertFalse((self.root / "submitted.tgz").exists())
+
+    def test_factory_recovery_measured_stock_bin_uses_mtd(self) -> None:
+        self.platform.write_text("confirmed\n", encoding="utf-8")
+        self.gate.write_text("serial-recovery-verified\n", encoding="utf-8")
+        self.recovery_switch.touch()
+        self.env["MP716_FACTORY_RECOVERY"] = "1"
+        stock, _, _ = split_sysupgrade_metadata(unified_candidate())
+        stock_path = self.root / "stock014.bin"
+        stock_path.write_bytes(stock)
+        self.env["MP716_STOCK014_SHA256"] = hashlib.sha256(stock).hexdigest()
+        result = self.run_adapter("apply", posix(stock_path))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        trace = self.trace.read_text(encoding="utf-8")
+        self.assertIn("mtd -r write", trace)
+        self.assertNotIn("sysupgrade -T", trace)
+        self.assertFalse((self.root / "submitted.tgz").exists())
+
+    def test_factory_recovery_stock_bin_web_upload_metadata_uses_mtd_without_pending(self) -> None:
+        self.platform.write_text("confirmed\n", encoding="utf-8")
+        self.gate.write_text("serial-recovery-verified\n", encoding="utf-8")
+        self.recovery_switch.touch()
+        self.env["MP716_FACTORY_RECOVERY"] = "1"
+        stock, _, _ = split_sysupgrade_metadata(unified_candidate())
+        self.env["MP716_STOCK014_SHA256"] = hashlib.sha256(stock).hexdigest()
+        stock_path = self.root / "stock014.bin"
+        stock_path.write_bytes(stock)
+        shutil.copyfile(stock_path, self.staged_upload)
+        self.env["MP716_APPLY_CHILD"] = "1"
+        self.env["MP716_UPLOAD_COMPLETED_AT"] = "1796284800"
+        self.env["MP716_UPLOAD_JOB_ID"] = "0123456789abcdef"
+        result = self.run_adapter("apply", posix(self.staged_upload))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        trace = self.trace.read_text(encoding="utf-8")
+        self.assertIn("mtd -r write", trace)
+        self.assertNotIn("sysupgrade -T", trace)
 
     def test_keep_config_carries_the_pending_record_with_existing_settings(self) -> None:
         self.platform.write_text("confirmed\n", encoding="utf-8")

@@ -71,7 +71,7 @@ export function factory_recovery_apply_error(recovery_job, options, enabled) {
 	if (requested !== recovery_job)
 		return { code: 'VALIDATION', message: recovery_job
 			? '原厂恢复任务必须通过专用入口提交'
-			: '任务不是原厂恢复任务，请重新上传签名恢复包' };
+			: '任务不是原厂恢复任务，请重新上传 014 原厂包或签名恢复包' };
 	if (!recovery_job) return null;
 	if (!enabled)
 		return { code: 'FORBIDDEN', message: '原厂恢复开关未开启' };
@@ -93,9 +93,14 @@ export function apply_firmware_job(job_id, keep, options) {
 		let rev = reverify_job_image(job);
 		if (rev.error)
 			return { error: { code: 'VALIDATION', message: rev.error, details: rev.report } };
-		if ((rev.report?.image_type === 'factory-recovery') !== recovery ||
-		    (recovery && rev.report.firmware_version !== '0.14.0'))
-			return { error: { code: 'VALIDATION', message: '签名包类型或版本与刷写任务不匹配' } };
+		if (recovery) {
+			let kind = rev.report?.image_type;
+			if (kind != 'factory-recovery' && kind != 'stock-014-bin')
+				return { error: { code: 'VALIDATION', message: '原厂恢复包类型无效' } };
+			if (rev.report.firmware_version !== '0.14.0')
+				return { error: { code: 'VALIDATION', message: '原厂恢复目标版本不是 0.14.0' } };
+		} else if (rev.report?.image_type === 'factory-recovery' || rev.report?.image_type === 'stock-014-bin')
+			return { error: { code: 'VALIDATION', message: '原厂恢复包请使用专用入口' } };
 		let apply_keep = !recovery && keep;
 		let cap = firmware_capacity_check(job.size, rev.report.unified_bin === true ? 'apply_in_place' : 'apply');
 		if (!cap.ok)

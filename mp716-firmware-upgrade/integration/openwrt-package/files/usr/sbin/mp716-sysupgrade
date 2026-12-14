@@ -189,6 +189,14 @@ check_container() {
 		printf '%s\n' '{"ok":false,"error":"format","flash_write":false}'
 		return 3
 	fi
+	if [ "$factory_recovery" = 1 ] && [ "$kind" = vendor ]; then
+		if ! command -v mp716-stock-014-verify >/dev/null 2>&1; then
+			printf '%s\n' '{"ok":false,"error":"stock_verify_missing","flash_write":false}'
+			return 1
+		fi
+		mp716-stock-014-verify "$file"
+		return $?
+	fi
 	if ! command -v mp716-upgraded >/dev/null 2>&1; then
 		printf '%s\n' '{"ok":false,"error":"checker_missing","flash_write":false}'
 		return 1
@@ -315,30 +323,40 @@ case "$cmd" in
 			apply_failed "$report"
 			exit "$status"
 		}
+		stock_mtd=0
 		if [ "$factory_recovery" = 1 ]; then
 			image_type=$(printf '%s\n' "$report" | jsonfilter -e '@.image_type') || image_type=
-			if [ "$image_type" != factory-recovery ]; then
-				apply_failed '{"ok":false,"error":"factory_recovery_type","flash_write":false}'
-				exit 23
-			fi
+			case "$image_type" in
+				factory-recovery) ;;
+				stock-014-bin) stock_mtd=1 ;;
+				*)
+					apply_failed '{"ok":false,"error":"factory_recovery_type","flash_write":false}'
+					exit 23
+					;;
+			esac
 		fi
 		if [ -n "$upload_at" ]; then
 			{
 				printf 'job_id=%s\nuploaded_at=%s\n' "$upload_job" "$upload_at"
-				grep -E '^(expected_custom_firmware|payload_sha256)=' "$stage/sysupgrade.pending"
+				# mp716-stock-014-verify does not write sysupgrade.pending; still record upload metadata.
+				if [ -f "$stage/sysupgrade.pending" ]; then
+					grep -E '^(expected_custom_firmware|payload_sha256)=' "$stage/sysupgrade.pending"
+				fi
 			} > "$stage/sysupgrade.upload"
 		fi
-		set -- "$payload"
-		if [ "$keep" -eq 0 ]; then
-			set -- -n "$@"
-		fi
-		set +e
-		sysupgrade -T "$@"
-		status=$?
-		set -e
-		if [ "$status" -ne 0 ]; then
-			apply_failed "{\"ok\":false,\"error\":\"sysupgrade_test\",\"flash_write\":false,\"detail\":\"sysupgrade -T exit ${status}\"}"
-			exit "$status"
+		if [ "$stock_mtd" -eq 0 ]; then
+			set -- "$payload"
+			if [ "$keep" -eq 0 ]; then
+				set -- -n "$@"
+			fi
+			set +e
+			sysupgrade -T "$@"
+			status=$?
+			set -e
+			if [ "$status" -ne 0 ]; then
+				apply_failed "{\"ok\":false,\"error\":\"sysupgrade_test\",\"flash_write\":false,\"detail\":\"sysupgrade -T exit ${status}\"}"
+				exit "$status"
+			fi
 		fi
 		# Legacy extraction owns a new payload; the unified BIN is still the upload.
 		cleanup_payload=0
@@ -395,6 +413,12 @@ done
 sync
 (echo 3 > /proc/sys/vm/drop_caches) 2>/dev/null || true
 if [ '$factory_recovery' = 1 ]; then
+	if [ '$stock_mtd' -eq 1 ]; then
+		step=mtd_write
+		sync
+		mtd -r write "\$payload" firmware
+		exit \$?
+	fi
 	init_before=\$(readlink /proc/1/exe || true)
 	step=sysupgrade
 	sysupgrade -n "\$payload"

@@ -61,6 +61,7 @@ endef
 define Package/mp716-sysupgrade/install
 	$(INSTALL_DIR) $(1)/usr/sbin $(1)/etc/mp716-upgrade $(1)/etc/init.d $(1)/usr/share/rpcd/acl.d
 	$(INSTALL_BIN) ./files/usr/sbin/mp716-sysupgrade $(1)/usr/sbin/mp716-sysupgrade
+	$(INSTALL_BIN) ./files/usr/sbin/mp716-stock-014-verify $(1)/usr/sbin/mp716-stock-014-verify
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/device/build/mp716-upgraded $(1)/usr/sbin/mp716-upgraded
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/mp716-dhcp-discover $(1)/usr/sbin/mp716-dhcp-discover
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/agent/mp716-cloud-agent $(1)/usr/sbin/mp716-cloud-agent

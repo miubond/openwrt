@@ -1,0 +1,36 @@
+#!/bin/sh
+# Hash gate for the measured HUAYI WEB014 upgrade BIN. Never writes flash.
+set -eu
+
+REFERENCE_SHA256=${MP716_STOCK014_SHA256:-28b9a075a5e298159a0a49b5372659d264a8cf686c8171ef2d7dff8320e02733}
+FIRMWARE_BYTES=8060928
+
+fail() {
+	code=$1
+	printf '%s\n' "{\"ok\":false,\"error\":\"${code}\",\"flash_write\":false,\"signature_checked\":false}"
+	exit 1
+}
+
+file=${1:-}
+[ -n "$file" ] && [ -f "$file" ] || fail io
+
+size=$(wc -c < "$file" | tr -d ' ')
+[ "$size" -le "$FIRMWARE_BYTES" ] || fail size
+
+digest=$(sha256sum "$file" | awk '{print $1}')
+[ "$digest" = "$REFERENCE_SHA256" ] || fail stock_hash_mismatch
+
+if command -v hexdump >/dev/null 2>&1; then
+	magic=$(hexdump -v -n 4 -e '1/1 "%02x"' "$file")
+else
+	magic=$(od -An -t x1 -N 4 "$file" | tr -d ' \n')
+fi
+[ "$magic" = 27051956 ] || fail stock_format
+
+name=$(dd if="$file" bs=1 skip=32 count=32 2>/dev/null | tr -d '\000')
+case "$name" in
+	ZC-AP*) ;;
+	*) fail stock_product ;;
+esac
+
+printf '%s\n' "{\"ok\":true,\"signature_checked\":false,\"stock_014_verified\":true,\"image_type\":\"stock-014-bin\",\"firmware_version\":\"0.14.0\",\"payload_sha256\":\"${digest}\",\"flash_write\":false}"

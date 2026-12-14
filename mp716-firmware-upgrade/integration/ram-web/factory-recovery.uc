@@ -31,7 +31,7 @@ export function factory_recovery_info() {
 		partitionBytes: 8060928,
 		preserveCloudLedger: true,
 		keepUserConfig: false,
-		uploadHint: '先 POST system/firmware-package/verify?async=1&keep=0&factory_recovery=1 上传签名恢复包，再 POST system/factory-recovery/apply',
+		uploadHint: '上传华翼 014 原厂 .bin（实测哈希）或 factory-recovery 签名包；keep=0&factory_recovery=1 校验后 POST system/factory-recovery/apply',
 		risk: '仅写入 firmware 分区；不保留自研系统配置；失败可能需串口救砖',
 		status: visible ? (flash ? 'READY' : 'VALIDATION_ONLY') : 'HIDDEN',
 	};
