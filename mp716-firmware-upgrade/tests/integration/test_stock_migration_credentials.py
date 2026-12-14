@@ -55,6 +55,7 @@ class StockMigrationCredentialTests(unittest.TestCase):
         upgrade = tmp / 'mp716-upgrade'
         upgrade.mkdir()
         (upgrade / 'upgrade.pub').write_bytes(b'\x11' * 32)
+        q = lambda path: shlex.quote(path.as_posix())
         flash_helper = tmp / 'mp716-migration-production-flash.sh'
         flash_helper.write_bytes(FLASH.read_bytes().replace(
             b'/lib/upgrade/keep.d/mp716-admin', q(tmp / 'keep.mp716-admin').encode()
@@ -66,7 +67,6 @@ class StockMigrationCredentialTests(unittest.TestCase):
         rpcd = tmp / 'rpcd'
         rpcd.write_bytes(b'')
         batch = tmp / 'uci-batch'
-        q = lambda path: shlex.quote(path.as_posix())
         helper = tmp / 'mp716-stock-web-rpcd.sh'
         system_shadow = tmp / 'system-shadow'
         system_shadow.write_bytes(f'root:{STOCK_ROOT_HASH}:0:0:99999:7:::\n'.encode())
