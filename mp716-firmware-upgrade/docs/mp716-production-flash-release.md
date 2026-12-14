@@ -50,6 +50,12 @@ sh /usr/share/mp716/mp716-open-production-gate.sh --acceptance-record /path/to/a
 
 生产策略拒绝单次上传直接刷写。通过 `firmware-v2/apply` 提交已验签任务。
 
+**恢复原厂 014**：`upgrade-policy=production` 且 `flashUpgradeEnabled=true`（与自研包相同刷写门）时，升级页显示「恢复原厂 014」；须勾选、`keep=0`、上传 014 实测包或 `factory-recovery` 签名包并二次确认。可选设备开关 `/etc/mp716/allow-factory-recovery` 用于未开刷写门时的研发/返修机。
+
+## 保配置升级后页面能力保留
+
+须 **勾选保留配置** 升级。镜像内 `/lib/upgrade/mp716-config.allow` 与 `keep.d/mp716-admin` 登记：`flash-gate`、`upgrade-policy`、`uploaded.at`（上传时间）、`port-map.json`、可选 `allow-factory-recovery` 等。首启 `97-mp716-admin-upgrade-retain` 会执行 `mp716-upgrade-keep-sync.sh`、网口默认修正与 014 迁移补开门。页面文案与接口逻辑随新固件 `/www` 与 `/usr/share/mp716` 更新；无 Web 上传记录时「上传时间」仍为「—」。
+
 ## 状态机（对外）
 
 `UPLOADING` → `VERIFIED` → `SUBMITTED` → `APPLYING` → `REBOOTING` → `BOOT_CONFIRMED` | `FAILED` | `UNKNOWN`

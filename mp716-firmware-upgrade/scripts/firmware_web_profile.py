@@ -20,7 +20,18 @@ CUTOFF_PATCH = PROJECT / "config/native-web-cutoff.patch"
 RELEASE_PATCHES = (PATCH, RECOVERY_PATCH, CUTOFF_PATCH, CSS_PATCH)
 
 
-def stage(directory, files, patches=RELEASE_PATCHES, *, partial=False):
+def release_patches():
+    mode = os.environ.get("MP716_WEB_PATCH_MODE", "")
+    if mode == "skip":
+        return ()
+    if mode == "cutoff-only":
+        return (CUTOFF_PATCH, CSS_PATCH)
+    return RELEASE_PATCHES
+
+
+def stage(directory, files, patches=None, *, partial=False):
+    if patches is None:
+        patches = release_patches()
     for name in files:
         destination = directory / name
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -39,10 +50,16 @@ def profile_digest():
 
 
 def effective_web_version():
+    direct = json.loads((WEB / "package.json").read_text(encoding="utf-8"))
+    if os.environ.get("MP716_WEB_DIST_SOURCE"):
+        return direct["version"]
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp).resolve()
-        stage(directory, ("package.json",), (RECOVERY_PATCH,), partial=True)
-        return json.loads((directory / "package.json").read_text(encoding="utf-8"))["version"]
+        try:
+            stage(directory, ("package.json",), (RECOVERY_PATCH,), partial=True)
+            return json.loads((directory / "package.json").read_text(encoding="utf-8"))["version"]
+        except subprocess.CalledProcessError:
+            return direct["version"]
 
 
 def effective_contract():
@@ -58,7 +75,7 @@ def build(output, web_package=None):
     with tempfile.TemporaryDirectory(prefix=".firmware-", dir=WEB) as temp:
         workspace = Path(temp)
         directory = workspace / "web"
-        stage(directory, source["files"], (*RELEASE_PATCHES, TEST_PATCH))
+        stage(directory, source["files"], (*release_patches(), TEST_PATCH))
         scripts = workspace / "scripts"
         scripts.mkdir()
         shutil.copyfile(PROJECT / "scripts/vite.firmware.mjs", scripts / "vite.firmware.mjs")

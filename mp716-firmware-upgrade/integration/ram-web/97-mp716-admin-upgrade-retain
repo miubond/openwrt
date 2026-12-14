@@ -1,0 +1,25 @@
+#!/bin/sh
+# 每次刷入含本脚本的新固件后首启执行一次：保留升级页相关能力（网口、刷写门、keep 登记、014 迁移补门）。
+. /lib/functions.sh
+[ "$(board_name)" = yunxm,mp716 ] || exit 0
+
+if [ -x /usr/share/mp716/mp716-upgrade-keep-sync.sh ]; then
+	/usr/share/mp716/mp716-upgrade-keep-sync.sh || true
+fi
+if [ -x /usr/share/mp716/mp716-port-map-defaults.sh ]; then
+	/bin/sh /usr/share/mp716/mp716-port-map-defaults.sh 2>/dev/null || true
+fi
+
+mark=/etc/mp716-upgrade/stock-014-migrated
+gate_file=/etc/mp716-upgrade/flash-gate
+if [ -f "$mark" ] && [ -f "$gate_file" ]; then
+	gate=$(tr -d '\r\n' < "$gate_file")
+	if [ "$gate" = closed ] && [ -r /usr/share/mp716/mp716-migration-production-flash.sh ]; then
+		# shellcheck source=/dev/null
+		. /usr/share/mp716/mp716-migration-production-flash.sh
+		mp716_migration_open_production_flash || true
+	fi
+fi
+
+/etc/init.d/mp716-admin restart 2>/dev/null || true
+exit 0

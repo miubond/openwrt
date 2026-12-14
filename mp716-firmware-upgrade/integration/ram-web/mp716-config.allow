@@ -27,6 +27,7 @@ etc/dropbear/dropbear_rsa_host_key
 etc/mp716-admin/.clock
 etc/mp716-admin/access.json
 etc/mp716-admin/port-map.json
+etc/mp716/allow-factory-recovery
 etc/mp716-upgrade/device.profile
 etc/mp716-upgrade/stock-014-migrated
 etc/mp716-upgrade/uploaded.at

@@ -227,7 +227,7 @@ def stage(
     shutil.copyfile(Path(__file__).with_name("mp716-admin.init"), init)
     init.chmod(0o755)
     share_mp716 = gateway.parent
-    for name in ("port-map-chassis-default.json", "mp716-port-map-defaults.sh"):
+    for name in ("port-map-chassis-default.json", "mp716-port-map-defaults.sh", "mp716-upgrade-keep-sync.sh"):
         shutil.copyfile(Path(__file__).with_name(name), share_mp716 / name)
         (share_mp716 / name).chmod(0o644 if name.endswith(".json") else 0o755)
     port_maps_src = Path(__file__).with_name("port-maps")
@@ -264,9 +264,11 @@ def stage(
         (migration / "mp716-migration-production-flash.sh").read_bytes().replace(b"\r\n", b"\n")
     )
     migration_flash.chmod(0o755)
-    catchup = root / "etc/uci-defaults/97-mp716-migration-flash-catchup"
-    catchup.write_bytes(Path(__file__).with_name("97-mp716-migration-flash-catchup").read_bytes().replace(b"\r\n", b"\n"))
-    catchup.chmod(0o755)
+    upgrade_retain = root / "etc/uci-defaults/97-mp716-admin-upgrade-retain"
+    upgrade_retain.write_bytes(
+        Path(__file__).with_name("97-mp716-admin-upgrade-retain").read_bytes().replace(b"\r\n", b"\n")
+    )
+    upgrade_retain.chmod(0o755)
     for source, destination, mode in (
         ("99-mp716-stock-014", root / "etc/uci-defaults/98-mp716-014-migration", 0o755),
         ("stock-014-migration.uc", gateway.with_name("stock-014-migration.uc"), 0o644),

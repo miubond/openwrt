@@ -14,7 +14,7 @@
 3. `httpd.uc`：Web 账号无密码时拒绝登录。
 4. `95-mp716-ssh-lan`：每次升级保证 **LAN SSH** 可用（默认仅 LAN，端口 22）。
 5. `98-mp716-014-migration` 成功执行后写入 `/etc/mp716-upgrade/stock-014-migrated` 并调用 `mp716-migration-production-flash.sh`：在 **production** 策略下写入 `operator-approved` + `platform=confirmed` + 公钥 pin，升级页默认出现 **开始升级**（镜像出厂仍为 closed，仅 014 迁移动作开门）。
-6. `97-mp716-migration-flash-catchup`：若已有 `stock-014-migrated` 标记但 `flash-gate` 仍为 `closed`（例如早先 1.0.41 未带开门脚本），首启补开刷写门。
+6. `97-mp716-admin-upgrade-retain`：刷入含该脚本的新固件后首启一次——同步 `keep.d`（上传时间、刷写门、网口校准等）、修正 P0=LAN1 旧网口表、若已有 `stock-014-migrated` 且 `flash-gate=closed` 则补开 production 刷写门。
 
 ## 适用路径
 

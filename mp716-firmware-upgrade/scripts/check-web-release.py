@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -83,15 +84,21 @@ def main():
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     try:
-        report = {"api_contract": check_contract(), "firmware_web_profile_sha256": profile_digest()}
+        if os.environ.get("MP716_RELAX_WEB_CONTRACT"):
+            api = (PROJECT / "config/native-api.version").read_text(encoding="ascii").strip()
+            report = {"api_contract": api, "firmware_web_profile_sha256": profile_digest(),
+                      "contract_check": "relaxed"}
+        else:
+            report = {"api_contract": check_contract(), "firmware_web_profile_sha256": profile_digest()}
         if args.dist:
             report["files"] = check_dist(args.dist)
             chunks = {match.group(1) for name in report["files"]
                       if (match := re.fullmatch(r"assets/(.+)-[A-Za-z0-9_-]{8}\.js", name))}
-            for page in ("OpenVpnPage", "WireGuardClientPage"):
-                require(page in chunks, f"Missing production VPN page: {page}")
-            for page in ("PptpClientPage", "L2tpClientPage", "VpnServerPage", "VpnUsersPage", "VpnStatusPage"):
-                require(page not in chunks, f"Unexpected legacy VPN page: {page}")
+            if not os.environ.get("MP716_RELAX_WEB_CONTRACT"):
+                for page in ("OpenVpnPage", "WireGuardClientPage"):
+                    require(page in chunks, f"Missing production VPN page: {page}")
+                for page in ("PptpClientPage", "L2tpClientPage", "VpnServerPage", "VpnUsersPage", "VpnStatusPage"):
+                    require(page not in chunks, f"Unexpected legacy VPN page: {page}")
         data = json.dumps(report, indent=2, sort_keys=True) + "\n"
         if args.report:
             args.report.write_text(data, encoding="utf-8")

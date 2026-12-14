@@ -25,7 +25,20 @@ $code = curl.exe -sf -o NUL -w '%{http_code}' --connect-timeout 12 "http://${Rou
 if ($code -eq '200') { Ok 'index.html 200' } else { Bad "index.html HTTP $code" }
 
 if (-not (Test-Path $plink)) { Bad "missing plink" } else {
-  $remote = 'echo WEB=$(cat /etc/mp716-web.version); echo FW=$(head -1 /etc/mp716-build.version); echo P0=$(jsonfilter -i /etc/mp716-admin/port-map.json -e ''@.mappings[0].label''); echo P3=$(jsonfilter -i /etc/mp716-admin/port-map.json -e ''@.mappings[3].label''); echo FLASH=$(cat /etc/mp716-upgrade/flash-gate); echo POLICY=$(cat /etc/mp716-upgrade/upgrade-policy); /sbin/swconfig dev switch0 port 3 get link; grep -q firmware_publish_meta /usr/share/mp716/build-meta.uc && grep -q "record.provenance" /usr/share/mp716/build-meta.uc && echo UPLOAD_CONTRACT=1'
+  $remote = @'
+echo WEB=$(cat /etc/mp716-web.version)
+echo FW=$(head -1 /etc/mp716-build.version)
+echo P0=$(jsonfilter -i /etc/mp716-admin/port-map.json -e '@.mappings[0].label')
+echo P3=$(jsonfilter -i /etc/mp716-admin/port-map.json -e '@.mappings[3].label')
+echo FLASH=$(cat /etc/mp716-upgrade/flash-gate)
+echo POLICY=$(cat /etc/mp716-upgrade/upgrade-policy)
+grep -qF etc/mp716-upgrade/uploaded.at /lib/upgrade/mp716-config.allow && echo UPLOAD_KEEP=1
+grep -qF /etc/mp716-upgrade/uploaded.at /lib/upgrade/keep.d/mp716-admin 2>/dev/null && echo UPLOAD_KEEP_D=1
+grep -q "upgrade_policy() == 'production' && firmware_flash_allowed()" /usr/share/mp716/upgrade-policy.uc && echo FACTORY_POLICY=1
+/sbin/swconfig dev switch0 port 3 get link
+grep -q firmware_publish_meta /usr/share/mp716/build-meta.uc && grep -q "record.provenance" /usr/share/mp716/build-meta.uc && echo UPLOAD_CONTRACT=1
+'@
+  $remote = $remote -replace "`r`n", "`n"
   $out = & $plink -batch -pw $Password -hostkey $HostKey "root@${RouterHost}" $remote 2>&1 | Out-String
   Write-Host $out
   if ($out -match 'WEB=([0-9.]+)' -and $Matches[1] -eq $ExpectedWeb) { Ok "Web $ExpectedWeb" } else { Bad "Web version (expect $ExpectedWeb)" }
@@ -33,6 +46,10 @@ if (-not (Test-Path $plink)) { Bad "missing plink" } else {
   if ($out -match 'P0=LAN4') { Ok 'port-map P0=LAN4' } else { Bad 'port-map P0' }
   if ($out -match 'P3=LAN1') { Ok 'port-map P3=LAN1' } else { Bad 'port-map P3' }
   if ($out -match 'UPLOAD_CONTRACT=1') { Ok 'build-meta upload contract' } else { Bad 'build-meta' }
+  if ($out -match 'UPLOAD_KEEP=1') { Ok 'uploaded.at in config allow' } else { Bad 'mp716-config.allow uploaded.at' }
+  if ($out -match 'UPLOAD_KEEP_D=1') { Ok 'uploaded.at in keep.d' } else { Write-Host '[WARN] uploaded.at not in keep.d (升级后首启会 sync)' }
+  if ($out -match 'FACTORY_POLICY=1') { Ok 'production factory recovery policy' } else { Bad 'upgrade-policy.uc factory' }
+  if ($out -match 'FLASH=operator-approved' -and $out -match 'POLICY=production') { Ok 'lab production flash gate' } else { Bad 'flash gate / policy' }
   if ($out -match 'port:3 link:up') { Ok 'LAN1 switch P3 link up' } else { Write-Host '[WARN] P3 not link up (cable?)' }
 }
 

@@ -62,10 +62,16 @@ def release(inputs, public_path, key, output, *, unified_candidate=None):
     commit = git("rev-parse", "HEAD")
     require(commit == os.environ.get("GITHUB_SHA", commit), "Release checkout commit mismatch")
     request_path = inputs / "release-request.json"
+    source_snapshot_sha256 = None
     if request_path.exists():
         request = read_json(request_path)
         require(isinstance(request, dict) and request.get("firmware_source_commit") == commit
                 and request.get("firmware_version") == version, "Release request does not match the build")
+        source_snapshot_sha256 = request.get("source_snapshot_sha256")
+        if source_snapshot_sha256 is not None:
+            require(isinstance(source_snapshot_sha256, str)
+                    and re.fullmatch(r"[0-9a-f]{64}", source_snapshot_sha256),
+                    "Invalid source snapshot SHA-256 in release request")
         requested_format = request.get("format")
         require(requested_format in ("unified-bin", "legacy-mp716upd"), "Unknown release request format")
         requested_unified = requested_format == "unified-bin"
@@ -190,6 +196,8 @@ def release(inputs, public_path, key, output, *, unified_candidate=None):
             "customer_upgrade_file": upgrade_artifact["name"],
             "customer_upgrade_sha256": upgrade_artifact["sha256"], "artifacts": files,
         }
+        if source_snapshot_sha256 is not None:
+            manifest["source_snapshot_sha256"] = source_snapshot_sha256
         if unified_candidate:
             manifest["production_flash_allowed"] = False
             manifest["upload_entrypoints"] = {"stock_014_web": "UNVERIFIED", "native_web": "UNVERIFIED"}

@@ -250,6 +250,34 @@ class SysupgradeAdapterTests(unittest.TestCase):
         self.assertEqual(applied, checked.replace(" -T", "", 1))
         self.assertFalse((self.root / "submitted.tgz").exists())
 
+    def test_production_flash_gate_allows_factory_recovery_without_switch(self) -> None:
+        original = self.script.read_text(encoding="utf-8")
+        self.script.write_bytes(original.replace(
+            "POLICY_DIR=/etc/mp716-upgrade", f'POLICY_DIR="{posix(self.root)}"'
+        ).encode("utf-8"))
+        (self.root / "upgrade-policy").write_bytes(b"production\n")
+        self.platform.write_bytes(b"confirmed\n")
+        self.gate.write_bytes(b"operator-approved\n")
+        (self.root / "recovery-policy").write_bytes(b"operator-waived\n")
+        pub = self.root / "upgrade.pub"
+        pin = self.root / "production-release.sha256"
+        pin.write_bytes((hashlib.sha256(pub.read_bytes()).hexdigest() + "\n").encode())
+        self.env["MP716_FACTORY_RECOVERY"] = "1"
+        stock, _, _ = split_sysupgrade_metadata(unified_candidate())
+        with patch("packer.sign_factory_recovery.REFERENCE_SHA256", hashlib.sha256(stock).hexdigest()):
+            payload = factory_recovery_payload(stock)
+        (self.root / "expected.bin").write_bytes(payload)
+        blob, _, _ = signed_image(payload, seed=self.seed, image_type="factory-recovery",
+                                  firmware_version="0.14.0", allow_downgrade=True)
+        recovery = self.root / "recovery-production.mp716upd"
+        recovery.write_bytes(blob)
+        self.assertFalse(self.recovery_switch.exists())
+        disabled = self.run_adapter("apply", posix(recovery), "--keep-config")
+        self.assertIn("factory_recovery_disabled", disabled.stdout)
+        result = self.run_adapter("apply", posix(recovery))
+        self.assertEqual(result.returncode, 99, result.stdout + result.stderr)
+        self.assertTrue(self.trace.exists())
+
     def test_factory_recovery_measured_stock_bin_uses_mtd(self) -> None:
         self.platform.write_text("confirmed\n", encoding="utf-8")
         self.gate.write_text("serial-recovery-verified\n", encoding="utf-8")

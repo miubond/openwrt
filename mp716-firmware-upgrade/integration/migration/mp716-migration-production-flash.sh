@@ -19,15 +19,19 @@ mp716_migration_open_production_flash() {
 	chmod 644 "$dir/upgrade-policy" "$dir/flash-gate" "$dir/platform" \
 		"$dir/recovery-policy" "$dir/production-release.sha256"
 	rm -f /etc/mp716/allow-flash-upgrade
-	keep=/lib/upgrade/keep.d/mp716-admin
-	for p in \
-		/etc/mp716-upgrade/flash-gate \
-		/etc/mp716-upgrade/platform \
-		/etc/mp716-upgrade/upgrade-policy \
-		/etc/mp716-upgrade/recovery-policy \
-		/etc/mp716-upgrade/production-release.sha256
-	do
-		grep -qxF "$p" "$keep" 2>/dev/null || echo "$p" >> "$keep"
-	done
+	if [ -x /usr/share/mp716/mp716-upgrade-keep-sync.sh ]; then
+		/usr/share/mp716/mp716-upgrade-keep-sync.sh || true
+	else
+		keep=/lib/upgrade/keep.d/mp716-admin
+		for p in \
+			/etc/mp716-upgrade/flash-gate \
+			/etc/mp716-upgrade/platform \
+			/etc/mp716-upgrade/upgrade-policy \
+			/etc/mp716-upgrade/recovery-policy \
+			/etc/mp716-upgrade/production-release.sha256
+		do
+			grep -qxF "$p" "$keep" 2>/dev/null || echo "$p" >> "$keep"
+		done
+	fi
 	printf 'MP716: production flash gate enabled after stock-014 migration\n'
 }

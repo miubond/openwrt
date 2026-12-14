@@ -38,7 +38,7 @@ $files = @(
   'admin-tick.uc', 'admin-state.uc', 'firmware-job.uc', 'firmware-apply.uc', 'firmware-verify-task.uc',
   'firmware-boot-confirm.uc', 'factory-recovery.uc', 'recovery-supervisor.uc', 'system-admin.uc',
   'upgrade-policy.uc', 'physical-ports.uc', 'mp716-open-production-gate.sh',
-  'mp716-migration-production-flash.sh', 'mp716-port-map-defaults.sh'
+  'mp716-migration-production-flash.sh', 'mp716-port-map-defaults.sh', 'mp716-upgrade-keep-sync.sh'
 )
 foreach ($f in $files) {
   $p = Join-Path $RamWeb $f
@@ -82,6 +82,10 @@ mkdir -p /etc/mp716-upgrade /etc/mp716
 [ -f /etc/mp716-upgrade/upgrade-policy ] || echo laboratory > /etc/mp716-upgrade/upgrade-policy
 touch /etc/mp716/allow-flash-upgrade
 chmod 600 /etc/mp716/allow-flash-upgrade
+touch /etc/mp716/allow-factory-recovery
+chmod 644 /etc/mp716/allow-factory-recovery
+grep -qxF /etc/mp716/allow-factory-recovery /lib/upgrade/keep.d/mp716-admin 2>/dev/null || \
+  echo /etc/mp716/allow-factory-recovery >> /lib/upgrade/keep.d/mp716-admin
 '@
 } elseif ($ClosedFlash) {
   @'
@@ -108,8 +112,12 @@ fi
 chmod 644 /etc/mp716-upgrade/upgrade-policy /etc/mp716-upgrade/flash-gate /etc/mp716-upgrade/platform \
   /etc/mp716-upgrade/recovery-policy /etc/mp716-upgrade/production-release.sha256 2>/dev/null || true
 rm -f /etc/mp716/allow-flash-upgrade
+mkdir -p /etc/mp716
+touch /etc/mp716/allow-factory-recovery
+chmod 644 /etc/mp716/allow-factory-recovery
 for p in /etc/mp716-upgrade/flash-gate /etc/mp716-upgrade/platform /etc/mp716-upgrade/upgrade-policy \
-  /etc/mp716-upgrade/recovery-policy /etc/mp716-upgrade/production-release.sha256; do
+  /etc/mp716-upgrade/recovery-policy /etc/mp716-upgrade/production-release.sha256 \
+  /etc/mp716/allow-factory-recovery; do
   grep -qxF "$p" /lib/upgrade/keep.d/mp716-admin 2>/dev/null || echo "$p" >> /lib/upgrade/keep.d/mp716-admin
 done
 '@

@@ -100,6 +100,13 @@ plan_command() {
 	fi
 }
 
+factory_recovery_allowed() {
+	[ "$factory_recovery" = 1 ] || return 0
+	[ "$keep" -eq 0 ] || return 1
+	[ -f "$FACTORY_RECOVERY_ALLOW" ] && return 0
+	[ "$(cat "$POLICY_DIR/upgrade-policy" 2>/dev/null || true)" = production ] && gate_open
+}
+
 gate_open() {
 	[ -f "$GATE_FILE" ] || return 1
 	gate=$(tr -d '\r\n' < "$GATE_FILE")
@@ -218,9 +225,7 @@ case "$cmd" in
 		printf '{"ok":true,"kind":"%s","command":"%s","flash_write":false}\n' "$kind" "$(plan_command)"
 		;;
 	apply)
-		if [ "$factory_recovery" = 1 ] && {
-			[ ! -f "$FACTORY_RECOVERY_ALLOW" ] || [ "$keep" -ne 0 ];
-		}; then
+		if [ "$factory_recovery" = 1 ] && ! factory_recovery_allowed; then
 			record_failure '{"ok":false,"error":"factory_recovery_disabled","flash_write":false}'
 			exit 24
 		fi

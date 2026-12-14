@@ -51,6 +51,45 @@ LAN SquashFS 和 RAM 内嵌 CPIO 都检查 Native API、Vue、Agent、VPN、首�
 - 分阶段耗时见 `build-timing-report.json` 内 `openwrt_phases`（Host Tools / Toolchain / Kernel / Packages / Image）。
 - 快速工作流：`.github/workflows/mp716-fast-firmware.yml`；编排脚本 `scripts/build-fast-firmware-package.sh`（LAN=Image Builder，RAM=同门禁 OpenWrt 增量）。
 
+## 为什么经常冷编（~45 分钟）与如何压到 5～10 分钟
+
+托管 `ubuntu-24.04` runner 为 4 核。工具链缓存未命中时，Host Tools + MIPS GCC 14.3/musl + Linux 6.12 + 全包约 **45 分钟**（历史 LAN 单段 **2691 s**，RAM 在同 job 内再 **~650 s**）。除编译外，恢复/打包 **mp716-toolchain-v3**（约 2～4 GB）与 **ccache**（工作流 `CCACHE_MAXSIZE=1Gi`）通常再占 **5～10 分钟**。
+
+| 因素 | 说明 |
+|---|---|
+| 分支隔离 | 兄弟分支不能互读 Actions 缓存；仅 **默认分支** 写入的条目可被功能分支恢复。换发布分支首次跑常整包 miss。 |
+| v3 键与体积 | 指纹 `scripts/openwrt-cache-key.sh` → `mp716-toolchain-v3-*`；v3 另缓存 `target-mipsel_24kc_musl_{lan,ram}`，首跑必冷编，单份更大，易顶 **仓库 10 GB** 总缓存被驱逐。 |
+| LAN+RAM 串行 | 全量 job `Build and verify LAN and RAM images` 先 LAN 再 RAM，未拆并行 job。 |
+| 走全量而非 Fast | 改内核/DTS/overlay/feed 锁或 `build-openwrt-*.sh` 会令 `mp716-fast-build-plan.py` 要求全量；仅 Web/ucode/迁移脚本应走 Fast。 |
+
+### 立刻 5～10 分钟（改 Web / admin / 迁移脚本）
+
+1. **种子 Image Builder（一次性）**
+   - 在 **main** 跑通一次 **MP716 Firmware Package**（工具链命中后约 20～30 分钟亦可接受）。
+   - **Push** 触发的全量构建默认 `MP716_EXPORT_IMAGEBUILDER=1`（会上传 `mp716-imagebuilder-*` 与 registry）。
+   - **手动 dispatch** 需勾选 **export_imagebuilder**，否则不产出新 IB 包。
+2. **钉基线（推荐）**
+   在该次 run 的制品里取 `imagebuilder-manifest.json` 的 SHA256 与 **run id**，写入仓库 **Settings → Variables**：
+   `MP716_IMAGEBUILDER_RUN_ID`、`MP716_IMAGEBUILDER_MANIFEST_SHA256`（见 `joint-firmware-release.md`）。
+   未设变量时 Fast 工作流会调用 `resolve-imagebuilder-baseline.py` 用 registry 里**最新** IB，可用但不可复现。
+3. **日常**
+   改 `web/`、`integration/ram-web/`（除 DTS/dhcp 等强制全量路径）、多数 `scripts/` 时：跑 **MP716 Fast Firmware Package**（push 路径匹配时自动触发；或 workflow_dispatch，默认 **lan_only** 可跳过 RAM）。
+4. **全量 workflow 内的快捷路径**
+   也可在 **MP716 Firmware Package** 填写 `imagebuilder_run` + `imagebuilder_sha256`，走 `imagebuilder` job（与独立 Fast 工作流类似）。
+
+### 让全量构建稳定命中 v3 缓存
+
+- 在 **main** 完成一次成功全量并 **save** `mp716-toolchain-v3-*`，后续功能分支继承。
+- **Actions → Caches** 删除已失效的 **v1/v2** 大条目，给 v3 留额度。
+- 合入 PR 更换 v3 键或扩大缓存路径后，**第一次**必然冷编，属预期。
+
+### 尚未做的全量优化（可选）
+
+- 将 LAN 与 RAM 拆成两个 **并行** job（各恢复同一工具链缓存）。
+- 全量 workflow 增加 **仅 LAN sysupgrade** 开关（刷机包验收可省 RAM ~11 分钟）。
+
+本地/自建机（如实验室远程 8 核）无 GitHub 分支缓存限制，但仍受磁盘与是否保留 `MP716_KEEP_BASELINE` 影响；冷编总时长与核数、磁盘相关，不必与 4 核托管 runner 的 45 分钟对齐。
+
 ## 七组性能对照
 
 在隔离的、具有足够空间的 Git 检出中运行 `python3 scripts/benchmark-firmware.py --isolated-checkout --output <新目录>`。脚本依次执行冷构建、相同源码、单个 Vue 页面、ucode、Agent、DTS 和软件包配置七种情形。每次使用测试密钥生成统一格式包并离线验签。测试盘独立，源码变体在每组结束后恢复。

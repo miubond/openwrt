@@ -32,10 +32,6 @@ export function firmware_verifier_present() {
 	return !!(stat('/usr/sbin/mp716-upgraded') || stat('/usr/sbin/mp716-package-verify'));
 };
 
-export function factory_recovery_enabled() {
-	return !!stat('/etc/mp716/allow-factory-recovery');
-};
-
 function production_signing_key_verified() {
 	let expected = trim_file('/etc/mp716-upgrade/production-release.sha256');
 	if (!match(expected, /^[0-9a-f]{64}$/))
@@ -71,6 +67,15 @@ export function firmware_flash_allowed() {
 		return !!stat('/etc/mp716/allow-flash-upgrade') || flash_gate_confirmed();
 	/* development：仅显式实验室开关 */
 	return !!stat('/etc/mp716/allow-flash-upgrade');
+};
+
+export function factory_recovery_enabled() {
+	if (!!stat('/etc/mp716/allow-factory-recovery'))
+		return true;
+	/* 生产：与 Web 自研刷写同一刷写门；不必单独 touch allow-factory-recovery */
+	if (upgrade_policy() == 'production' && firmware_flash_allowed())
+		return true;
+	return false;
 };
 
 export function firmware_policy_payload() {

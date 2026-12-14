@@ -56,8 +56,11 @@ $hk = $env:ROUTER_SSH_HOSTKEY
 if (-not $hk) { $hk = 'SHA256:BFzYnw32f0pKGxoWYF5GFK1+l+764s+JxGUp+yzf3w8' }
 $remote = @'
 set -e
+mkdir -p /etc/mp716
 touch /etc/mp716/allow-factory-recovery
 chmod 644 /etc/mp716/allow-factory-recovery
+grep -qxF /etc/mp716/allow-factory-recovery /lib/upgrade/keep.d/mp716-admin 2>/dev/null || \
+  echo /etc/mp716/allow-factory-recovery >> /lib/upgrade/keep.d/mp716-admin
 sh /usr/share/mp716/mp716-ucode-compile.sh 2>/dev/null || true
 /etc/init.d/mp716-admin restart 2>/dev/null || true
 sleep 2

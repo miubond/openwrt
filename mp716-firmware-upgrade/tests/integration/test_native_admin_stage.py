@@ -88,7 +88,9 @@ class NativeAdminStageTests(unittest.TestCase):
         labels = {row['switch_port']: row['label'] for row in chassis['mappings']}
         self.assertEqual(labels, {0: 'LAN4', 1: 'LAN3', 2: 'LAN2', 3: 'LAN1', 4: 'WAN'})
         self.assertTrue((self.root / 'etc/uci-defaults/94-mp716-port-map-defaults').is_file())
-        self.assertTrue((self.root / 'etc/uci-defaults/97-mp716-migration-flash-catchup').is_file())
+        self.assertTrue((self.root / 'etc/uci-defaults/97-mp716-admin-upgrade-retain').is_file())
+        retain = (self.root / 'etc/uci-defaults/97-mp716-admin-upgrade-retain').read_text()
+        self.assertIn('mp716-upgrade-keep-sync.sh', retain)
         self.assertIn('mp716-port-map-defaults.sh', (self.root / 'etc/uci-defaults/94-mp716-port-map-defaults').read_text())
 
     def test_factory_wireless_defaults_enable_radio(self):
@@ -153,6 +155,7 @@ class NativeAdminStageTests(unittest.TestCase):
         for name in ('flash-gate', 'platform', 'upgrade-policy', 'device.profile', 'upgrade.pub',
                      'production-release.sha256', 'recovery-policy'):
             self.assertIn(f'/etc/mp716-upgrade/{name}', keep)
+        self.assertIn('/etc/mp716/allow-factory-recovery', paths)
 
     def test_root_and_legacy_entries_share_vue_assets_and_preserve_native_api(self):
         dist = Path(self.work.name) / 'dist'
