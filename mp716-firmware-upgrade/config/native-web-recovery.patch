@@ -9,12 +9,13 @@
    "type": "module",
    "scripts": {
      "dev": "vite --mode development",
+
 --- a/src/api/adapters/device-adapter.ts
 +++ b/src/api/adapters/device-adapter.ts
-@@ -497,12 +497,23 @@
+@@ -497,12 +497,23 @@ export class DeviceRouterAdapter implements RouterAPI {
      }
    }
-
+ 
 +  getFactoryRecoveryInfo() {
 +    return this.call<import('../types').FactoryRecoveryInfo>('system/factory-recovery/info')
 +  }
@@ -36,7 +37,7 @@
      const token = this.getToken()
      const controller = new AbortController()
      const timer = setTimeout(() => controller.abort(), 180_000)
-@@ -511,6 +522,7 @@
+@@ -511,6 +522,7 @@ export class DeviceRouterAdapter implements RouterAPI {
        if (flash) params.set('mode', 'flash')
        else params.set('async', '1')
        if (!keep) params.set('keep', '0')
@@ -44,9 +45,10 @@
        const query = params.toString()
        const response = await fetch(this.path('system/firmware-package/verify') + (query ? `?${query}` : ''), {
          method: 'POST',
+
 --- a/src/api/adapters/factory-cgi-adapter.ts
 +++ b/src/api/adapters/factory-cgi-adapter.ts
-@@ -2208,6 +2208,12 @@
+@@ -2208,6 +2208,12 @@ export class FactoryCgiAdapter implements RouterAPI {
    applyFirmwareV2() {
      return blocked<ConfigApplyResult>('applyFirmwareV2')
    }
@@ -59,9 +61,10 @@
    async getSystemLogs(limit?: number): Promise<ApiResponse<SystemLogState>> {
      void limit
      const [cfg, log] = await Promise.all([
+
 --- a/src/api/adapters/mock-adapter.ts
 +++ b/src/api/adapters/mock-adapter.ts
-@@ -922,6 +922,19 @@
+@@ -922,6 +922,19 @@ export class MockRouterAdapter implements RouterAPI {
        canUpgrade: true,
      })
    }
@@ -78,12 +81,13 @@
 +  async applyFactoryRecovery(): Promise<ApiResponse<ConfigApplyResult>> {
 +    return success({ accepted: true, rollbackSec: 0, flashWrite: true, validated: true })
 +  }
-
+ 
    async getFirmwareV2Info(): Promise<ApiResponse<import('../types').FirmwareV2EngineInfo>> {
      return success({ engine: 'v2', model: 'MP716', flashReal: false, dryRunOnly: true })
+
 --- a/src/api/contract-manifest.ts
 +++ b/src/api/contract-manifest.ts
-@@ -72,6 +72,8 @@
+@@ -72,6 +72,8 @@ export const ROUTER_API_CONTRACT: ContractRoute[] = [
    { path: 'system/firmware-v2/upload', methods: ['POST'], auth: true, delegate: 'httpd', adapterMethod: 'uploadFirmwareV2', bodyShape: 'multipart' },
    { path: 'system/firmware-v2/status', methods: ['GET'], auth: true, delegate: 'httpd', adapterMethod: 'getFirmwareV2Status' },
    { path: 'system/firmware-v2/apply', methods: ['POST'], auth: true, delegate: 'httpd', adapterMethod: 'applyFirmwareV2' },
@@ -92,9 +96,10 @@
    { path: 'system/restore', methods: ['POST'], auth: true, delegate: 'httpd', adapterMethod: 'restoreConfig', bodyShape: 'multipart|{content}' },
    { path: 'system/backup', methods: ['POST'], auth: true, delegate: 'httpd', adapterMethod: 'backupConfig' },
    { path: 'system/backup/download', methods: ['POST'], auth: true, delegate: 'httpd', adapterMethod: 'downloadBackup' },
+
 --- a/src/api/router-api.ts
 +++ b/src/api/router-api.ts
-@@ -28,6 +28,7 @@
+@@ -28,6 +28,7 @@ import type {
    DiagnosticRequest,
    DiagnosticResult,
    DiagnosticType,
@@ -102,36 +107,37 @@
    FirmwareInfo,
    FirmwareV2EngineInfo,
    FirmwareV2Status,
-@@ -202,8 +203,14 @@
+@@ -202,9 +203,15 @@ export interface RouterAPI {
    getFirmwareInfo(): Promise<ApiResponse<FirmwareInfo>>
    uploadFirmware(
      file: Blob,
 -    options?: { keepSettings?: boolean; flash?: boolean },
--  ): Promise<ApiResponse<ConfigApplyResult>>
 +    options?: { keepSettings?: boolean; flash?: boolean; factoryRecovery?: boolean },
-+  ): Promise<ApiResponse<ConfigApplyResult>>
-+
+   ): Promise<ApiResponse<ConfigApplyResult>>
+ 
 +  getFactoryRecoveryInfo(): Promise<ApiResponse<FactoryRecoveryInfo>>
 +  applyFactoryRecovery(params: {
 +    jobId: string
 +    confirmToken: string
 +  }): Promise<ApiResponse<ConfigApplyResult>>
-
++
    getFirmwareV2Info(): Promise<ApiResponse<FirmwareV2EngineInfo>>
    uploadFirmwareV2(file: Blob): Promise<ApiResponse<FirmwareV2UploadResult>>
+   getFirmwareV2Status(): Promise<ApiResponse<FirmwareV2Status>>
+
 --- a/src/api/types.ts
 +++ b/src/api/types.ts
-@@ -601,10 +601,26 @@
+@@ -601,12 +601,28 @@ export interface FirmwareVerificationReport {
+   code: number
    signature_checked: boolean
    flash_write: boolean
-   firmware_version?: string
 +  image_type?: string
    bytes_programmed?: number
    erased?: boolean
    detail?: string
    error?: string
-+}
-+
+ }
+ 
 +export interface FactoryRecoveryInfo {
 +  visible: boolean
 +  flashAllowed?: boolean
@@ -145,10 +151,12 @@
 +  uploadHint?: string
 +  risk?: string
 +  status?: string
- }
-
++}
++
  export interface NativeBundleCapabilities {
-@@ -818,6 +834,8 @@
+   staticRoutes: boolean
+   firewall: boolean
+@@ -807,6 +823,8 @@ export interface FirmwareInfo {
    currentVersion: string
    /** 本机最后一次成功刷写固件的本地时间，YYYY-MM-DD HH:MM:SS；尚未通过升级页刷写时回退为当前镜像写入时间 */
    buildDate: string
@@ -157,9 +165,10 @@
    hardware: string
    canUpgrade: boolean
    /** 设备端：存在 /etc/mp716/allow-flash-upgrade 时为 true */
+
 --- a/src/i18n/locales/zh-CN.ts
 +++ b/src/i18n/locales/zh-CN.ts
-@@ -300,6 +300,9 @@
+@@ -300,6 +300,9 @@ export default {
      model: '产品型号',
      version: '软件版本',
      release: '发布时间',
@@ -169,7 +178,7 @@
      policy: '升级策略',
      jobReady: '镜像已暂存，任务 ID：{id}',
      fileLabel: '固件文件',
-@@ -331,6 +334,15 @@
+@@ -331,6 +334,15 @@ export default {
      validateFirmware: '校验固件',
      validating: '校验中…',
      startUpgrade: '开始升级',
@@ -185,18 +194,19 @@
      confirmAck: '我已了解升级风险并完成备份',
      confirmRequired: '请勾选二次确认',
      validateIntegrityOk: '完整性 / 签名校验通过（MP716FW2）',
+
 --- a/src/pages/system/UpgradeNativePage.vue
 +++ b/src/pages/system/UpgradeNativePage.vue
-@@ -8,7 +8,7 @@
+@@ -7,7 +7,7 @@ import UiButton from '@/components/UiButton.vue'
+ import UiModal from '@/components/UiModal.vue'
  import LoadingState from '@/components/LoadingState.vue'
- import FirmwareServicesStatus from '@/components/FirmwareServicesStatus.vue'
  import { ApiCallError, formatApiError, getRouterApi, unwrap } from '@/api'
 -import type { FirmwareInfo, FirmwareVerificationReport } from '@/api'
 +import type { FactoryRecoveryInfo, FirmwareInfo, FirmwareVerificationReport } from '@/api'
- import type { FirmwareServices } from '@/api/types'
  import {
    readVerificationReport,
-@@ -46,12 +46,33 @@
+   isSignedVersionRejection,
+@@ -43,6 +43,19 @@ const showVerifyDebug = computed(() => {
    return !import.meta.env.PROD
  })
  const confirmOpen = ref(false)
@@ -216,30 +226,31 @@
  const canApply = computed(() => flashEnabled.value && verifyReady.value && !!jobId.value)
  const outcomeKind = computed<'success' | 'warn' | 'error'>(() => {
    if (!outcome.value) return 'success'
-   if (verifyReady.value && flashEnabled.value) return 'success'
-   if (verifyReady.value && verifyOnly.value) return 'warn'
+@@ -51,6 +64,14 @@ const outcomeKind = computed<'success' | 'warn' | 'error'>(() => {
    return 'error'
-+})
-+
+ })
+ 
 +const releaseLabel = computed(() => {
 +  const src = info.value?.buildDateSource
 +  if (src === 'upload') return t('upgrade.releaseUpload')
 +  if (src === 'image') return t('upgrade.releaseImage')
 +  if (src === 'build') return t('upgrade.releaseBuild')
 +  return t('upgrade.release')
- })
-
++})
++
  function show(value?: string) {
-@@ -70,6 +91,8 @@
-   }).catch(() => {})
+   const raw = (value || '').trim()
+   return raw || '—'
+@@ -60,6 +81,8 @@ async function load() {
+   loading.value = true
    try {
-     info.value = unwrap(await api.getFirmwareInfo())
-+    const ri = await api.getFactoryRecoveryInfo()
+     info.value = unwrap(await getRouterApi().getFirmwareInfo())
++    const ri = await getRouterApi().getFactoryRecoveryInfo()
 +    recoveryInfo.value = ri.ok ? ri.data : null
    } catch (e) {
      toast.error(formatApiError(e, t))
    } finally {
-@@ -153,6 +176,13 @@
+@@ -143,6 +166,13 @@ async function runVerify() {
      jobId.value = (result.jobId || '').trim()
      verifyReady.value = !!result.validated && !!jobId.value
      outcome.value = flashEnabled.value ? t('upgrade.successVerifyReady') : t('upgrade.successValidateOnly')
@@ -253,10 +264,10 @@
      toast.success(outcome.value)
    } catch (e) {
      verification.value = readVerificationReport(e instanceof ApiCallError ? e.details : null)
-@@ -204,6 +234,58 @@
+@@ -193,6 +223,58 @@ async function runApply() {
    }
  }
-
+ 
 +function onRecoveryFile(e: Event) {
 +  const next = (e.target as HTMLInputElement).files?.[0] ?? null
 +  recoveryFile.value = next
@@ -311,8 +322,8 @@
 +
  onMounted(() => void load())
  </script>
-
-@@ -225,7 +307,7 @@
+ 
+@@ -210,7 +292,7 @@ onMounted(() => void load())
            <div class="value">{{ show(info?.currentVersion) }}</div>
          </div>
          <div class="row">
@@ -321,10 +332,10 @@
            <div class="value">{{ show(info?.buildDate) }}</div>
          </div>
          <p v-if="!canUpload" class="warn">{{ t('upgrade.uploadDisabled') }}</p>
-@@ -312,6 +394,63 @@
+@@ -297,6 +379,63 @@ onMounted(() => void load())
        </div>
      </UiCard>
-
+ 
 +    <UiCard
 +      v-if="recoveryInfo?.visible"
 +      :title="t('upgrade.factoryRecoveryTitle')"
@@ -385,7 +396,7 @@
      <UiModal
        :open="confirmOpen"
        :title="t('upgrade.confirmTitle')"
-@@ -321,6 +460,16 @@
+@@ -306,6 +445,16 @@ onMounted(() => void load())
      >
        {{ t('upgrade.confirmBody') }}
      </UiModal>
@@ -401,6 +412,14 @@
 +    </UiModal>
    </div>
  </template>
+ 
+@@ -458,4 +607,4 @@ onMounted(() => void load())
+     margin-left: 0;
+   }
+ }
+-</style>
+\ No newline at end of file
++</style>
 
 --- a/package-lock.json
 +++ b/package-lock.json
@@ -419,9 +438,10 @@
        "dependencies": {
          "@lucide/vue": "^1.72.0",
          "pinia": "^4.1.0",
+
 --- a/src/i18n/locales/en.ts
 +++ b/src/i18n/locales/en.ts
-@@ -303,6 +303,9 @@
+@@ -303,6 +303,9 @@ export default {
      model: 'Model',
      version: 'Firmware version',
      release: 'Release date',
@@ -431,9 +451,10 @@
      policy: 'Upgrade policy',
      jobReady: 'Image staged, job ID: {id}',
      fileLabel: 'Firmware file',
+
 --- a/src/i18n/locales/zh-TW.ts
 +++ b/src/i18n/locales/zh-TW.ts
-@@ -300,6 +300,9 @@
+@@ -300,6 +300,9 @@ export default {
      model: '產品型號',
      version: '軟體版本',
      release: '發佈時間',
@@ -443,13 +464,13 @@
      policy: '升級策略',
      jobReady: '映像已暫存，任務 ID：{id}',
      fileLabel: '韌體檔案',
+
 --- a/src/pages/system/UpgradePage.vue
 +++ b/src/pages/system/UpgradePage.vue
-@@ -18,6 +18,14 @@
- const fileName = ref('')
+@@ -19,6 +19,14 @@ const fileName = ref('')
  const fileInput = ref<HTMLInputElement | null>(null)
  const flashEnabled = computed(() => !!info.value?.flashUpgradeEnabled)
-+
+ 
 +const releaseLabel = computed(() => {
 +  const src = info.value?.buildDateSource
 +  if (src === 'upload') return t('upgrade.releaseUpload')
@@ -457,10 +478,11 @@
 +  if (src === 'build') return t('upgrade.releaseBuild')
 +  return t('upgrade.release')
 +})
-
++
  function show(value?: string) {
    const raw = (value || '').trim()
-@@ -93,7 +101,7 @@
+   return raw || '—'
+@@ -93,7 +101,7 @@ onMounted(() => void load())
            <div class="value">{{ show(info?.currentVersion) }}</div>
          </div>
          <div class="row">
@@ -468,6 +490,7 @@
 +          <div class="label">{{ releaseLabel }}</div>
            <div class="value">{{ show(info?.buildDate) }}</div>
          </div>
+ 
 
 --- a/native-web-contract.json
 +++ b/native-web-contract.json
@@ -487,3 +510,4 @@
      "POST system/firmware-package/verify",
      "POST system/logs",
      "POST system/logs/clear",
+

@@ -7,7 +7,6 @@ on:
       - 'mp716-firmware-upgrade/**'
       - '!mp716-firmware-upgrade/docs/**'
       - '!mp716-firmware-upgrade/web/**'
-      - '!mp716-firmware-upgrade/config/native-web-*.patch'
       - '!mp716-firmware-upgrade/scripts/build-release-web.sh'
       - '!mp716-firmware-upgrade/scripts/firmware_web_profile.py'
       - '!mp716-firmware-upgrade/scripts/vite.firmware.mjs'
@@ -31,6 +30,14 @@ on:
         type: string
       export_imagebuilder:
         description: Include MP716 standalone Image Builder in the internal artifacts
+        type: boolean
+        default: false
+      lan_only:
+        description: Build and verify LAN sysupgrade only (skip RAM initramfs, ~11 min saved)
+        type: boolean
+        default: false
+      parallel_lan_ram:
+        description: Build LAN and RAM on two runners in parallel (does not refresh toolchain cache)
         type: boolean
         default: false
       factory_install_014:
@@ -66,7 +73,7 @@ concurrency:
 
 jobs:
   package:
-    if: ${{ !inputs.imagebuilder_run }}
+    if: ${{ !inputs.imagebuilder_run && !inputs.parallel_lan_ram }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     defaults:
@@ -100,7 +107,7 @@ jobs:
           { time python3 scripts/build-jsonfilter-host.py; } 2>&1 | tee build/ci-logs/jsonfilter-build.log
           export JSONFILTER="$PWD/build/host-tools/jsonfilter"
           export MP716_REQUIRE_JSONFILTER=1
-          for script in scripts/{build-ci-images,build-fast-firmware-package,build-openwrt-cached,build-openwrt-test,check-target-ucode,package-ci-test,mp716-build-mode,audit-toolchain-cache}.sh; do
+          for script in scripts/{build-ci-assemble,build-ci-images,build-ci-openwrt-target,build-ci-prep,build-fast-firmware-package,build-openwrt-cached,build-openwrt-test,check-target-ucode,package-ci-test,mp716-build-mode,audit-toolchain-cache}.sh; do
             bash -n "$script"
           done
           python3 -m py_compile scripts/{emit-ci-build-reports,parse-openwrt-build-phases,mp716-fast-build-plan,resolve-imagebuilder-baseline,write-imagebuilder-registry,verify-imagebuilder-standalone}.py
@@ -205,6 +212,19 @@ jobs:
           key: mp716-ccache-v3-${{ steps.cache-key.outputs.toolchain }}-${{ steps.cache-key.outputs.week }}
           restore-keys: mp716-ccache-v3-${{ steps.cache-key.outputs.toolchain }}-
 
+      - name: Validate CI options
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.production }}" = true ] && [ "${{ inputs.lan_only }}" = true ]; then
+            echo 'Production signing requires both LAN sysupgrade and RAM initramfs.' >&2
+            exit 1
+          fi
+          if [ "${{ inputs.lan_only }}" = true ] && [ "${{ inputs.parallel_lan_ram }}" = true ]; then
+            echo 'lan_only cannot be combined with parallel_lan_ram.' >&2
+            exit 1
+          fi
+
       - name: Build and verify LAN and RAM images
         id: images
         env:
@@ -213,6 +233,7 @@ jobs:
           MP716_FACTORY_WEB_PASSWORD_HASH: ${{ (inputs.production || inputs.offline_signing) && secrets.MP716_FACTORY_WEB_PASSWORD_HASH || '' }}
           MP716_EXPORT_IMAGEBUILDER: ${{ (inputs.production && '0') || (github.event_name == 'workflow_dispatch' && ((inputs.export_imagebuilder && '1') || '0')) || '1' }}
           MP716_EXPORT_WIREGUARD_RAM: ${{ (inputs.export_wireguard_ram && '1') || '0' }}
+          MP716_CI_SKIP_RAM: ${{ (inputs.lan_only && '1') || '0' }}
           CCACHE_COMPILERCHECK: content
           CCACHE_MAXSIZE: 1Gi
         run: bash scripts/mp716-build-mode.sh auto
@@ -336,7 +357,7 @@ jobs:
 
       - name: Stage versioned MP716 release
         id: release
-        if: ${{ !inputs.production && inputs.publish_layout }}
+        if: ${{ !inputs.production && inputs.publish_layout && !inputs.lan_only }}
         run: |
           set -euo pipefail
           python3 scripts/stage-versioned-release.py --output build/publish --build-commit "$GITHUB_SHA" \
@@ -359,7 +380,7 @@ jobs:
 
       - name: Upload inspected LAN and RAM lab images
         id: image-artifact
-        if: ${{ !inputs.production && !inputs.publish_layout }}
+        if: ${{ !inputs.production && !inputs.publish_layout && !inputs.lan_only }}
         uses: actions/upload-artifact@v4
         with:
           name: mp716-lan-ram-UNVERIFIED-${{ github.sha }}
@@ -368,6 +389,19 @@ jobs:
             mp716-firmware-upgrade/build/target-images/SHA256SUMS
             mp716-firmware-upgrade/build/ram-images/*-initramfs-ram-web-kernel.bin
             mp716-firmware-upgrade/build/ram-images/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload inspected LAN-only lab image
+        id: image-artifact-lan-only
+        if: ${{ !inputs.production && !inputs.publish_layout && inputs.lan_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-lan-ram-UNVERIFIED-${{ github.sha }}
+          path: |
+            mp716-firmware-upgrade/build/target-images/*-squashfs-sysupgrade.bin
+            mp716-firmware-upgrade/build/target-images/SHA256SUMS
+            mp716-firmware-upgrade/build/ram-images/fast-path-skip.json
           if-no-files-found: error
           compression-level: 0
 
@@ -475,9 +509,319 @@ jobs:
             mp716-firmware-upgrade/build/ci-release/*.json
           if-no-files-found: ignore
 
+  package-prepare:
+    if: ${{ !inputs.imagebuilder_run && inputs.parallel_lan_ram && !inputs.lan_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      toolchain: ${{ steps.cache-key.outputs.toolchain }}
+      week: ${{ steps.cache-key.outputs.week }}
+    defaults:
+      run:
+        working-directory: mp716-firmware-upgrade
+    steps:
+      - name: Validate parallel CI options
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          if [ "${{ inputs.production }}" = true ] || [ "${{ inputs.offline_signing }}" = true ]; then
+            echo 'parallel_lan_ram is for internal UNVERIFIED builds only; use the sequential package job for production.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare OpenWrt build environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bison flex gawk gcc-multilib g++-multilib gettext \
+            libelf-dev libncurses-dev libssl-dev libjson-c-dev pkg-config python3-cryptography python3-setuptools \
+            qemu-user-static rsync swig unzip zlib1g-dev
+          printf 'JOBS=%s\n' "$(nproc)" >> "$GITHUB_ENV"
+      - name: Host build and tests
+        run: |
+          set -euo pipefail
+          mkdir -p build/host/unit build/ci-logs
+          python3 scripts/build-jsonfilter-host.py
+          export JSONFILTER="$PWD/build/host-tools/jsonfilter"
+          export MP716_REQUIRE_JSONFILTER=1
+          python3 scripts/build_host.py
+          ./build/host/test_device build/host/unit
+          python3 tests/run_all.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: mp716-firmware-upgrade/web/package-lock.json
+      - name: Bind image provenance and release trust
+        env:
+          PRODUCTION: ${{ inputs.production }}
+          OFFLINE_SIGNING: ${{ inputs.offline_signing }}
+          LEGACY_MP716UPD: ${{ inputs.legacy_mp716upd }}
+          PUBLIC_KEY_HEX: ${{ vars.MP716_RELEASE_PUBLIC_KEY_HEX }}
+          OFFLINE_PUBLIC_KEY_HEX: ${{ inputs.release_public_key_hex }}
+        run: |
+          set -euo pipefail
+          printf 'SOURCE_DATE_EPOCH=%s\n' "$(git show -s --format=%ct "$GITHUB_SHA")" >> "$GITHUB_ENV"
+          if [ "$PRODUCTION" = true ]; then
+            mkdir -p build/production
+            python3 -c 'import os, re, pathlib; raw = os.environ["PUBLIC_KEY_HEX"]; assert re.fullmatch(r"[0-9a-fA-F]{64}", raw), "Set MP716_RELEASE_PUBLIC_KEY_HEX"; pathlib.Path("build/production/upgrade.pub").write_bytes(bytes.fromhex(raw))'
+            printf 'MP716_PRODUCTION_PUBLIC_KEY=%s/build/production/upgrade.pub\n' "$PWD" >> "$GITHUB_ENV"
+            python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          request = {
+              "format": "legacy-mp716upd" if os.environ["LEGACY_MP716UPD"] == "true" else "unified-bin",
+              "firmware_source_commit": os.environ["GITHUB_SHA"],
+              "firmware_version": Path("config/firmware.version").read_text(encoding="ascii").strip(),
+          }
+          Path("build/release-request.json").write_text(json.dumps(request) + "\n", encoding="utf-8")
+          PY
+          fi
+      - name: Resolve pinned compiler cache identity
+        id: cache-key
+        run: |
+          echo "toolchain=$(bash scripts/openwrt-cache-key.sh)" >> "$GITHUB_OUTPUT"
+          echo "week=$(date -u +%G%V)" >> "$GITHUB_OUTPUT"
+      - name: Build Web and CI device profiles
+        run: |
+          set -euo pipefail
+          bash scripts/build-ci-prep.sh
+          mkdir -p build/ci-prep
+          printf '%s\n' "$MP716_HOSTPKG_SESSION" > build/ci-prep/hostpkg-session.txt
+      - name: Upload CI prepare bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-ci-prep-${{ github.sha }}
+          path: |
+            mp716-firmware-upgrade/web/dist-openwrt/
+            mp716-firmware-upgrade/build/target-device.profile
+            mp716-firmware-upgrade/build/ram-device.profile
+            mp716-firmware-upgrade/build/ci-release/
+            mp716-firmware-upgrade/build/web-release-check.json
+            mp716-firmware-upgrade/build/ci-logs/web.log
+            mp716-firmware-upgrade/build/ci-prep/hostpkg-session.txt
+          if-no-files-found: error
+          compression-level: 0
+
+  package-target:
+    if: ${{ !inputs.imagebuilder_run && inputs.parallel_lan_ram && !inputs.lan_only }}
+    needs: package-prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [lan, ram]
+    defaults:
+      run:
+        working-directory: mp716-firmware-upgrade
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare OpenWrt build environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bison flex gawk gettext libelf-dev libncurses-dev libssl-dev \
+            libjson-c-dev pkg-config python3-cryptography python3-setuptools qemu-user-static \
+            rsync swig unzip zlib1g-dev
+          printf 'JOBS=%s\n' "$(nproc)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: mp716-ci-prep-${{ github.sha }}
+          path: mp716-firmware-upgrade
+      - name: Restore CI prepare layout
+        run: |
+          set -euo pipefail
+          mkdir -p build/ci-logs build/target-images build/ram-images
+          export MP716_HOSTPKG_SESSION="$(cat build/ci-prep/hostpkg-session.txt)"
+          printf 'MP716_HOSTPKG_SESSION=%s\n' "$MP716_HOSTPKG_SESSION" >> "$GITHUB_ENV"
+          if [ -f build/production/upgrade.pub ]; then
+            printf 'MP716_PRODUCTION_PUBLIC_KEY=%s\n' "$PWD/build/production/upgrade.pub" >> "$GITHUB_ENV"
+          fi
+      - name: Resolve pinned compiler cache identity
+        id: cache-key
+        run: |
+          echo "toolchain=$(bash scripts/openwrt-cache-key.sh)" >> "$GITHUB_OUTPUT"
+          echo "week=$(date -u +%G%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore OpenWrt downloads
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cache/mp716-openwrt-downloads
+          key: mp716-downloads-v1-${{ hashFiles('mp716-firmware-upgrade/config/openwrt*.commit', 'mp716-firmware-upgrade/openwrt-overlay/**') }}
+          restore-keys: mp716-downloads-v1-
+      - name: Restore shared OpenWrt build cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/toolchain-verified
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-lan
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-lan.config
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-ram
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/baseline-ram.config
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/host
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/toolchain-*
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/target-mipsel_24kc_musl_lan
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/build_dir/target-mipsel_24kc_musl_ram
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/host
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/toolchain-*
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/target-mipsel_24kc_musl_lan
+            ~/.cache/mp716-firmware/${{ steps.cache-key.outputs.toolchain }}/openwrt/staging_dir/target-mipsel_24kc_musl_ram
+          key: mp716-toolchain-v3-${{ steps.cache-key.outputs.toolchain }}
+      - name: Cache OpenWrt compiler results
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cache/mp716-compiler-results
+          key: mp716-ccache-v3-${{ steps.cache-key.outputs.toolchain }}-${{ steps.cache-key.outputs.week }}
+          restore-keys: mp716-ccache-v3-${{ steps.cache-key.outputs.toolchain }}-
+      - name: Build OpenWrt ${{ matrix.profile }} image
+        env:
+          MP716_REQUIRE_UCODE_COMPILE: '1'
+          MP716_FACTORY_ROOT_PASSWORD_HASH: ${{ (inputs.production || inputs.offline_signing) && secrets.MP716_FACTORY_ROOT_PASSWORD_HASH || '' }}
+          MP716_FACTORY_WEB_PASSWORD_HASH: ${{ (inputs.production || inputs.offline_signing) && secrets.MP716_FACTORY_WEB_PASSWORD_HASH || '' }}
+          MP716_EXPORT_IMAGEBUILDER: ${{ matrix.profile == 'lan' && ((inputs.production && '0') || (github.event_name == 'workflow_dispatch' && ((inputs.export_imagebuilder && '1') || '0')) || '1') || '0' }}
+          MP716_EXPORT_WIREGUARD_RAM: ${{ (inputs.export_wireguard_ram && matrix.profile == 'lan' && '1') || '0' }}
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 1Gi
+        run: bash scripts/build-ci-openwrt-target.sh ${{ matrix.profile }}
+      - name: Upload ${{ matrix.profile }} image bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-ci-target-${{ matrix.profile }}-${{ github.sha }}
+          path: |
+            mp716-firmware-upgrade/build/${{ matrix.profile == 'lan' && 'target-images' || 'ram-images' }}/
+            mp716-firmware-upgrade/build/ci-logs/${{ matrix.profile == 'lan' && 'sysupgrade.log' || 'initramfs.log' }}
+            mp716-firmware-upgrade/build/ci-logs/${{ matrix.profile == 'lan' && 'sysupgrade-vpn-crypto.log' || 'initramfs-vpn-crypto.log' }}
+          if-no-files-found: error
+          compression-level: 0
+
+  package-assemble:
+    if: ${{ !inputs.imagebuilder_run && inputs.parallel_lan_ram && !inputs.lan_only }}
+    needs: [package-prepare, package-target]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: mp716-firmware-upgrade
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: mp716-ci-prep-${{ github.sha }}
+          path: mp716-firmware-upgrade
+      - uses: actions/download-artifact@v4
+        with:
+          name: mp716-ci-target-lan-${{ github.sha }}
+          path: mp716-firmware-upgrade
+      - uses: actions/download-artifact@v4
+        with:
+          name: mp716-ci-target-ram-${{ github.sha }}
+          path: mp716-firmware-upgrade
+      - name: Merge parallel build outputs
+        run: |
+          set -euo pipefail
+          mkdir -p build/ci-logs
+          printf '{"parallel_lan_ram":true,"toolchain_cache_saved":false}\n' > build/toolchain-cache-audit.json
+      - name: Finalize CI reports and payload
+        id: images
+        env:
+          MP716_WEB_RELEASE_REPORT: ${{ github.workspace }}/mp716-firmware-upgrade/build/web-release-check.json
+        run: bash scripts/build-ci-assemble.sh
+      - name: Report LAN and RAM build timings
+        if: ${{ always() && !cancelled() }}
+        run: |
+          {
+            for target in target-images ram-images; do
+              if [ -s "build/$target/build-timing.txt" ]; then
+                printf '### %s (parallel)\n\n```text\n' "$target"
+                cat "build/$target/build-timing.txt"
+                printf '```\n\n'
+              fi
+            done
+            echo '### Note'
+            echo
+            echo 'parallel_lan_ram skips mp716-toolchain-v3 cache save; run a sequential build on main to refresh the shared cache.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Package and verify test container
+        if: ${{ !inputs.production }}
+        run: bash scripts/package-ci-test.sh "$RUNNER_TEMP/mp716-test"
+      - name: Upload inspected LAN and RAM lab images
+        id: image-artifact
+        if: ${{ !inputs.production && !inputs.publish_layout }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-lan-ram-UNVERIFIED-${{ github.sha }}
+          path: |
+            mp716-firmware-upgrade/build/target-images/*-squashfs-sysupgrade.bin
+            mp716-firmware-upgrade/build/target-images/SHA256SUMS
+            mp716-firmware-upgrade/build/ram-images/*-initramfs-ram-web-kernel.bin
+            mp716-firmware-upgrade/build/ram-images/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload inspected inputs for production signing
+        if: ${{ inputs.production }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-production-inputs-${{ github.sha }}
+          path: |
+            mp716-firmware-upgrade/build/release-request.json
+            mp716-firmware-upgrade/build/target-device.profile
+            mp716-firmware-upgrade/build/target-images/*.bin
+            mp716-firmware-upgrade/build/target-images/*.json
+            mp716-firmware-upgrade/build/target-images/openwrt.config
+            mp716-firmware-upgrade/build/target-images/ucode-compile.log
+            mp716-firmware-upgrade/build/target-images/sysupgrade-upgrade.pub
+            mp716-firmware-upgrade/build/ram-images/*.bin
+            mp716-firmware-upgrade/build/ram-images/*.json
+            mp716-firmware-upgrade/build/ram-images/ucode-compile.log
+            mp716-firmware-upgrade/build/ram-images/ram-upgrade.pub
+          if-no-files-found: error
+          compression-level: 0
+      - name: Write Image Builder registry pointer
+        if: ${{ !inputs.production && steps.images.outcome == 'success' && hashFiles('mp716-firmware-upgrade/build/target-images/imagebuilder/imagebuilder-manifest.json') != '' }}
+        run: python3 scripts/write-imagebuilder-registry.py
+      - name: Upload standalone MP716 Image Builder
+        if: ${{ !inputs.production && steps.images.outcome == 'success' && hashFiles('mp716-firmware-upgrade/build/target-images/imagebuilder/imagebuilder-manifest.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-imagebuilder-${{ github.run_id }}
+          path: mp716-firmware-upgrade/build/target-images/imagebuilder/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Image Builder registry pointer
+        if: ${{ !inputs.production && steps.images.outcome == 'success' && hashFiles('mp716-firmware-upgrade/build/target-images/imagebuilder/imagebuilder-manifest.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-imagebuilder-registry
+          path: mp716-firmware-upgrade/build/imagebuilder-registry.json
+          if-no-files-found: error
+      - name: Upload firmware build reports
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp716-build-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            mp716-firmware-upgrade/build/*-report.json
+            mp716-firmware-upgrade/build/firmware-package-manifest.json
+          if-no-files-found: warn
+
   production-sign:
-    if: ${{ inputs.production && !inputs.offline_signing && !inputs.imagebuilder_run }}
-    needs: package
+    if: >-
+      ${{
+        always() && !cancelled() &&
+        inputs.production &&
+        !inputs.offline_signing &&
+        !inputs.imagebuilder_run &&
+        !inputs.lan_only &&
+        !inputs.parallel_lan_ram &&
+        (needs.package.result == 'success' || needs.package-assemble.result == 'success')
+      }}
+    needs: [package, package-assemble]
     runs-on: ubuntu-24.04
     environment: mp716-production
     defaults:
