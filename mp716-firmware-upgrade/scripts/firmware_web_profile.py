@@ -16,8 +16,7 @@ PATCH = PROJECT / "config/native-web-vpn.patch"
 RECOVERY_PATCH = PROJECT / "config/native-web-recovery.patch"
 TEST_PATCH = PROJECT / "config/native-web-tests.patch"
 CSS_PATCH = PROJECT / "config/native-web-css.patch"
-CUTOFF_PATCH = PROJECT / "config/native-web-cutoff.patch"
-RELEASE_PATCHES = (PATCH, RECOVERY_PATCH, CUTOFF_PATCH, CSS_PATCH)
+RELEASE_PATCHES = (PATCH, RECOVERY_PATCH, CSS_PATCH)
 
 
 def release_patches():
@@ -25,7 +24,8 @@ def release_patches():
     if mode == "skip":
         return ()
     if mode == "cutoff-only":
-        return (CUTOFF_PATCH, CSS_PATCH)
+        # The pinned Web snapshot already contains the cutoff status UI.
+        return ()
     return RELEASE_PATCHES
 
 

@@ -132,7 +132,11 @@ def main():
         ):
             raise ValueError("Completed fast firmware build is missing RAM rootfs reports")
     elif not args.status:
-        if None in manifests.values() or not all(layout["build_report"] for layout in layouts.values()):
+        lan_only = (BUILD / "ram-images/fast-path-skip.json").is_file()
+        if lan_only:
+            if manifests.get("lan") is None or not layouts["lan"]["build_report"]:
+                raise ValueError("Completed LAN-only build is missing final rootfs reports")
+        elif None in manifests.values() or not all(layout["build_report"] for layout in layouts.values()):
             raise ValueError("Completed image build is missing final rootfs reports")
     audit_path = BUILD / "toolchain-cache-audit.json"
     audit = json_report(audit_path)

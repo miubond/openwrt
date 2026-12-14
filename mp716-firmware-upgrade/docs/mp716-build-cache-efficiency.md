@@ -83,10 +83,14 @@ LAN SquashFS 和 RAM 内嵌 CPIO 都检查 Native API、Vue、Agent、VPN、首�
 - **Actions → Caches** 删除已失效的 **v1/v2** 大条目，给 v3 留额度。
 - 合入 PR 更换 v3 键或扩大缓存路径后，**第一次**必然冷编，属预期。
 
-### 尚未做的全量优化（可选）
+### 全量 workflow 开关（`mp716-firmware.yml` workflow_dispatch）
 
-- 将 LAN 与 RAM 拆成两个 **并行** job（各恢复同一工具链缓存）。
-- 全量 workflow 增加 **仅 LAN sysupgrade** 开关（刷机包验收可省 RAM ~11 分钟）。
+| 输入 | 作用 |
+|---|---|
+| `lan_only` | 只编 LAN sysupgrade，写 `ram-images/fast-path-skip.json`，约省 RAM ~11 分钟；不可与 `production` 联用。 |
+| `parallel_lan_ram` | `package-prepare` + 矩阵并行编 LAN/RAM，墙钟约 `max(LAN, RAM)`；**不写回** `mp716-toolchain-v3`（避免多 runner 争用缓存目录）；仅内部 UNVERIFIED。 |
+
+串行全量（默认）仍负责在 **main** 上刷新 v3 工具链缓存。  
 
 本地/自建机（如实验室远程 8 核）无 GitHub 分支缓存限制，但仍受磁盘与是否保留 `MP716_KEEP_BASELINE` 影响；冷编总时长与核数、磁盘相关，不必与 4 核托管 runner 的 45 分钟对齐。
 

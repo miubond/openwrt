@@ -51,6 +51,7 @@ python3 scripts/stage-production-release.py --inputs build/sign-inputs \
 | 路径 | 行为 |
 | --- | --- |
 | 全量 Firmware Package（push，非 production） | 编译 LAN+RAM，导出 Image Builder + registry |
+| MP716 Firmware Package（`lan_only`） | 全量 OpenWrt 门禁但跳过 RAM；`MP716_CI_SKIP_RAM=1` |
 | Fast Firmware Package（默认 `lan_only`） | 仅 Web + Image Builder 重打 LAN sysupgrade；`MP716_FAST_SKIP_RAM=1` 跳过 initramfs |
 | Fast Firmware Package（`lan_only=false`） | 在 Image Builder 基线上再增量编译 RAM initramfs |
 | Firmware Package `imagebuilder_run` 快捷任务 | 使用已上传的 Image Builder tarball，默认同样仅验 LAN 独立升级路径 |
