@@ -127,10 +127,11 @@
 
 --- a/src/api/types.ts
 +++ b/src/api/types.ts
-@@ -601,12 +601,28 @@ export interface FirmwareVerificationReport {
+@@ -601,12 +601,29 @@ export interface FirmwareVerificationReport {
    code: number
    signature_checked: boolean
    flash_write: boolean
++  firmware_version?: string
 +  image_type?: string
    bytes_programmed?: number
    erased?: boolean
@@ -156,7 +157,7 @@
  export interface NativeBundleCapabilities {
    staticRoutes: boolean
    firewall: boolean
-@@ -807,6 +823,8 @@ export interface FirmwareInfo {
+@@ -807,6 +824,8 @@ export interface FirmwareInfo {
    currentVersion: string
    /** 本机最后一次成功刷写固件的本地时间，YYYY-MM-DD HH:MM:SS；尚未通过升级页刷写时回退为当前镜像写入时间 */
    buildDate: string
