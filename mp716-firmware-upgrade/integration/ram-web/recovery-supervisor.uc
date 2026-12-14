@@ -6,7 +6,9 @@
 import { connect } from 'ubus';
 import { cursor } from 'uci';
 import { readfile, writefile, open, mkdir, chmod, stat, popen } from 'fs';
-import { firmware_job_busy, ssh_lan_ipv4_listening } from '/usr/share/mp716/firmware-job.uc';
+import {
+	firmware_job_busy, ssh_lan_ipv4_listening, http_lan_ipv4_listening
+} from '/usr/share/mp716/firmware-job.uc';
 import { blocking_pending, uptime, command } from '/usr/share/mp716/admin-state.uc';
 import { web_login_password_set } from '/usr/share/mp716/auth-bootstrap.uc';
 
@@ -61,10 +63,15 @@ function service_running(bus, name, instance) {
 
 function probe_web(bus) {
 	let static_ok = !!stat('/www/index.html');
-	let daemon = service_running(bus, 'uhttpd', null);
-	if (!static_ok || !daemon) return { ok: false, reason: 'uhttpd_or_static' };
+	if (!static_ok) return { ok: false, reason: 'uhttpd_or_static' };
+	let lan = bus.call('network.interface.lan', 'status', {});
+	let listeners = readfile('/proc/net/tcp', 65536);
+	if (!http_lan_ipv4_listening(lan, listeners))
+		return { ok: false, reason: service_running(bus, 'uhttpd', null) ? 'http_not_listening' : 'uhttpd_or_static' };
 	/* 勿探测需 Bearer 的 API；prelogin 与 Web 登录页同源且不鉴权 */
-	let child = popen('/bin/busybox wget -q -T 3 -O - http://127.0.0.1/cgi-bin/mp716/auth/prelogin 2>/dev/null', 'r');
+	let wget = stat('/usr/bin/wget') ? '/usr/bin/wget' : (stat('/bin/wget') ? '/bin/wget' : '');
+	if (!wget) return { ok: false, reason: 'wget_missing' };
+	let child = popen(wget + ' -q -T 12 -O - http://127.0.0.1/cgi-bin/mp716/auth/prelogin 2>/dev/null', 'r');
 	if (!child) return { ok: false, reason: 'wget_failed' };
 	let body = trim(child.read('all') || '');
 	let code = child.close();
@@ -75,6 +82,22 @@ function probe_web(bus) {
 	} catch (e) {
 		return { ok: false, reason: 'prelogin_json' };
 	}
+}
+
+function ensure_uhttpd_tls_material() {
+	let cert = '/etc/uhttpd.crt';
+	let key = '/etc/uhttpd.key';
+	if (stat(cert) && stat(key)) return true;
+	if (stat('/rom/etc/uhttpd.crt') && stat('/rom/etc/uhttpd.key'))
+		return command('cp /rom/etc/uhttpd.crt ' + cert + ' && cp /rom/etc/uhttpd.key ' + key).code == 0;
+	return true;
+}
+
+function repair_uhttpd() {
+	ensure_uhttpd_tls_material();
+	command('/etc/init.d/uhttpd stop >/dev/null 2>&1');
+	command('/etc/init.d/uhttpd start >/dev/null 2>&1');
+	command('sleep 2');
 }
 
 function probe_auth(c) {
@@ -148,13 +171,16 @@ function store_state(payload, repairs) {
 	writefile(STATE_FILE, sprintf('%J', body));
 }
 
-function maybe_repair(probe, repairs) {
+function maybe_repair(probe, repairs, bus) {
 	if (firmware_job_busy()) return probe;
 	let pending = blocking_pending();
 	if (pending && pending.phase == 'applying') return probe;
 	let now = uptime();
 	let targets = [];
-	if (!probe.webHealthy) push(targets, 'uhttpd');
+	let webReason = probe.detail?.web || '';
+	if (!probe.webHealthy && (
+		webReason == 'http_not_listening' || webReason == 'uhttpd_or_static' || webReason == 'wget_missing'))
+		push(targets, 'uhttpd');
 	if (!probe.sshHealthy && probe.lanHealthy) push(targets, 'dropbear');
 	if (!probe.dnsHealthy) push(targets, 'dnsmasq');
 	if (!probe.authHealthy && probe.webHealthy) push(targets, 'rpcd');
@@ -165,9 +191,20 @@ function maybe_repair(probe, repairs) {
 		if (count >= MAX_RESTARTS) continue;
 		if (now < next) continue;
 		log_audit('restart ' + svc + ' attempt=' + sprintf('%d', count + 1));
-		command('/etc/init.d/' + svc + ' restart >/dev/null 2>&1');
+		if (svc == 'uhttpd') repair_uhttpd();
+		else command('/etc/init.d/' + svc + ' restart >/dev/null 2>&1');
 		repairs.restarts[svc] = count + 1;
 		repairs.nextAllowed[svc] = now + BACKOFF[min(count, length(BACKOFF) - 1)];
+		if (svc == 'uhttpd') {
+			let web = probe_web(bus);
+			probe.webHealthy = web.ok;
+			probe.detail.web = web.reason;
+			if (web.ok) {
+				repairs.restarts.uhttpd = 0;
+				repairs.nextAllowed.uhttpd = 0;
+				log_audit('uhttpd repair ok');
+			}
+		}
 	}
 	return probe;
 }
@@ -178,9 +215,19 @@ export function recovery_supervisor_tick() {
 	let probe = recovery_probe(bus, cursor());
 	let repairs = load_repairs();
 	let lastReason = '';
-	if (!upgrading && probe.uptimeSec >= 120)
-		probe = maybe_repair(probe, repairs);
+	let repair_web = !probe.webHealthy && (
+		probe.uptimeSec >= 120 ||
+		(probe.uptimeSec >= 60 && (
+			probe.detail?.web == 'http_not_listening' || probe.detail?.web == 'uhttpd_or_static' ||
+			probe.detail?.web == 'wget_missing'))
+	);
+	if (!upgrading && (probe.uptimeSec >= 120 || repair_web))
+		probe = maybe_repair(probe, repairs, bus);
 	let operational = derive_operational_state(probe, upgrading);
+	if (operational == STATE_HEALTHY) {
+		repairs.restarts = {};
+		repairs.nextAllowed = {};
+	}
 	if (operational == STATE_RECOVERY_REQUIRED)
 		lastReason = 'management_unreachable';
 	else if (operational == STATE_DEGRADED)

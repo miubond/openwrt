@@ -48,6 +48,16 @@ class NativeAdminStageTests(unittest.TestCase):
         self.assertNotIn('DISTRIB_DESCRIPTION', meta)
         self.assertNotIn('(?:', meta)
 
+    def test_firmware_publish_meta_only_exposes_real_web_upload_time(self):
+        meta = (PROJECT / 'integration/ram-web/build-meta.uc').read_text(encoding='utf-8')
+        start = meta.index('export function firmware_publish_meta()')
+        end = meta.index('export function firmware_publish_date()', start)
+        block = meta[start:end]
+        self.assertNotIn('seed_upload_provenance_if_missing', block)
+        self.assertNotIn('firmware_build_date', block)
+        self.assertIn("record.provenance == 'image'", block)
+        self.assertIn("source: 'upload'", block)
+
     def test_firmware_build_date_honors_source_date_epoch(self):
         previous = os.environ.get('SOURCE_DATE_EPOCH')
         os.environ['SOURCE_DATE_EPOCH'] = '1700000000'
@@ -74,7 +84,11 @@ class NativeAdminStageTests(unittest.TestCase):
 
     def test_factory_port_map_defaults_installed(self):
         self.assertTrue((self.root / 'usr/share/mp716/port-map-chassis-default.json').is_file())
+        chassis = json.loads((self.root / 'usr/share/mp716/port-map-chassis-default.json').read_text(encoding='utf-8'))
+        labels = {row['switch_port']: row['label'] for row in chassis['mappings']}
+        self.assertEqual(labels, {0: 'LAN4', 1: 'LAN3', 2: 'LAN2', 3: 'LAN1', 4: 'WAN'})
         self.assertTrue((self.root / 'etc/uci-defaults/94-mp716-port-map-defaults').is_file())
+        self.assertTrue((self.root / 'etc/uci-defaults/97-mp716-migration-flash-catchup').is_file())
         self.assertIn('mp716-port-map-defaults.sh', (self.root / 'etc/uci-defaults/94-mp716-port-map-defaults').read_text())
 
     def test_factory_wireless_defaults_enable_radio(self):

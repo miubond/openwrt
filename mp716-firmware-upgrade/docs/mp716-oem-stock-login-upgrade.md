@@ -13,12 +13,14 @@
 2. 原厂 admin 无效时：Web 用 `factory-web.sha512`；若存在 `factory-root.sha512` 则 SSH 用出厂 root。
 3. `httpd.uc`：Web 账号无密码时拒绝登录。
 4. `95-mp716-ssh-lan`：每次升级保证 **LAN SSH** 可用（默认仅 LAN，端口 22）。
+5. `98-mp716-014-migration` 成功执行后写入 `/etc/mp716-upgrade/stock-014-migrated` 并调用 `mp716-migration-production-flash.sh`：在 **production** 策略下写入 `operator-approved` + `platform=confirmed` + 公钥 pin，升级页默认出现 **开始升级**（镜像出厂仍为 closed，仅 014 迁移动作开门）。
+6. `97-mp716-migration-flash-catchup`：若已有 `stock-014-migrated` 标记但 `flash-gate` 仍为 `closed`（例如早先 1.0.41 未带开门脚本），首启补开刷写门。
 
 ## 适用路径
 
 | 升级路径 | 重启后 Web | 重启后 SSH（LAN） | 上网 |
 |----------|------------|-------------------|------|
-| 原厂 014 **保配置** → 带本修复的**最新签名固件** | `admin` + **原厂网页密码** | `root` + **同一密码** | 迁移 LAN/WAN/Wi‑Fi，需现场验 WAN |
+| 原厂 014 **保配置** → 带本修复的**最新签名固件** | `admin` + **原厂网页密码** | `root` + **同一密码** | 迁移 LAN/WAN/Wi‑Fi；**固件升级页默认可刷写**（非仅验签），需现场验 WAN |
 | 已在 1.0.37 / 1.0.38（未恢复出厂）再升最新 | **不自动**恢复原厂 admin | 沿用当前 shadow | 视配置而定 |
 | 恢复出厂后再升最新 | `admin` + 出厂 Web 口令 | `root` + 出厂 root（若分文件） | 需重新配置或再迁 |
 

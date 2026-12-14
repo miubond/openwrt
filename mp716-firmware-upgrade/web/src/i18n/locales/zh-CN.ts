@@ -300,6 +300,7 @@ export default {
     model: '产品型号',
     version: '软件版本',
     release: '发布时间',
+    releaseUpload: '上传时间',
     policy: '升级策略',
     jobReady: '镜像已暂存，任务 ID：{id}',
     fileLabel: '固件文件',

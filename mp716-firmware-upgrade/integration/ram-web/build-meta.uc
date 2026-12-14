@@ -188,18 +188,15 @@ export function firmware_upload_date() {
 };
 
 export function firmware_publish_meta() {
-	seed_upload_provenance_if_missing();
 	let version = firmware_version();
 	let raw = readfile(UPLOAD_CONFIRMED, 512);
 	let date = upload_date_for_version(raw, version);
-	if (date) {
-		let record = upload_fields(raw);
-		let source = record.provenance == 'image' ? 'image' : 'upload';
-		return { date: date, source: source };
-	}
-	let build = firmware_build_date();
-	if (build) return { date: build, source: 'build' };
-	return { date: '', source: '' };
+	if (!date)
+		return { date: '', source: '' };
+	let record = upload_fields(raw);
+	if (record.provenance == 'image')
+		return { date: '', source: '' };
+	return { date: date, source: 'upload' };
 };
 
 export function firmware_publish_date() {

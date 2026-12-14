@@ -39,6 +39,12 @@ LAB_PORT_MAP = ROOT / "integration/ram-web/port-maps/001ca3364355.json"
 
 
 class PortMappingTests(unittest.TestCase):
+    def test_chassis_default_matches_measured_switch_layout(self) -> None:
+        path = ROOT / "integration/ram-web/port-map-chassis-default.json"
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        labels = {row["switch_port"]: row["label"] for row in payload["mappings"]}
+        self.assertEqual(labels, {0: "LAN4", 1: "LAN3", 2: "LAN2", 3: "LAN1", 4: "WAN"})
+
     def test_lab_port_map_matches_verified_chassis_labels(self) -> None:
         payload = json.loads(LAB_PORT_MAP.read_text(encoding="utf-8"))
         self.assertEqual(payload["schema"], "mp716-port-map/v1")

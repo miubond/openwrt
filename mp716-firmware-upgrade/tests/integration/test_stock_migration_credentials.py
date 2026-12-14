@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'integration/migration/99-mp716-stock-014'
 HELPER = ROOT / 'integration/ram-web/mp716-stock-web-rpcd.sh'
+FLASH = ROOT / 'integration/migration/mp716-migration-production-flash.sh'
 SHELL = shutil.which('sh')
 STOCK_ROOT_HASH = '$1$rootsalt$' + 'r' * 22
 STOCK_ADMIN_HASH = '$1$adminslt$' + 'a' * 22
@@ -53,6 +54,11 @@ class StockMigrationCredentialTests(unittest.TestCase):
             (stock / 'uci/network').write_bytes(b'')
         upgrade = tmp / 'mp716-upgrade'
         upgrade.mkdir()
+        (upgrade / 'upgrade.pub').write_bytes(b'\x11' * 32)
+        flash_helper = tmp / 'mp716-migration-production-flash.sh'
+        flash_helper.write_bytes(FLASH.read_bytes().replace(
+            b'/lib/upgrade/keep.d/mp716-admin', q(tmp / 'keep.mp716-admin').encode()
+        ))
         if factory_hash is not None:
             (upgrade / 'factory-web.sha512').write_bytes(factory_hash.encode() + b'\n')
         if factory_root is not None:
@@ -79,6 +85,9 @@ class StockMigrationCredentialTests(unittest.TestCase):
         script = script.replace('/etc/.mp716-shadow.', q(tmp) + '/shadow.')
         script = script.replace('/tmp/mp716-stock-uci.', q(tmp) + '/stock-uci.')
         script = script.replace('/usr/bin/ucode', 'ucode')
+        script = script.replace(
+            '/usr/share/mp716/mp716-migration-production-flash.sh', q(flash_helper)
+        )
         result = subprocess.run(
             [SHELL], input=(STUBS + script).encode(), capture_output=True, timeout=20,
             env={**os.environ, 'RPCD_WEB': rpcd_web, 'UCI_BATCH': batch.as_posix(),
@@ -92,7 +101,14 @@ class StockMigrationCredentialTests(unittest.TestCase):
                 break
         leftovers = sorted(p.name for p in tmp.iterdir() if p.name.startswith(('shadow.', 'sync-root-shadow.')))
         self.assertEqual(leftovers, [])
-        return result.returncode, commands, directory.exists(), root_hash
+        upgrade_policy = upgrade / 'upgrade-policy'
+        flash_gate = upgrade / 'flash-gate'
+        platform = upgrade / 'platform'
+        return result.returncode, commands, directory.exists(), root_hash, {
+            'policy': upgrade_policy.read_text().strip() if upgrade_policy.is_file() else '',
+            'gate': flash_gate.read_text().strip() if flash_gate.is_file() else '',
+            'platform': platform.read_text().strip() if platform.is_file() else '',
+        }
 
     def assert_web_login(self, commands, password_hash):
         self.assertIn('set rpcd.mp716_web=login', commands)
@@ -101,51 +117,55 @@ class StockMigrationCredentialTests(unittest.TestCase):
         self.assertEqual(commands[-1], 'commit rpcd')
 
     def test_stock_admin_password_becomes_web_and_ssh_password(self):
-        status, commands, pending, root_hash = self.run_migration(factory_root=FACTORY_ROOT_HASH)
+        status, commands, pending, root_hash, policy = self.run_migration(factory_root=FACTORY_ROOT_HASH)
         self.assertEqual((status, pending), (0, False))
         self.assert_web_login(commands, STOCK_ADMIN_HASH)
         self.assertEqual(root_hash, STOCK_ADMIN_HASH)
         self.assertNotIn(STOCK_ROOT_HASH, '\n'.join(commands))
+        self.assertEqual(policy['gate'], 'operator-approved')
+        self.assertEqual(policy['platform'], 'confirmed')
+        self.assertEqual(policy['policy'], 'production')
 
     def test_locked_or_missing_stock_admin_uses_factory_credentials(self):
         for admin_hash in ('*', '!', '', None, '$1$short$abc'):
             with self.subTest(admin_hash=admin_hash):
-                status, commands, pending, root_hash = self.run_migration(
+                status, commands, pending, root_hash, _policy = self.run_migration(
                     admin_hash=admin_hash, factory_root=FACTORY_ROOT_HASH)
                 self.assertEqual((status, pending), (0, False))
                 self.assert_web_login(commands, FACTORY_WEB_HASH)
                 self.assertEqual(root_hash, FACTORY_ROOT_HASH)
 
     def test_factory_web_without_factory_root_keeps_stock_root(self):
-        status, commands, pending, root_hash = self.run_migration(admin_hash='*')
+        status, commands, pending, root_hash, _policy = self.run_migration(admin_hash='*')
         self.assertEqual((status, pending), (0, False))
         self.assert_web_login(commands, FACTORY_WEB_HASH)
         self.assertEqual(root_hash, STOCK_ROOT_HASH)
 
     def test_planned_migration_uses_factory_web_account(self):
-        status, commands, pending, root_hash = self.run_migration(planned=True)
+        status, commands, pending, root_hash, _policy = self.run_migration(planned=True)
         self.assertEqual((status, pending), (0, False))
         self.assert_web_login(commands, FACTORY_WEB_HASH)
         self.assertEqual(root_hash, STOCK_ROOT_HASH)
 
     def test_existing_web_account_is_kept(self):
-        status, commands, pending, root_hash = self.run_migration(rpcd_web='login')
+        status, commands, pending, root_hash, _policy = self.run_migration(rpcd_web='login')
         self.assertEqual((status, commands, pending), (0, [], False))
         self.assertEqual(root_hash, STOCK_ADMIN_HASH)
 
     def test_no_usable_web_hash_keeps_root_login(self):
-        status, commands, pending, root_hash = self.run_migration(admin_hash='*', factory_hash=None)
+        status, commands, pending, root_hash, _policy = self.run_migration(admin_hash='*', factory_hash=None)
         self.assertEqual((status, commands, pending, root_hash), (0, [], False, STOCK_ROOT_HASH))
 
     def test_malformed_factory_hash_keeps_migration_pending(self):
         for bad in ("$6$salt$abc'def", '$1$salt$abc', 'admin'):
             with self.subTest(factory_hash=bad):
-                status, commands, pending, root_hash = self.run_migration(admin_hash='*', factory_hash=bad)
+                status, commands, pending, root_hash, _policy = self.run_migration(admin_hash='*', factory_hash=bad)
                 self.assertEqual((status, commands, pending, root_hash), (1, [], True, STOCK_ROOT_HASH))
 
     def test_failed_migration_does_not_touch_credentials(self):
-        status, commands, pending, root_hash = self.run_migration(ucode_status=1)
+        status, commands, pending, root_hash, policy = self.run_migration(ucode_status=1)
         self.assertEqual((status, commands, pending, root_hash), (1, [], True, STOCK_ROOT_HASH))
+        self.assertEqual(policy['gate'], '')
 
 
 if __name__ == '__main__':

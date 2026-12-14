@@ -1,0 +1,50 @@
+---
+description: MP716 物理网口映射与升级页「上传时间」契约（禁止回退旧默认）
+alwaysApply: true
+---
+
+# 物理网口映射（switch0 → 机箱丝印）
+
+MP716（`yunxm,mp716`）**禁止**把 switch0 P0–P3 线性标成 LAN1–LAN4。实测与 UI 机箱顺序（左→右 **LAN4、LAN3、LAN2、LAN1、WAN**）对应关系固定为：
+
+| switch_port | 丝印 |
+|-------------|------|
+| 0 | LAN4 |
+| 1 | LAN3 |
+| 2 | LAN2 |
+| 3 | LAN1 |
+| 4 | WAN |
+
+## 源码权威
+
+- 默认模板：`mp716-firmware-upgrade/integration/ram-web/port-map-chassis-default.json`（`device_mac` 用 `__LAN_MAC__`）
+- 按机 MAC：`integration/ram-web/port-maps/<12位小写无冒号mac>.json`（例 `001ca3364355.json`）
+- 运行时：`/etc/mp716-admin/port-map.json`；展示逻辑 `physical-ports.uc`（`CHASSIS_UI_ORDER`）
+- 安装/修复：`mp716-port-map-defaults.sh`（缺省安装；检测 **P0=LAN1** 旧线性默认时自动重写）
+
+## 开发与部署
+
+- 改映射时同步 `tests/validation/test_port_mapping.py`（`test_chassis_default_matches_measured_switch_layout`）。
+- **热更/部署 admin 栈**须推送 `port-map-chassis-default.json`、`mp716-port-map-defaults.sh`、`port-maps/*.json`，并在设备上执行一次 `mp716-port-map-defaults.sh`。
+- 验收：用户插在 **LAN1** 丝印时，交换机 **P3** link up，首页从左数第 4 格 **LAN1** 亮绿（不是最左 LAN4）。
+
+---
+
+# 升级页「上传时间」（非镜像构建时间）
+
+升级页标签固定 **上传时间**；不得用镜像构建时间冒充。
+
+## API（`firmware_publish_meta` / `GET system/firmware`）
+
+- 仅当 `uploaded.at` 为真实 Web 上传（`payload_sha256` + `job_id`，或验签目录 `status=verified`）时返回 `buildDate` 且 `buildDateSource=upload`。
+- **不得**在 `firmware_publish_meta()` 中调用 `seed_upload_provenance_if_missing()` 或回退 `firmware_build_date()`。
+- `provenance=image` 的 seed 仅内部占位；API/页面一律空 `buildDate`（UI 显示「—」）。
+
+## 前端
+
+- 标签始终 `upgrade.releaseUpload`（`openwrt_system` 主源码；快照 `mp716-firmware-upgrade/web` 同步）。
+- 契约文档：`mp716-firmware-upgrade/docs/mp716-firmware-production-safety.md` §固件页「上传时间」。
+
+## Web 部署
+
+遵循 `mp716-web-version-bump`：改升级页或相关 API 展示前先 bump 版本再 build/热更。

@@ -28,6 +28,8 @@ etc/mp716-admin/.clock
 etc/mp716-admin/access.json
 etc/mp716-admin/port-map.json
 etc/mp716-upgrade/device.profile
+etc/mp716-upgrade/stock-014-migrated
+etc/mp716-upgrade/uploaded.at
 etc/mp716-upgrade/flash-gate
 etc/mp716-upgrade/installed.at
 etc/mp716-upgrade/platform

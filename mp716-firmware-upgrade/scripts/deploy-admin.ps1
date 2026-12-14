@@ -37,15 +37,30 @@ $files = @(
   'httpd.uc', 'build-meta.uc', 'capabilities.uc', 'dispatch.uc', 'native-routes.json',
   'admin-tick.uc', 'admin-state.uc', 'firmware-job.uc', 'firmware-apply.uc', 'firmware-verify-task.uc',
   'firmware-boot-confirm.uc', 'factory-recovery.uc', 'recovery-supervisor.uc', 'system-admin.uc',
-  'upgrade-policy.uc', 'mp716-open-production-gate.sh'
+  'upgrade-policy.uc', 'physical-ports.uc', 'mp716-open-production-gate.sh',
+  'mp716-migration-production-flash.sh', 'mp716-port-map-defaults.sh'
 )
 foreach ($f in $files) {
   $p = Join-Path $RamWeb $f
+  if ($f -eq 'mp716-migration-production-flash.sh') {
+    $p = Join-Path (Join-Path $RamWeb '..') 'migration\mp716-migration-production-flash.sh'
+  }
   if (-not (Test-Path $p)) { throw "Missing $p" }
 }
 foreach ($f in $files) {
+  $local = Join-Path $RamWeb $f
+  if ($f -eq 'mp716-migration-production-flash.sh') {
+    $local = Join-Path (Join-Path $RamWeb '..') 'migration\mp716-migration-production-flash.sh'
+  }
+  if (-not (Test-Path $local)) { throw "Missing $local" }
   $mode = if ($f -match '\.sh$') { '755' } else { '644' }
-  Push-RawFile -LocalPath (Join-Path $RamWeb $f) -RemotePath "/usr/share/mp716/$f" -Mode $mode -Text
+  Push-RawFile -LocalPath $local -RemotePath "/usr/share/mp716/$f" -Mode $mode -Text
+}
+foreach ($f in @('port-links.sh')) {
+  $local = Join-Path $RamWeb $f
+  if (Test-Path $local) {
+    Push-RawFile -LocalPath $local -RemotePath "/usr/share/mp716/$f" -Mode '755' -Text
+  }
 }
 $cgiLocal = Join-Path $RamWeb 'cgi-mp716'
 if (Test-Path $cgiLocal) {
@@ -101,18 +116,31 @@ done
 }
 ssh "root@$RouterHost" $policyRemote
 
+$portTpl = Join-Path $RamWeb 'port-map-chassis-default.json'
+$portDefaultsSh = Join-Path $RamWeb 'mp716-port-map-defaults.sh'
+if (Test-Path $portTpl) {
+  Push-RawFile -LocalPath (Resolve-Path $portTpl).Path -RemotePath '/usr/share/mp716/port-map-chassis-default.json' -Mode '644' -Text
+}
+if (Test-Path $portDefaultsSh) {
+  Push-RawFile -LocalPath (Resolve-Path $portDefaultsSh).Path -RemotePath '/usr/share/mp716/mp716-port-map-defaults.sh' -Mode '755' -Text
+}
 $portMapsDir = Join-Path $RamWeb 'port-maps'
+if (Test-Path $portMapsDir) {
+  ssh "root@$RouterHost" 'mkdir -p /usr/share/mp716/port-maps'
+  Get-ChildItem -Path $portMapsDir -Filter '*.json' | ForEach-Object {
+    Push-RawFile -LocalPath $_.FullName -RemotePath "/usr/share/mp716/port-maps/$($_.Name)" -Mode '644' -Text
+  }
+}
+ssh "root@$RouterHost" '/bin/sh /usr/share/mp716/mp716-port-map-defaults.sh 2>/dev/null || true'
 $lanMacRaw = (ssh -o ConnectTimeout=12 "root@$RouterHost" "jsonfilter -e '@.network.lan.macaddr' /etc/board.json 2>/dev/null" 2>$null)
 $lanMac = if ($lanMacRaw) { $lanMacRaw.Trim().ToLower() } else { '' }
 if ($lanMac -match '^([0-9a-f]{2}:){5}[0-9a-f]{2}$') {
-  $mapFile = Join-Path $portMapsDir ($lanMac.Replace(':', '') + '.json')
-  if (Test-Path $mapFile) {
-    ssh "root@$RouterHost" 'mkdir -p /etc/mp716-admin'
-    Push-RawFile -LocalPath (Resolve-Path $mapFile).Path -RemotePath '/etc/mp716-admin/port-map.json' -Mode '600' -Text
-    Write-Host "Installed port-map for $lanMac"
+  $p0Label = (ssh -o ConnectTimeout=12 "root@$RouterHost" "jsonfilter -i /etc/mp716-admin/port-map.json -e '@.mappings[0].label' 2>/dev/null" 2>$null)
+  if (($p0Label | ForEach-Object { $_.Trim() }) -ne 'LAN4') {
+    Write-Warning "port-map P0 label is not LAN4 on $RouterHost (got: $p0Label); check /etc/mp716-admin/port-map.json"
   }
 } elseif (-not $lanMac) {
-  Write-Warning "Skipping port-map install: could not read LAN MAC from $RouterHost"
+  Write-Warning "Could not read LAN MAC from $RouterHost for port-map check"
 }
 
 if ($ReleasePubPath -and (Test-Path $ReleasePubPath)) {
@@ -181,6 +209,6 @@ Push-RawFile -LocalPath (Join-Path $RamWeb 'mp716-cloud-report.init') -RemotePat
 ssh "root@$RouterHost" 'sh /usr/share/mp716/mp716-cloud-bootstrap.sh && /etc/init.d/mp716-cloud-report restart && /etc/init.d/mp716-cloud-report running'
 if ($LASTEXITCODE -ne 0) { throw "Cloud Agent failed to start on $RouterHost" }
 
-ssh "root@$RouterHost" 'rm -rf /tmp/mp716-api-cache; echo DEPLOY_ADMIN_OK'
+ssh "root@$RouterHost" 'sh /usr/share/mp716/mp716-ucode-compile.sh 2>/dev/null || true; rm -rf /tmp/mp716-api-cache; echo DEPLOY_ADMIN_OK'
 $flashNote = if ($KeepLaboratoryPolicy) { 'laboratory+allow-flash' } elseif ($ClosedFlash) { 'production closed-flash' } else { 'production flash-open' }
 Write-Host "Deployed admin + upgrade stack to $RouterHost ($flashNote)"

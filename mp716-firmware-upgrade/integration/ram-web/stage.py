@@ -226,9 +226,17 @@ def stage(
     init.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(__file__).with_name("mp716-admin.init"), init)
     init.chmod(0o755)
+    share_mp716 = gateway.parent
     for name in ("port-map-chassis-default.json", "mp716-port-map-defaults.sh"):
-        shutil.copyfile(Path(__file__).with_name(name), gateway.with_name(name))
-        gateway.with_name(name).chmod(0o644 if name.endswith(".json") else 0o755)
+        shutil.copyfile(Path(__file__).with_name(name), share_mp716 / name)
+        (share_mp716 / name).chmod(0o644 if name.endswith(".json") else 0o755)
+    port_maps_src = Path(__file__).with_name("port-maps")
+    if port_maps_src.is_dir():
+        port_maps_dest = share_mp716 / "port-maps"
+        port_maps_dest.mkdir(parents=True, exist_ok=True)
+        for item in port_maps_src.glob("*.json"):
+            shutil.copyfile(item, port_maps_dest / item.name)
+            (port_maps_dest / item.name).chmod(0o644)
     port_map_uci = root / "etc/uci-defaults/94-mp716-port-map-defaults"
     shutil.copyfile(Path(__file__).with_name("94-mp716-port-map-defaults"), port_map_uci)
     port_map_uci.chmod(0o755)
@@ -251,6 +259,14 @@ def stage(
         Path(__file__).with_name("mp716-stock-web-rpcd.sh").read_bytes().replace(b"\r\n", b"\n")
     )
     stock_web_rpcd.chmod(0o755)
+    migration_flash = gateway.with_name("mp716-migration-production-flash.sh")
+    migration_flash.write_bytes(
+        (migration / "mp716-migration-production-flash.sh").read_bytes().replace(b"\r\n", b"\n")
+    )
+    migration_flash.chmod(0o755)
+    catchup = root / "etc/uci-defaults/97-mp716-migration-flash-catchup"
+    catchup.write_bytes(Path(__file__).with_name("97-mp716-migration-flash-catchup").read_bytes().replace(b"\r\n", b"\n"))
+    catchup.chmod(0o755)
     for source, destination, mode in (
         ("99-mp716-stock-014", root / "etc/uci-defaults/98-mp716-014-migration", 0o755),
         ("stock-014-migration.uc", gateway.with_name("stock-014-migration.uc"), 0o644),

@@ -225,7 +225,7 @@ onMounted(() => void load())
           <div class="value">{{ show(info?.currentVersion) }}</div>
         </div>
         <div class="row">
-          <div class="label">{{ t('upgrade.release') }}</div>
+          <div class="label">{{ t('upgrade.releaseUpload') }}</div>
           <div class="value">{{ show(info?.buildDate) }}</div>
         </div>
         <p v-if="!canUpload" class="warn">{{ t('upgrade.uploadDisabled') }}</p>

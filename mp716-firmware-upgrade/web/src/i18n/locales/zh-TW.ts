@@ -300,6 +300,7 @@ export default {
     model: '產品型號',
     version: '軟體版本',
     release: '發佈時間',
+    releaseUpload: '上傳時間',
     policy: '升級策略',
     jobReady: '映像已暫存，任務 ID：{id}',
     fileLabel: '韌體檔案',

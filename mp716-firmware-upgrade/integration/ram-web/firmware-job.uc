@@ -73,7 +73,7 @@ export function firmware_boot_result() {
 	return { state: result.state || '', expectedVersion: result.expected_custom_firmware || '' };
 };
 
-export function ssh_lan_ipv4_listening(lan, listeners) {
+function lan_ipv4_tcp_listening(lan, listeners, port_re) {
 	if (!lan?.up) return false;
 	let addresses = {};
 	for (let entry in lan['ipv4-address'] || []) {
@@ -86,10 +86,20 @@ export function ssh_lan_ipv4_listening(lan, listeners) {
 	if (!length(keys(addresses))) return false;
 	addresses['00000000'] = true;
 	for (let line in split(listeners || '', '\n')) {
-		let row = match(line, /^[ \t]*[0-9]+:[ \t]+([0-9A-Fa-f]{8}):0016[ \t]+[0-9A-Fa-f]+:[0-9A-Fa-f]+[ \t]+0A[ \t]/);
+		let row = match(line, port_re);
 		if (row && addresses[uc(row[1])]) return true;
 	}
 	return false;
+}
+
+export function ssh_lan_ipv4_listening(lan, listeners) {
+	return lan_ipv4_tcp_listening(lan, listeners,
+		/^[ \t]*[0-9]+:[ \t]+([0-9A-Fa-f]{8}):0016[ \t]+[0-9A-Fa-f]+:[0-9A-Fa-f]+[ \t]+0A[ \t]/);
+};
+
+export function http_lan_ipv4_listening(lan, listeners) {
+	return lan_ipv4_tcp_listening(lan, listeners,
+		/^[ \t]*[0-9]+:[ \t]+([0-9A-Fa-f]{8}):0050[ \t]+[0-9A-Fa-f]+:[0-9A-Fa-f]+[ \t]+0A[ \t]/);
 };
 
 export function firmware_service_status(config, lan) {

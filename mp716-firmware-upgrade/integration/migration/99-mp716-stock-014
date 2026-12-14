@@ -6,14 +6,18 @@ directory=/etc/mp716-migration
 # Keep default umask 022 so committed /etc/config/* files stay readable by non-root services;
 # private shadow/rpcd temp files explicitly enforce 0600.
 umask 022
+migrated=0
 stock="$directory/stock-014"
 stock_state=''
 if [ -d "$stock" ]; then
 	[ ! -L "$directory" ] && [ ! -L "$stock" ] && [ ! -L "$stock/uci" ] && [ ! -L "$stock/shadow" ] || exit 1
 	[ -d "$stock/uci" ] && [ -f "$stock/shadow" ] || exit 1
 	stock_state="$(umask 077 && mktemp -d /tmp/mp716-stock-uci.XXXXXX)" || exit 1
+	migrated=1
+elif [ -f "$directory/migration.json" ]; then
+	migrated=1
 else
-	[ -f "$directory/migration.json" ] || exit 0
+	exit 0
 fi
 temporary=''
 trap 'rm -f "$temporary"; [ -z "$stock_state" ] || rmdir "$stock_state" 2>/dev/null' EXIT
@@ -66,3 +70,16 @@ else
 	rm -f "$directory/migration.json" "$directory/root-password.hash" || exit 1
 fi
 rmdir "$directory" 2>/dev/null || :
+if [ "$migrated" -eq 1 ]; then
+	mkdir -p /etc/mp716-upgrade
+	: > /etc/mp716-upgrade/stock-014-migrated
+	chmod 644 /etc/mp716-upgrade/stock-014-migrated
+	keep=/lib/upgrade/keep.d/mp716-admin
+	grep -qxF /etc/mp716-upgrade/stock-014-migrated "$keep" 2>/dev/null || \
+		echo /etc/mp716-upgrade/stock-014-migrated >> "$keep"
+fi
+if [ "$migrated" -eq 1 ] && [ -r /usr/share/mp716/mp716-migration-production-flash.sh ]; then
+	# shellcheck source=/dev/null
+	. /usr/share/mp716/mp716-migration-production-flash.sh
+	mp716_migration_open_production_flash || echo 'MP716: migration flash gate not applied' >&2
+fi

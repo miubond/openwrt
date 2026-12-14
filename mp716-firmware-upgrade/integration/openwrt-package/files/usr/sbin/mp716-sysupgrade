@@ -444,7 +444,9 @@ mkdir -p '$root/etc/mp716-upgrade'
 if [ -f /tmp/mp716-firmware-installed.at ]; then
 	cp -f /tmp/mp716-firmware-installed.at '$root/etc/mp716-upgrade/installed.at'
 fi
-mv -f '$stage/sysupgrade.pending' '$root/etc/mp716-upgrade/sysupgrade.pending'
+if [ -f '$stage/sysupgrade.pending' ]; then
+	mv -f '$stage/sysupgrade.pending' '$root/etc/mp716-upgrade/sysupgrade.pending' || exit 1
+fi
 if [ -f '$stage/sysupgrade.upload' ]; then
 	mv -f '$stage/sysupgrade.upload' '$root/etc/mp716-upgrade/sysupgrade.upload' || exit 1
 fi

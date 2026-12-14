@@ -81,18 +81,18 @@ stateDiagram-v2
 
 兼容 v1：`POST firmware-package/verify` 验签返回 `job_id`；`?mode=flash&job_id=` 二段 apply。
 
-### 固件页「发布时间」契约
+### 固件页「上传时间」契约
 
-「发布时间」是**路由器完整接收到当前运行固件对应上传文件的时刻**。在接收完整请求体并成功暂存镜像后，由路由器给该上传任务记录 UTC 时间戳。页面按北京时间（`Asia/Shanghai`，UTC+08:00）显示，格式为 `YYYY-MM-DD HH:mm:ss`。
+升级页标签固定为 **上传时间**，表示**路由器完整接收到当前运行固件对应上传文件并完成任务绑定的时刻**（`uploaded.at` 中含 `payload_sha256` 与 `job_id`，或仅验签目录 `status=verified`）。在接收完整请求体并成功暂存镜像后记录 UTC 秒；页面按北京时间（`Asia/Shanghai`，UTC+08:00）显示，格式为 `YYYY-MM-DD HH:mm:ss`。
 
-- 上传时间与 `job_id`、固件版本及镜像摘要绑定。重复上传同一文件时，以实际用于刷写的任务为准。只有该任务刷写并经启动确认成功后，才更新当前固件的「发布时间」。
-- 上传、验签、失败或取消的任务不更新当前固件的「发布时间」。保留配置与不保留配置的网页升级均须将所选任务的上传时间携带至启动确认。
-- `GET /cgi-bin/mp716/system/firmware` 的历史字段名 `buildDate` 继续供自研升级页读取。Web 刷写成功写入 `uploaded.at`（含 `uploaded_at` UTC 秒，页面按北京时间显示）。**无上传记录**时（原厂首迁、仅验签等）：启动时 `seed_upload_provenance_if_missing()` 用 `/etc/mp716-build.date`（UTC）写入 `uploaded.at` 且 `provenance=image`；仍无构建时间戳则 `buildDate` 回退镜像 `firmware_build_date()`。
-- 源码提交、镜像构建、签名、升级确认、首次启动以及当前系统时间各有独立用途。签名清单的 `build_time` 和设备的 `installed.at` 分别记录构建元数据和启动确认时间，并独立于「发布时间」。
+- 上传时间与 `job_id`、固件版本及镜像摘要绑定。重复上传同一文件时，以实际用于刷写或验签确认的任务为准。只有该任务刷写并经启动确认成功后，才更新当前固件的「上传时间」。
+- 上传、验签、失败或取消的任务不更新当前固件的「上传时间」。保留配置与不保留配置的网页升级均须将所选任务的上传时间携带至启动确认。
+- `GET /cgi-bin/mp716/system/firmware` 仍用历史字段名 `buildDate` / `buildDateSource`。`firmware_publish_meta()` **仅**在存在真实 Web 上传记录时返回 `buildDate` 且 `buildDateSource=upload`。**不得**用镜像构建时间冒充上传时间：`provenance=image` 的 `seed_upload_provenance_if_missing()` 回填仅供内部目录占位，API 与页面一律返回空 `buildDate`；同样**不**再回退 `firmware_build_date()`。
+- 源码提交、镜像构建、签名、升级确认、首次启动以及当前系统时间各有独立用途。签名清单的 `build_time`、设备的 `installed.at` 与 `/etc/mp716-build.date` 分别记录构建元数据和启动确认时间，并独立于「上传时间」。
 
 验收时记录上传任务的 UTC 完成时间和确认升级时间。延后确认后重启，页面应显示该上传完成时刻的北京时间；例如 `2026-12-03T08:00:00Z` 显示为 `2026-12-03 16:00:00`。随后验签另一个固件但不提交，原时间保持不变。保留配置和不保留配置两条升级路径分别验收。
 
-历史固件缺少真实上传记录时显示「—」。更新后的升级程序从上传任务生成启动确认记录，启动成功且版本和摘要均匹配后保存该时刻。
+原厂首迁、历史固件或缺少真实 Web 上传记录时，上传时间显示「—」。
 
 ---
 

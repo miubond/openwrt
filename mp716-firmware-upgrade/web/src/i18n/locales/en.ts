@@ -303,6 +303,7 @@ export default {
     model: 'Model',
     version: 'Firmware version',
     release: 'Release date',
+    releaseUpload: 'Upload time',
     policy: 'Upgrade policy',
     jobReady: 'Image staged, job ID: {id}',
     fileLabel: 'Firmware file',
