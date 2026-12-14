@@ -59,6 +59,8 @@ class StockMigrationCredentialTests(unittest.TestCase):
         flash_helper = tmp / 'mp716-migration-production-flash.sh'
         flash_helper.write_bytes(FLASH.read_bytes().replace(
             b'/lib/upgrade/keep.d/mp716-admin', q(tmp / 'keep.mp716-admin').encode()
+        ).replace(
+            b'/etc/mp716-upgrade', q(upgrade).encode()
         ))
         if factory_hash is not None:
             (upgrade / 'factory-web.sha512').write_bytes(factory_hash.encode() + b'\n')
