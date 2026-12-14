@@ -1,0 +1,78 @@
+name: MP716 HK offline production sign
+
+on:
+  workflow_dispatch:
+    inputs:
+      firmware_version:
+        description: Firmware version to sign (must match offline-signing inputs on HK)
+        type: string
+        default: "1.0.42"
+      hk_host:
+        description: HK build host
+        type: string
+        default: "168.76.251.34"
+      hk_port:
+        description: SSH port
+        type: string
+        default: "40840"
+
+jobs:
+  sign-on-hk:
+    runs-on: ubuntu-24.04
+    environment: mp716-production
+    timeout-minutes: 30
+    steps:
+      - name: Install host dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends openssh-client sshpass python3-cryptography
+
+      - name: Install production signing key on HK and sign
+        env:
+          SIGNING_KEY_B64: ${{ secrets.MP716_RELEASE_PRIVATE_KEY_B64 }}
+          PUBLIC_KEY_HEX: ${{ vars.MP716_RELEASE_PUBLIC_KEY_HEX }}
+          HK_PASSWORD: ${{ secrets.MP716_HK_BUILD_PASSWORD }}
+          HK_HOST: ${{ inputs.hk_host }}
+          HK_PORT: ${{ inputs.hk_port }}
+          FIRMWARE_VERSION: ${{ inputs.firmware_version }}
+        run: |
+          set -euo pipefail
+          test -n "$SIGNING_KEY_B64" || { echo "MP716_RELEASE_PRIVATE_KEY_B64 is missing"; exit 1; }
+          test -n "$HK_PASSWORD" || { echo "MP716_HK_BUILD_PASSWORD is missing"; exit 1; }
+          umask 077
+          keys=$(mktemp -d)
+          trap 'rm -rf -- "$keys"' EXIT
+          printf '%s' "$SIGNING_KEY_B64" | base64 -d > "$keys/signing.key"
+          unset SIGNING_KEY_B64
+          python3 -c 'import os,re,pathlib,sys; raw=os.environ["PUBLIC_KEY_HEX"]; assert re.fullmatch(r"[0-9a-fA-F]{64}", raw); pathlib.Path(sys.argv[1]).write_bytes(bytes.fromhex(raw))' "$keys/upgrade.pub"
+          signer=/root/.local/share/mp716-release-keys/production-20261202
+          export SSHPASS="$HK_PASSWORD"
+          sshpass -e scp -P "$HK_PORT" -o StrictHostKeyChecking=accept-new \
+            "$keys/signing.key" "$keys/upgrade.pub" "root@${HK_HOST}:${signer}/"
+          sshpass -e ssh -p "$HK_PORT" -o StrictHostKeyChecking=accept-new "root@${HK_HOST}" bash <<REMOTE
+          set -euo pipefail
+          signer=${signer}
+          chmod 600 "\$signer/signing.key" "\$signer/upgrade.pub"
+          digest=6d88abb289b3c44cbfd8c101a59dfeb60386dc74a9ddde10c2f1869a6cb7e3ef
+          printf '%s  %s\n' "\$digest" "\$signer/upgrade.pub" | sha256sum -c -
+          test -x /root/hk-sign-offline-production-1.0.42.sh || test -f /root/hk-sign-offline-production-1.0.42.sh
+          /root/hk-sign-offline-production-1.0.42.sh
+          grep -q "\"firmware_version\": \"${FIRMWARE_VERSION}\"" /root/mp716-release-1042-prod/signed/build-manifest.json
+          python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["signing_public_key_sha256"].startswith("6d88abb2"), m["signing_public_key_sha256"]' \
+            /root/mp716-release-1042-prod/signed/build-manifest.json
+          REMOTE
+          mkdir -p signed
+          sshpass -e scp -P "$HK_PORT" -o StrictHostKeyChecking=accept-new -r \
+            "root@${HK_HOST}:/root/mp716-release-1042-prod/signed/*" signed/
+
+      - name: Verify signed upgrade package
+        run: |
+          set -euo pipefail
+          (cd signed && sha256sum -c SHA256SUMS)
+          python3 -c 'import json,sys; m=json.load(open("signed/build-manifest.json")); assert m.get("offline_signature_verified") is True; print(m["customer_upgrade_file"], m["signing_public_key_sha256"][:16])'
+
+      - name: Upload production signed package
+        uses: actions/upload-artifact@v4
+        with:
+          name: MP716-${{ inputs.firmware_version }}-production-signed
+          path: signed/
+          if-no-files-found: error
+          compression-level: 0
