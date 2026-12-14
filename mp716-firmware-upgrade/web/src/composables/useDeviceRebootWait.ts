@@ -1,7 +1,6 @@
 import { computed, onUnmounted, ref, type Ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { getRouterApi } from '@/api'
-import type { FirmwareServices, PreLoginConfig } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 
 const FIRST_PROBE_MS = 10_000
@@ -10,15 +9,14 @@ const MAX_PROBE_INTERVAL_MS = 15_000
 const MIN_BACK_MS = 120_000
 const GIVE_UP_MS = 480_000
 
-export type RebootWaitPhase = 'idle' | 'down' | 'back' | 'failed' | 'timeout'
+export type RebootWaitPhase = 'idle' | 'down' | 'back' | 'timeout'
 
 /** 刷写/重启后探测设备恢复（与 RebootOnlyPage 一致） */
-export function useDeviceRebootWait(upgrade = false, expectedVersion = '') {
+export function useDeviceRebootWait() {
   const router = useRouter()
   const auth = useAuthStore()
   const phase = ref<RebootWaitPhase>('idle')
   const elapsedSec = ref(0)
-  const firmwareServices = ref<FirmwareServices>()
   let startedAt = 0
   let probeInterval = PROBE_EVERY_MS
   let seenDown = false
@@ -42,30 +40,16 @@ export function useDeviceRebootWait(upgrade = false, expectedVersion = '') {
 
   async function probe() {
     if (stopped) return
-    let preLogin: PreLoginConfig | undefined
+    let reachable = false
     try {
-      const result = await getRouterApi().getPreLoginConfig(upgrade)
-      if (result.ok) preLogin = result.data
-    } catch { /* The device may be rebooting. */ }
+      reachable = (await getRouterApi().getPreLoginConfig()).ok
+    } catch {
+      reachable = false
+    }
     if (stopped) return
     const elapsed = Date.now() - startedAt
-    if (!preLogin) seenDown = true
-    if (upgrade && preLogin?.firmwareBoot) {
-      const boot = preLogin.firmwareBoot
-      const matchesTarget = expectedVersion ? boot.expectedVersion === expectedVersion : seenDown
-      if (matchesTarget && boot.state === 'SUCCESS' && preLogin.firmwareVersion === boot.expectedVersion) {
-        phase.value = 'back'
-        firmwareServices.value = preLogin.firmwareServices
-        if (firmwareServices.value && Object.values(firmwareServices.value).every((state) => state !== 'waiting')) {
-          clearTimers()
-          return
-        }
-      } else if (matchesTarget && seenDown && boot.state === 'FAILED') {
-        phase.value = 'failed'
-        clearTimers()
-        return
-      }
-    } else if (!upgrade && preLogin && (seenDown || elapsed >= MIN_BACK_MS)) {
+    if (!reachable) seenDown = true
+    if (reachable && (seenDown || elapsed >= MIN_BACK_MS)) {
       phase.value = 'back'
       clearTimers()
       auth.setSession(null)
@@ -73,7 +57,7 @@ export function useDeviceRebootWait(upgrade = false, expectedVersion = '') {
       return
     }
     if (elapsed >= GIVE_UP_MS) {
-      if (phase.value !== 'back') phase.value = 'timeout'
+      phase.value = 'timeout'
       clearTimers()
       return
     }
@@ -87,7 +71,6 @@ export function useDeviceRebootWait(upgrade = false, expectedVersion = '') {
     seenDown = false
     probeInterval = PROBE_EVERY_MS
     elapsedSec.value = 0
-    firmwareServices.value = undefined
     phase.value = 'down'
     clockTimer = window.setInterval(() => {
       elapsedSec.value = Math.floor((Date.now() - startedAt) / 1000)
@@ -108,11 +91,10 @@ export function useDeviceRebootWait(upgrade = false, expectedVersion = '') {
 
   onUnmounted(() => stop())
 
-  return { phase, waiting, elapsedText, firmwareServices, startWaiting, goLogin, stop } satisfies {
+  return { phase, waiting, elapsedText, startWaiting, goLogin, stop } satisfies {
     phase: Ref<RebootWaitPhase>
     waiting: Ref<boolean>
     elapsedText: Ref<string>
-    firmwareServices: Ref<FirmwareServices | undefined>
     startWaiting: () => void
     goLogin: () => void
     stop: () => void
