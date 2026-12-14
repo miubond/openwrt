@@ -13,6 +13,26 @@ BUILD_STAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2
 FACTORY_ROOT_HASH = re.compile(r"\$6\$(?:rounds=[0-9]{4,9}\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}")
 
 
+def install_rc_start_link(root: Path, start: int, service: str) -> None:
+    """Ship enabled startup links in the image; uci-defaults only handles first-boot repair."""
+    init = root / "etc/init.d" / service
+    if not init.is_file():
+        raise SystemExit(f"Missing init script for rc.d link: {service}")
+    rc = root / "etc/rc.d"
+    rc.mkdir(parents=True, exist_ok=True)
+    link = rc / f"S{start}{service}"
+    link.unlink(missing_ok=True)
+    relative = PurePosixPath("../init.d") / service
+    try:
+        link.symlink_to(relative)
+    except OSError:
+        if os.name != "nt":
+            raise
+        # Image builds run on Linux; unit tests on Windows may lack symlink privilege.
+        shutil.copy2(init, link)
+        link.chmod(0o755)
+
+
 def firmware_build_stamp() -> str:
     raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
     if raw:
@@ -326,6 +346,28 @@ def stage(
     cloud_defaults = root / "etc/uci-defaults/99-mp716-cloud-report"
     shutil.copyfile(Path(__file__).with_name("99-mp716-cloud-report"), cloud_defaults)
     cloud_defaults.chmod(0o755)
+    sysupgrade_init = (
+        Path(__file__).resolve().parents[1]
+        / "openwrt-package"
+        / "files"
+        / "etc"
+        / "init.d"
+        / "mp716-sysupgrade"
+    )
+    if sysupgrade_init.is_file():
+        staged_sysupgrade = root / "etc/init.d/mp716-sysupgrade"
+        staged_sysupgrade.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(sysupgrade_init, staged_sysupgrade)
+        staged_sysupgrade.chmod(0o755)
+    for start, service in (
+        (18, "mp716-admin"),
+        (59, "mp716-vpn"),
+        (98, "mp716-wifi-recover"),
+        (95, "mp716-sysupgrade"),
+        (99, "mp716-timefix"),
+        (99, "mp716-cloud-report"),
+    ):
+        install_rc_start_link(root, start, service)
     version = Path(__file__).resolve().parents[2].joinpath("config/firmware.version").read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise SystemExit("Invalid firmware build version")

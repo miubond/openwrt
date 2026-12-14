@@ -137,6 +137,21 @@ class NativeAdminStageTests(unittest.TestCase):
             self.assertIn(f'/etc/init.d/{service} enable', defaults)
             self.assertIn(f'/etc/init.d/{service} start', defaults)
             self.assertTrue((self.root / 'etc/init.d' / service).is_file())
+        rc_links = {
+            'S18mp716-admin': '../init.d/mp716-admin',
+            'S59mp716-vpn': '../init.d/mp716-vpn',
+            'S98mp716-wifi-recover': '../init.d/mp716-wifi-recover',
+            'S95mp716-sysupgrade': '../init.d/mp716-sysupgrade',
+            'S99mp716-timefix': '../init.d/mp716-timefix',
+            'S99mp716-cloud-report': '../init.d/mp716-cloud-report',
+        }
+        for link, target in rc_links.items():
+            path = self.root / 'etc/rc.d' / link
+            if os.name == 'nt':
+                self.assertTrue(path.is_file(), link)
+            else:
+                self.assertTrue(path.is_symlink(), link)
+                self.assertEqual(os.readlink(path), target)
         self.assertNotIn('mp716-cloud-report', defaults)
         cloud_config = (self.root / 'etc/config/mp716_cloud').read_text(encoding='ascii')
         self.assertIn("option enabled '1'", cloud_config)
