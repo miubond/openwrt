@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 BASH = shutil.which('bash') or (r'D:\Program Files\Git\bin\bash.exe' if os.name == 'nt' else None)
 CACHED = (ROOT / 'scripts/build-openwrt-cached.sh').read_text()
 GUARD = CACHED.split('# BEGIN HOSTPKG SESSION GUARD\n', 1)[1].split('# END HOSTPKG SESSION GUARD', 1)[0]
-BUILD = (ROOT / 'scripts/build-ci-images.sh').read_text()
-GENERATE = BUILD.split('# BEGIN HOSTPKG BUILD SESSION\n', 1)[1].split('# END HOSTPKG BUILD SESSION', 1)[0]
+PREP = (ROOT / 'scripts/build-ci-prep.sh').read_text()
+GENERATE = PREP.split('# BEGIN HOSTPKG BUILD SESSION\n', 1)[1].split('# END HOSTPKG BUILD SESSION', 1)[0]
 FIRST, SECOND = 'a' * 32, 'b' * 32
 
 

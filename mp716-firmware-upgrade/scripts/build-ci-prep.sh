@@ -7,8 +7,10 @@ export MP716_DOWNLOAD_DIR="${MP716_DOWNLOAD_DIR:-$HOME/.cache/mp716-openwrt-down
 export MP716_REQUIRE_UCODE_COMPILE=1
 export CCACHE_COMPILERCHECK=content
 export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-1Gi}"
-MP716_HOSTPKG_SESSION=${MP716_HOSTPKG_SESSION:-$(python3 -c 'import secrets; print(secrets.token_hex(16))')}
+# BEGIN HOSTPKG BUILD SESSION
+MP716_HOSTPKG_SESSION=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
 export MP716_HOSTPKG_SESSION
+# END HOSTPKG BUILD SESSION
 
 case "${MP716_BUILD_MODE:-auto}" in
 incremental|fast-firmware|auto)
